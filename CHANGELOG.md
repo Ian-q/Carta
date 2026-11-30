@@ -4,6 +4,10 @@ All notable changes to **carta-cc** are documented here. The format is loosely b
 
 ## [Unreleased]
 
+### Added
+
+- **`carta sessions import-claude-mem` keeps history that predates the transcripts (#137).** Reads a claude-mem SQLite store read-only (`--db`, default `~/.claude-mem/claude-mem.db`) and writes one session record per claude-mem session of this project (its `<name>/<worktree>` projects and rows merged into it included) into `<project>_sessions`, in the transcript indexer's record shape: summaries, observation titles (narratives with `--with-narratives`), the user's prompts, files edited, issue and PR refs. The text is model-written and has no transcript behind it, so every chunk carries `source: claude-mem`, `verified: false` and a `citation` (Claude Code and claude-mem session ids, start and end time); the brief skips such records and `carta recall` / `carta_recall` print them as UNVERIFIED. Imports use the session id `claude-mem:<id>`, so they never share points with a transcript record. A session already indexed from its transcript, or whose transcript is still on disk, is skipped. Point IDs are stable and chunk 0 holds a hash of the text, so a second run embeds nothing; `--dry-run` counts by month without writing, `--json` prints the summary, `--purge` deletes every import. Observations claude-mem types `sensitive` stay out unless `--include-sensitive`.
+
 ## [0.18.0] — 2026-10-17
 
 **Carta gets a second arm, and its recall hook stops guessing.** Search answers "which passage is about this question?"; nothing answered "which docs describe the file I just changed?", which is the question a stale doc actually poses. A deterministic graph arm now does: mention, co-change and symbol edges in a local SQLite store, queried by `carta impact` with no model, Qdrant or Ollama involved.

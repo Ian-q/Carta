@@ -152,7 +152,9 @@ def recall(query: str, cfg: dict, *, since_ts: int | None = None,
 
     Each result: ``rank``, ``score``, ``session_id``, ``date``, ``started_at``,
     ``ended_at``, ``repo``, ``worktree``, ``branch``, ``title``, ``first_prompt``,
-    ``issues``, ``prs``, ``commits``, ``transcript_path``, ``passages`` (list of
+    ``issues``, ``prs``, ``commits``, ``transcript_path``, ``source`` ("transcript" or
+    e.g. "claude-mem"), ``verified`` (False for derived text with no transcript),
+    ``citation``, ``passages`` (list of
     ``{"chunk_index", "text"}``) and ``file_path`` (``session_key``, for the eval).
 
     Raises ``RecallUnavailable`` when the collection is missing; Qdrant and
@@ -213,6 +215,9 @@ def recall(query: str, cfg: dict, *, since_ts: int | None = None,
             "prs": list(head.get("prs") or []),
             "commits": list(rec.get("commits") or [])[:10],
             "transcript_path": head.get("transcript_path", ""),
+            "source": head.get("source") or "transcript",
+            "verified": head.get("verified") is not False,
+            "citation": head.get("citation") or "",
             "transcript_exists": bool(head.get("transcript_path"))
             and Path(head["transcript_path"]).exists(),
             "passages": chunks.get(sid, []),
@@ -246,6 +251,9 @@ def format_results(results: list[dict], width: int = 100) -> str:
         branch = f" ({h['branch']})" if h["branch"] else ""
         when = h["started_at"][:16].replace("T", " ") if h.get("started_at") else h["date"]
         out.append(f"[{h['rank']}] {when} UTC  {where}{branch}  session {h['session_id']}")
+        if h.get("verified") is False:
+            out.append(f"    UNVERIFIED ({h.get('source') or 'derived'}; no transcript to "
+                       f"check against): {one_line(h.get('citation') or '', width - 40)}")
         out.append(f"    {one_line(h['title'] or h['first_prompt'], width)}")
         if h["title"] and h["first_prompt"]:
             out.append(f"    asked: {one_line(h['first_prompt'], width - 7)}")
