@@ -762,12 +762,106 @@ def cmd_audit(args):
         print(f"Error: Audit failed: {e}", file=sys.stderr)
         sys.exit(1)
 
+EVAL_GATE_EXIT = 3  # `carta eval recall --min-hit5`: hit@5 below the floor
+
+
+def cmd_eval_recall(args):
+    """`carta eval recall <queries.yaml>`: hit@1, hit@5, MRR and per-source ranks.
+
+    Docs queries go through `run_search` (the `carta search` path; `--hook` applies the
+    proactive-recall hook's overrides), sessions queries through `carta recall`.
+    Exit codes: 0 pass, 1 a search error or a reranker failing open on every query,
+    3 overall hit@5 below `--min-hit5`.
+    """
+    import json
+    from carta.config import load_config
+    from carta.eval.recall import (docs_search_fn, format_report, load_recall_queries,
+                                   run_recall_eval, sessions_search_fn)
+
+    k = args.k or 10
+    min_hit5 = getattr(args, "min_hit5", None)
+    if min_hit5 is not None and not 0.0 <= min_hit5 <= 1.0:
+        print("Error: --min-hit5 is a fraction between 0 and 1", file=sys.stderr)
+        sys.exit(2)
+    queries = load_recall_queries(Path(args.recall_path))
+
+    cfg = load_config(find_config())
+    use_hook = bool(getattr(args, "hook", False))
+    docs_cfg = cfg
+    if use_hook:
+        from carta.hook.hook import hook_search_cfg
+        docs_cfg = hook_search_cfg(cfg)
+    rerank_requested = bool(docs_cfg.get("search", {}).get("rerank", {}).get("enabled", False))
+    stats: dict = {}
+    search_fns = {"docs": docs_search_fn(docs_cfg, stats), "sessions": sessions_search_fn(cfg)}
+    metrics = run_recall_eval(queries, search_fns, k=k)
+
+    mode = "hook" if use_hook else "carta search"
+    metrics["search"] = mode
+    metrics["rerank"] = {"requested": rerank_requested,
+                         "applied": stats.get("rerank_applied", 0),
+                         "queries": stats.get("queries", 0)}
+    metrics["min_hit5"] = min_hit5
+    metrics["passed"] = min_hit5 is None or metrics["hit_at_5"] >= min_hit5
+
+    json_dest = getattr(args, "json", None)
+    if json_dest == "-":
+        print(json.dumps(metrics, indent=2))
+    else:
+        print(format_report(metrics, mode=mode))
+        if rerank_requested:
+            r = metrics["rerank"]
+            print(f"rerank: applied on {r['applied']}/{r['queries']} docs queries")
+        if min_hit5 is not None:
+            verdict = "PASS" if metrics["passed"] else "FAIL"
+            print(f"gate: hit@5 {metrics['hit_at_5']:.3f} vs --min-hit5 {min_hit5:.3f}: {verdict}")
+        if json_dest:
+            Path(json_dest).write_text(json.dumps(metrics, indent=2))
+            print(f"metrics written to {json_dest}")
+
+    if metrics["n_errors"]:
+        print(f"Error: {metrics['n_errors']} queries failed to search (counted as misses); "
+              f"the numbers above do not measure retrieval.", file=sys.stderr)
+        sys.exit(1)
+    r = metrics["rerank"]
+    if rerank_requested and r["queries"] and r["applied"] == 0:
+        print("Error: search.rerank.enabled is true but the reranker ran on 0 queries — "
+              "it is failing open; these are NOT reranked numbers.", file=sys.stderr)
+        sys.exit(1)
+    if not metrics["passed"]:
+        sys.exit(EVAL_GATE_EXIT)
+
+
 def cmd_eval(args):
     """Score retrieval quality against an eval set (recall@k, MRR).
 
     Eval is currently repo-scoped only. Scope-aware eval is a follow-up that
     requires run_search to accept a scope parameter.
     """
+    if args.eval_path == "recall" and getattr(args, "recall_path", None):
+        return cmd_eval_recall(args)
+    if args.eval_path == "recall":
+        print("Error: usage: carta eval recall <queries.yaml>", file=sys.stderr)
+        sys.exit(2)
+    if getattr(args, "recall_path", None):
+        print(f"Error: unexpected argument {args.recall_path!r} "
+              f"(did you mean `carta eval recall {args.recall_path}`?)", file=sys.stderr)
+        sys.exit(2)
+    for flag in ("min_hit5", "hook"):
+        if getattr(args, flag, None):
+            print(f"Error: --{flag.replace('_', '-')} applies to `carta eval recall` only",
+                  file=sys.stderr)
+            sys.exit(2)
+    if getattr(args, "json", None) == "-":
+        # JSON to stdout: the text report goes to stderr so stdout parses.
+        import contextlib
+        real_stdout = sys.stdout
+        with contextlib.redirect_stdout(sys.stderr):
+            return _cmd_eval_substring(args, json_stream=real_stdout)
+    return _cmd_eval_substring(args)
+
+
+def _cmd_eval_substring(args, json_stream=None):
     import copy
     import json
     from carta.config import load_config
@@ -776,12 +870,17 @@ def cmd_eval(args):
 
     cfg_path = find_config()
     cfg = load_config(cfg_path)
-    k = args.k
+    k = args.k or 5
+    # json_stream: the real stdout when `--json` came without a PATH (the caller has
+    # redirected the text report to stderr); otherwise the JSON goes to args.json.
+    json_path = None if json_stream is not None else getattr(args, "json", None)
 
     from carta.eval.harness import load_eval_target
     if getattr(args, "sessions", False) or load_eval_target(Path(args.eval_path)) == "sessions":
         from carta.sessions.recall import run_sessions_eval
-        run_sessions_eval(Path(args.eval_path), cfg, k=k, json_path=getattr(args, "json", None))
+        metrics = run_sessions_eval(Path(args.eval_path), cfg, k=k, json_path=json_path)
+        if json_stream is not None:
+            json_stream.write(json.dumps(metrics, indent=2) + "\n")
         return
 
     # Deep-copy cfg once; the closure mutates top_n per call so each query
@@ -847,13 +946,16 @@ def cmd_eval(args):
         )
         sys.exit(1)
 
-    if getattr(args, "json", None):
+    if json_path or json_stream is not None:
         # Written only after the total-fail-open check above, and carrying the rerank state,
         # so an A/B script reading the file can never take a fail-open run for a reranked one.
         metrics["rerank"] = {"requested": rerank_requested, "applied": rerank_applied_count,
                              "queries": query_count}
-        Path(args.json).write_text(json.dumps(metrics, indent=2))
-        print(f"metrics written to {args.json}")
+        if json_stream is not None:
+            json_stream.write(json.dumps(metrics, indent=2) + "\n")
+        else:
+            Path(json_path).write_text(json.dumps(metrics, indent=2))
+            print(f"metrics written to {json_path}")
 
 
 def cmd_remember(args):
@@ -1505,14 +1607,32 @@ def main():
     focus_p.add_argument("--limit", type=int, default=15,
                          help="Max passages to return (default 15)")
 
-    eval_p = sub.add_parser("eval", help="Score retrieval quality against an eval set")
-    eval_p.add_argument("eval_path", help="Path to eval-set YAML (see carta/eval/datasets/example.yaml)")
-    eval_p.add_argument("-k", type=int, default=5, help="top-k cutoff (default 5)")
-    eval_p.add_argument("--json", metavar="PATH",
-                        help="also write the full metrics (incl. per-query ranks) as JSON")
+    eval_p = sub.add_parser(
+        "eval", help="Score retrieval quality against an eval set",
+        description="`carta eval <set.yaml>` scores a substring eval set (recall@k, MRR). "
+                    "`carta eval recall <queries.yaml>` scores named sources per query "
+                    "(hit@1, hit@5, MRR, the rank of each expected source) and can gate "
+                    "a run with --min-hit5; see carta/eval/datasets/recall-example.yaml.")
+    eval_p.add_argument("eval_path", metavar="recall|PATH",
+                        help="`recall` followed by a queries file, or a substring eval-set "
+                             "YAML (see carta/eval/datasets/example.yaml)")
+    eval_p.add_argument("recall_path", nargs="?", metavar="QUERIES",
+                        help="with `recall`: the queries YAML")
+    eval_p.add_argument("-k", type=int, default=None,
+                        help="top-k cutoff (default 5; 10 for `eval recall`, where MRR is MRR@k)")
+    eval_p.add_argument("--json", metavar="PATH", nargs="?", const="-",
+                        help="write the full metrics (incl. per-query ranks) as JSON to PATH; "
+                             "with no PATH, print only the JSON to stdout")
     eval_p.add_argument("--sessions", action="store_true",
                         help="Score against past sessions (carta recall) instead of docs; "
                              "implied by `target: sessions` in the eval set")
+    eval_p.add_argument("--min-hit5", type=float, default=None, metavar="FRACTION",
+                        help="`eval recall` only: exit 3 when overall hit@5 is below this "
+                             "(0-1), to gate CI or a scheduled run")
+    eval_p.add_argument("--hook", action="store_true",
+                        help="`eval recall` only: search docs with the proactive-recall "
+                             "hook's config (no reranker, no ColPali) instead of "
+                             "`carta search`'s")
 
     remember_p = sub.add_parser(
         "remember",

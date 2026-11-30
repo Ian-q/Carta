@@ -67,6 +67,22 @@ def main() -> None:
         sys.exit(0)
 
 
+def hook_search_cfg(cfg: dict) -> dict:
+    """The cfg the hook passes to `run_search`: ColPali and the reranker forced off.
+
+    Shared with `carta eval recall --hook`, so the eval measures exactly what the
+    hook retrieves rather than a copy of this override that can drift.
+    """
+    return {
+        **cfg,
+        "embed": {**cfg.get("embed", {}), "colpali_enabled": False},
+        "search": {
+            **cfg.get("search", {}),
+            "rerank": {**cfg.get("search", {}).get("rerank", {}), "enabled": False},
+        },
+    }
+
+
 def _run() -> None:
     """Inner logic — wrapped by main() for fail-open guarantee."""
     # 1. Read stdin
@@ -360,14 +376,7 @@ def decide(prompt: str, cfg: dict) -> Decision:
     # dead local service refuses instantly, so the underlying 60s embed timeout
     # never binds, but a dead tailnet peer drops packets with no RST and the full
     # timeout elapses on every prompt (#106).
-    d.search_cfg = {
-        **cfg,
-        "embed": {**cfg.get("embed", {}), "colpali_enabled": False},
-        "search": {
-            **cfg.get("search", {}),
-            "rerank": {**cfg.get("search", {}).get("rerank", {}), "enabled": False},
-        },
-    }
+    d.search_cfg = hook_search_cfg(cfg)
     try:
         hits = run_search(d.query, d.search_cfg, timeout_s=search_timeout_s)
     except Exception as e:
