@@ -1,0 +1,51 @@
+# `carta eval recall` query file (fictional example).
+#
+#   carta eval recall carta/eval/datasets/recall-example.yaml [--json] [--min-hit5 0.8] [--hook]
+#
+# Each query names the sources that answer it. A query hits at the first rank where
+# a returned result matches ANY of its expectations:
+#   source:   repo-relative path (equal, or a suffix such as a bare file name, or a glob);
+#             for `collection: sessions`, a session id (unique prefix ok) or transcript path
+#   contains: optional; must appear in the returned chunk (case-insensitive, whitespace
+#             collapsed). Use it to prove the chunk holding the answer came back, not
+#             just some chunk of the right file.
+# Scores: hit@1, hit@5, MRR@k (k defaults to 10). Write queries the way you would ask
+# mid-task, in your own words rather than the document's title.
+#
+# The documents below belong to an invented "kettle" appliance project; the test
+# carta/eval/tests/test_recall.py scores this file against a mocked search backend.
+collection: docs
+queries:
+  - id: boil-cutoff
+    query: "at what temperature does the heater switch itself off"
+    expect:
+      - source: docs/firmware/thermal-control.md
+        contains: "cutoff at 98 °C"
+    notes: "answer is one line in the control-loop section"
+
+  - id: element-rating
+    query: "how much power does the heating element draw"
+    expect:
+      - source: docs/hardware/heating-element.pdf
+        contains: "1800 W"
+      - docs/hardware/power-budget.xlsx   # the budget sheet lists it too
+    notes: "datasheet table; exercises PDF table extraction"
+
+  - id: status-frame-rate
+    query: "how often is the status message broadcast"
+    expect:
+      - source: docs/protocol/messages.md
+        contains: "every 200 ms"
+
+  - id: descale-steps
+    query: "steps to clear limescale from the tank"
+    expect:
+      - source: "docs/procedures/*.md"
+        contains: "citric acid"
+
+  - id: dry-boil-session
+    collection: sessions
+    query: "when we chased the heater turning on with an empty tank"
+    expect:
+      - source: sess-dryboil
+    notes: "a past debugging session, matched by session id prefix"
