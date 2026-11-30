@@ -32,10 +32,39 @@ def transcript_slug(path: str | Path) -> str:
     return re.sub(r"[^A-Za-z0-9]", "-", str(path))
 
 
+def main_checkout(path: str | Path) -> Path:
+    """The main checkout of the git repository ``path`` is in, else ``path`` itself.
+
+    A project's ``.carta/config.yaml`` is usually committed, so it is also found from
+    inside a linked worktree, where ``<config>/../..`` is that worktree and not the
+    project. Every session path is placed relative to the main checkout, so the repo
+    and worktree names do not depend on which checkout ran the command.
+    Best-effort: ``path`` unchanged when git is missing, the path is not in a
+    repository, or the repository is bare.
+    """
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(path), "rev-parse", "--path-format=absolute",
+             "--git-common-dir"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return Path(path)
+    common = out.stdout.strip()
+    if out.returncode != 0 or not common:
+        return Path(path)
+    common_p = Path(common)
+    if common_p.name != ".git":
+        return Path(path)          # bare repository or an unusual layout
+    return common_p.parent
+
+
 def git_worktrees(repo_root: Path) -> list[Path]:
     """Live worktree roots of the repo at ``repo_root`` (the main checkout excluded).
 
-    Best-effort: returns ``[]`` when git is missing or this is not a repository.
+    The main checkout is the first entry git lists, so it is excluded even when
+    ``repo_root`` is a linked worktree. Best-effort: returns ``[]`` when git is
+    missing or this is not a repository.
     """
     try:
         out = subprocess.run(
@@ -46,11 +75,13 @@ def git_worktrees(repo_root: Path) -> list[Path]:
         return []
     root = _norm(repo_root)
     paths = []
+    first = True
     for line in out.splitlines():
         if line.startswith("worktree "):
             p = Path(line[len("worktree "):])
-            if _norm(p) != root:
+            if not first and _norm(p) != root:
                 paths.append(p)
+            first = False
     return paths
 
 
