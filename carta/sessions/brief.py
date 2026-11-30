@@ -21,7 +21,7 @@ from carta.sessions.project import git_worktrees, locate
 from carta.sessions.recall import one_line, refs_text
 
 HARD_MAX_LINES = 15
-_LIST_FIELDS = ["session_id", "start_ts", "date", "worktree", "doc_generation"]
+_LIST_FIELDS = ["session_id", "start_ts", "date", "worktree", "doc_generation", "verified"]
 _SCROLL_PAGE = 512
 _SCROLL_MAX = 20_000      # chunk-0 points read at most (one per session)
 
@@ -96,7 +96,10 @@ def build_brief(cfg: dict, cwd: str | Path, *, repo_root: Path | None = None,
                               check_compatibility=False)
     if not client.collection_exists(coll):
         return []
-    heads = [h for h in recent_heads(client, coll) if h.get("session_id") != exclude_session]
+    # Unverified records (derived text with no transcript to check it against, e.g. a
+    # claude-mem import) stay searchable but never reach the primer (#137).
+    heads = [h for h in recent_heads(client, coll)
+             if h.get("session_id") != exclude_session and h.get("verified") is not False]
     if not heads:
         return []
 
