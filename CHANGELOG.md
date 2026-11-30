@@ -4,6 +4,13 @@ All notable changes to **carta-cc** are documented here. The format is loosely b
 
 ## [Unreleased]
 
+### Added
+- `carta eval recall <queries.yaml>`: scores each query against the sources that answer it (`id`, `query`, `expect` with `source` and optional `contains`, `collection` docs or sessions, `notes`) and reports hit@1, hit@5, hit@k and MRR@k overall and per collection, with the rank of every expected source and where the file surfaced when the answering chunk did not. `--json` with no path prints only JSON; `--min-hit5` exits 3 below the floor so a CI or scheduled run can gate on it; `--hook` searches with the proactive-recall hook's config. A search error counts as a miss and exits 1. Format and example: README "Retrieval quality", `carta/eval/datasets/recall-example.yaml`.
+- `carta eval <set> --json` with no path prints the metrics JSON to stdout (the text report moves to stderr).
+
+### Changed
+- The hook's search-config override (no reranker, no ColPali) is now `carta.hook.hook.hook_search_cfg`, shared with `carta eval recall --hook`.
+
 ## [0.18.0] — 2026-10-17
 
 **Carta gets a second arm, and its recall hook stops guessing.** Search answers "which passage is about this question?"; nothing answered "which docs describe the file I just changed?", which is the question a stale doc actually poses. A deterministic graph arm now does: mention, co-change and symbol edges in a local SQLite store, queried by `carta impact` with no model, Qdrant or Ollama involved.
