@@ -60,3 +60,13 @@ def test_format_summary_line():
         "Run `carta embed --visual` to process them."
     )
     assert format_summary_line({"files": 0, "pages": 0}) == ""
+
+
+def test_requeue_failed_pages_moves_them_from_done_to_pending():
+    from carta.embed.visual_queue import requeue_failed_pages, VISUAL_FAILED_KEY
+    sc = {"visual_pending": [5], "visual_done": [1, 2, 3],
+          VISUAL_FAILED_KEY: {2: [{"model": "m", "image_index": 0, "error": "x"}]}}
+    assert requeue_failed_pages(sc) == [2]
+    assert sc["visual_pending"] == [2, 5]
+    assert sc["visual_done"] == [1, 3]
+    assert requeue_failed_pages({"visual_done": [1]}) == []

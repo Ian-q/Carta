@@ -39,7 +39,10 @@ from carta.embed.tabular import (
     extract_spreadsheet_text, write_companion, companion_rel_path, OpenpyxlMissing,
 )
 from carta.embed.lifecycle import needs_rehash, compute_file_hash, mark_sidecar_stale, check_stale_alert, delete_other_points
-from carta.embed.visual_queue import add_pending_pages, move_to_done, VISUAL_PENDING_KEY, VISUAL_DONE_KEY, queue_summary, format_summary_line
+from carta.embed.visual_queue import (
+    add_pending_pages, move_to_done, requeue_failed_pages, VISUAL_PENDING_KEY, VISUAL_DONE_KEY,
+    VISUAL_TEXT_CHUNKS_KEY, VISUAL_FAILED_KEY, queue_summary, format_summary_line,
+)
 # NOTE: carta.embed.colpali is imported LAZILY, inside the functions that need it.
 # It pulls in torch + transformers (~2.4s), and carta-hook imports run_search from
 # this module on EVERY prompt — so a module-level import here costs that on every
@@ -792,6 +795,11 @@ def _embed_one_file(
             for c in kept_text_chunks + kept_image_chunks
         ]
         delete_other_points(client, coll, rel_path=rel_path, keep_ids=keep_ids)
+        # That sweep also removed the visual drain's OCR points for this file
+        # (their IDs are not in keep_ids), so the drain's per-page count restarts
+        # from zero (#147). When no sweep ran, older drain points survive and
+        # their counts stay; a later drain of each page replaces them.
+        sidecar_updates[VISUAL_TEXT_CHUNKS_KEY] = {}
     elif count + image_chunk_count > 0:
         print(
             f"Warning: partial upsert for {rel_path} ({count}/{expected_text} text, "
@@ -1103,6 +1111,12 @@ def _visual_embed_one_page(
     rasterisation) — a known inefficiency acceptable for this slow pass.
 
     Raises on any failure so the caller leaves the page in visual_pending.
+
+    Returns ``{"text_chunks": n, "failed_descriptions": [...]}`` (#147, #148):
+    ``text_chunks`` is the number of OCR/vision text points this page now has in
+    the text collection — or None when every model call for the page failed and
+    nothing was replaced, so the page's previous points and count stand.
+    ``failed_descriptions`` lists the router's failed model calls for the page.
     """
     try:
         import fitz as _fitz
@@ -1133,13 +1147,22 @@ def _visual_embed_one_page(
             from carta.vision.classifier import PageClass
 
             profile = router.analyzer.analyze(fitz_page)
+            _pop_router_failures(router, page)  # drop leftovers from an earlier attempt
             if deep or profile.page_class is PageClass.VECTOR_DRAWING:
                 chunks = router.extract_page_deep(fitz_page, page)
             else:
                 chunks = router._route(fitz_page, page, profile, doc)
         finally:
             doc.close()
+    failed_descriptions = _pop_router_failures(router, page)
 
+    text_coll = collection_for_doc_type(cfg, "image_description")
+    text_chunks: Optional[int] = None
+    if not chunks and not failed_descriptions:
+        # The page genuinely yields no text now: drop any OCR points an earlier
+        # drain stored for it, so the sidecar's count of 0 is true.
+        _replace_page_ocr_points(client, text_coll, current_path, page, keep_ids=[])
+        text_chunks = 0
     if chunks:
         image_chunks = []
         # Stamp the sidecar's current generation onto every pass-2 chunk
@@ -1163,7 +1186,7 @@ def _visual_embed_one_page(
                     "text": part_text,
                     "model_used": chunk.get("model_used", "glm-ocr"),
                     "content_type": chunk.get("content_type", "visual"),
-                    "source": "visual_drainer",
+                    "source": VISUAL_DRAIN_SOURCE,
                 }
                 # Deep-tier chunks (router.extract_page_deep) carry tile/extraction —
                 # pass them through so they land in the Qdrant payload for free
@@ -1184,6 +1207,18 @@ def _visual_embed_one_page(
                 f"OCR upsert incomplete for page {page} of {current_path}: "
                 f"stored {stored_text}/{expected_text} chunk(s) — leaving page pending"
             )
+        # Point IDs are idempotent per (file, page, i, generation), so a re-drain
+        # overwrites in place — but a re-drain that yields fewer chunks, or runs
+        # under a newer generation, would leave the old extras behind. Sweep this
+        # page's other drain points so the page holds exactly what was just
+        # written and the sidecar count below stays true (#147).
+        keep_ids = [
+            _point_id_versioned(c["file_path"], c["chunk_index"], c["doc_generation"])
+            for c in image_chunks
+            if (c.get("text") or "").strip() and not c.get(UNEMBEDDABLE_KEY)
+        ]
+        _replace_page_ocr_points(client, text_coll, current_path, page, keep_ids=keep_ids)
+        text_chunks = len(keep_ids)
         if verbose:
             print(
                 f"    visual: page {page} OCR → {len(image_chunks)} chunk(s)",
@@ -1230,7 +1265,65 @@ def _visual_embed_one_page(
             if verbose:
                 print(f"    visual: page {page} ColPali → upserted", flush=True)
 
-    return True
+    return {"text_chunks": text_chunks, "failed_descriptions": failed_descriptions}
+
+
+VISUAL_DRAIN_SOURCE = "visual_drainer"  # payload `source` of every drain point
+
+
+def _pop_router_failures(router, page: int) -> list[dict]:
+    """The router's failed model calls for ``page`` (empty for a router without them)."""
+    pop = getattr(router, "pop_failures", None)
+    if pop is None:
+        return []
+    try:
+        out = pop(page)
+    except Exception:
+        return []
+    return list(out) if isinstance(out, list) else []
+
+
+def _replace_page_ocr_points(client, coll: str, rel_path: str, page: int,
+                             keep_ids: list[str]) -> None:
+    """Delete the drain's text points for one page except ``keep_ids`` (#147)."""
+    from qdrant_client.models import FieldCondition, MatchValue
+    delete_other_points(
+        client, coll, rel_path=rel_path, keep_ids=keep_ids,
+        extra_must=[
+            FieldCondition(key="page_num", match=MatchValue(value=int(page))),
+            FieldCondition(key="source", match=MatchValue(value=VISUAL_DRAIN_SOURCE)),
+        ],
+    )
+
+
+def visual_text_counts_from_qdrant(client, cfg: dict, rel_path: str) -> dict[int, int]:
+    """Count the drain's OCR/vision text points per page for one file (#147).
+
+    Used to give a sidecar written before ``visual_text_chunks`` existed its
+    per-page counts from what Qdrant actually holds, without re-running OCR.
+    Raises on a Qdrant error so the caller can leave the sidecar untouched.
+    """
+    from qdrant_client.models import FieldCondition, MatchValue
+    coll = collection_for_doc_type(cfg, "image_description")
+    if not client.collection_exists(coll):
+        return {}
+    flt = Filter(must=[
+        FieldCondition(key="file_path", match=MatchValue(value=rel_path)),
+        FieldCondition(key="source", match=MatchValue(value=VISUAL_DRAIN_SOURCE)),
+    ])
+    counts: dict[int, int] = {}
+    offset = None
+    while True:
+        points, offset = client.scroll(
+            coll, scroll_filter=flt, limit=1000, offset=offset,
+            with_payload=["page_num"], with_vectors=False,
+        )
+        for p in points:
+            page = (p.payload or {}).get("page_num")
+            if isinstance(page, int):
+                counts[page] = counts.get(page, 0) + 1
+        if offset is None:
+            return counts
 
 
 def run_visual_embed(
@@ -1238,6 +1331,7 @@ def run_visual_embed(
     cfg: dict,
     verbose: bool = False,
     progress=None,
+    retry_failed: bool = False,
 ) -> dict:
     """Drain the visual_pending queue: OCR text + ColPali per page, one at a time.
 
@@ -1252,12 +1346,23 @@ def run_visual_embed(
         cfg: Carta config dict.
         verbose: Print per-page progress when True.
         progress: Optional Progress UI object (unused; reserved for future TUI).
+        retry_failed: Re-queue every page whose sidecar records failed image
+            descriptions (``visual_failed``, #148) before draining.
+
+    Each drained page also writes its OCR text-chunk count to the sidecar's
+    ``visual_text_chunks`` map (#147) and its failed model calls, if any, to
+    ``visual_failed`` (#148).
 
     Returns:
-        Summary dict: ``{"pages_embedded": int, "pages_failed": int, "files": int}``
+        Summary dict: ``{"pages_embedded": int, "pages_failed": int, "files": int,
+        "descriptions_failed": int, "pages_with_failed_descriptions": int,
+        "pages_requeued": int}``. ``descriptions_failed`` counts failed model
+        calls on pages that were otherwise stored (so still marked done).
         When ColPali is unavailable the dict also contains ``"status": "visual_unavailable"``.
     """
-    summary: dict = {"pages_embedded": 0, "pages_failed": 0, "files": 0}
+    summary: dict = {"pages_embedded": 0, "pages_failed": 0, "files": 0,
+                     "descriptions_failed": 0, "pages_with_failed_descriptions": 0,
+                     "pages_requeued": 0}
 
     from carta.embed.colpali import is_colpali_available
 
@@ -1273,6 +1378,8 @@ def run_visual_embed(
         return summary
 
     client = QdrantClient(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
+    if retry_failed:
+        summary["pages_requeued"] = _requeue_failed_descriptions(repo_root, verbose=verbose)
     queued = _discover_visual_pending(repo_root)
     # colpali_scoped_paths is NOT applied here: the drain OCRs every queued file
     # regardless of scope — only the ColPali embed step inside
@@ -1321,16 +1428,38 @@ def run_visual_embed(
             rel_path = sc.get("current_path") or ""
             file_failed = False
             deep = sc.get("deep_scan") == "requested"
+            text_counts = _drain_text_counts(sc, client, cfg, rel_path)
             for page in list(sc.get(VISUAL_PENDING_KEY, []) or []):
                 idx += 1
                 status.file_start(idx, f"page {page} of {rel_path}")
                 try:
-                    _visual_embed_one_page(sc, page, cfg, client, repo_root, router, embedder, verbose, deep=deep)
+                    result = _visual_embed_one_page(sc, page, cfg, client, repo_root, router, embedder, verbose, deep=deep)
                     move_to_done(sc, page)
-                    _update_sidecar(sc_path, {
+                    updates = {
                         VISUAL_PENDING_KEY: sc[VISUAL_PENDING_KEY],
                         VISUAL_DONE_KEY: sc[VISUAL_DONE_KEY],
-                    })
+                    }
+                    info = result if isinstance(result, dict) else {}
+                    n_text = info.get("text_chunks")
+                    if text_counts is not None and isinstance(n_text, int):
+                        if n_text:
+                            text_counts[page] = n_text
+                        else:
+                            text_counts.pop(page, None)
+                        sc[VISUAL_TEXT_CHUNKS_KEY] = dict(sorted(text_counts.items()))
+                        updates[VISUAL_TEXT_CHUNKS_KEY] = sc[VISUAL_TEXT_CHUNKS_KEY]
+                    failed_calls = list(info.get("failed_descriptions") or [])
+                    prior_failed = dict(sc.get(VISUAL_FAILED_KEY) or {})
+                    if failed_calls:
+                        prior_failed[page] = failed_calls
+                        summary["descriptions_failed"] += len(failed_calls)
+                        summary["pages_with_failed_descriptions"] += 1
+                    else:
+                        prior_failed.pop(page, None)
+                    if failed_calls or VISUAL_FAILED_KEY in sc:
+                        sc[VISUAL_FAILED_KEY] = dict(sorted(prior_failed.items()))
+                        updates[VISUAL_FAILED_KEY] = sc[VISUAL_FAILED_KEY]
+                    _update_sidecar(sc_path, updates)
                     summary["pages_embedded"] += 1
                     status.file_done(embedded=1)
                 except Exception as e:
@@ -1355,6 +1484,54 @@ def run_visual_embed(
 
     status.finish("done")
     return summary
+
+
+def _drain_text_counts(sc: dict, client, cfg: dict, rel_path: str) -> Optional[dict]:
+    """The per-page OCR text counts the drain keeps up to date for one file (#147).
+
+    A sidecar written before ``visual_text_chunks`` existed has none: its counts
+    are read from Qdrant first, so the map covers every page drained earlier and
+    not just the pages drained now. None when that read fails — the drain then
+    leaves the key unwritten rather than record a map that undercounts.
+    """
+    existing = sc.get(VISUAL_TEXT_CHUNKS_KEY)
+    if isinstance(existing, dict):
+        return {int(k): int(v) for k, v in existing.items()}
+    if not rel_path:
+        return None
+    try:
+        counts = visual_text_counts_from_qdrant(client, cfg, rel_path)
+    except Exception as exc:
+        print(
+            f"Warning: could not read existing OCR point counts for {rel_path}: {exc} "
+            f"— its visual_text_chunks stay unrecorded (`carta embed --repair` records them)",
+            file=sys.stderr, flush=True,
+        )
+        return None
+    return counts if isinstance(counts, dict) else None
+
+
+def _requeue_failed_descriptions(repo_root: Path, verbose: bool = False) -> int:
+    """Move pages with recorded failed descriptions back to visual_pending (#148)."""
+    total = 0
+    for sc_path, sc in iter_canonical_sidecars(repo_root):
+        if not sc.get(VISUAL_FAILED_KEY):
+            continue
+        pages = requeue_failed_pages(sc)
+        if not pages:
+            continue
+        _update_sidecar(sc_path, {
+            VISUAL_PENDING_KEY: sc[VISUAL_PENDING_KEY],
+            VISUAL_DONE_KEY: sc[VISUAL_DONE_KEY],
+        })
+        total += len(pages)
+        if verbose:
+            print(
+                f"  re-queued {len(pages)} page(s) with failed descriptions: "
+                f"{sc.get('current_path')}",
+                flush=True,
+            )
+    return total
 
 
 def _heal_sidecar_current_paths(repo_root: Path, verbose: bool = False) -> int:

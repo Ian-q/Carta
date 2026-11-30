@@ -25,6 +25,20 @@ from carta.mupdf_util import mupdf_quiet
 from carta.vision.classifier import PageAnalyzer, PageClass, PageProfile
 
 
+def vision_request_body(
+    model: str, prompt: str, image_b64: str, *, stream: bool, num_ctx: int = 0
+) -> dict:
+    """Ollama /api/generate body for one OCR/vision call.
+
+    ``num_ctx`` > 0 is sent as ``options.num_ctx`` (#148): without it Ollama runs
+    the request at the server's default context, which one page image can exceed.
+    """
+    body: dict = {"model": model, "prompt": prompt, "images": [image_b64], "stream": stream}
+    if num_ctx and num_ctx > 0:
+        body["options"] = {"num_ctx": int(num_ctx)}
+    return body
+
+
 _CHECKPOINT_SCHEMA_VERSION = 1
 
 
@@ -181,7 +195,7 @@ class SmartRouter:
         self.ocr_model: str = embed.get("ocr_model", "glm-ocr:latest")
         self.vision_model: str = embed.get("ollama_vision_model", "qwen3-vl:8b")
         # OCR + vision are ingest work: the GPU host in a split-host setup (#116).
-        from carta.config import ingest_ollama_url
+        from carta.config import ingest_ollama_url, vision_num_ctx
         self.ollama_url: str = ingest_ollama_url(cfg)
         self.flattened_min_yield: int = embed.get("vision_flattened_min_yield", 50)
         self.max_images_per_page: int = embed.get("vision_max_images_per_page", 4)
@@ -194,6 +208,14 @@ class SmartRouter:
         # in _route_structured, _route_text_with_images (caption fallback), and
         # _route_flattened (also used by VECTOR_DRAWING, which shares that path).
         self.render_dpi: int = int(embed.get("vision_render_dpi", 150))
+        # Ollama context window for every OCR/vision call (#148). Ollama's server
+        # default (often 4096) is smaller than one full-page image for current
+        # vision models; the request then fails with HTTP 400. 0 = send nothing.
+        self.num_ctx: int = vision_num_ctx(cfg)
+        # Model calls that failed, per page (#148): the drain records them on the
+        # sidecar so `carta embed --visual --retry-failed` can redo the page.
+        self._failures: dict[int, list[dict]] = {}
+        self._failures_lock = threading.Lock()
         # Deep tiled-extraction config (dpi/tile_px/tile_overlap); see extract_page_deep.
         self.deep_cfg: dict = embed.get("deep_scan", {}) or {}
         self.analyzer = PageAnalyzer(cfg)
@@ -385,6 +407,7 @@ class SmartRouter:
                 f"Warning: {self.ocr_model} failed for page {page_num}: {exc}",
                 file=sys.stderr, flush=True,
             )
+            self._note_failure(page_num, self.ocr_model, 0, exc)
             return []
         return [self._make_chunk(page_num, 0, text, "glm-ocr", page_class_str)]
 
@@ -414,6 +437,7 @@ class SmartRouter:
                         f"Warning: {self.vision_model} failed page {page_num} image {idx}: {exc}",
                         file=sys.stderr, flush=True,
                     )
+                    self._note_failure(page_num, self.vision_model, idx, exc)
         else:
             # Caption fallback: likely a vector graphic not listed by get_images()
             with self._fitz_lock:
@@ -432,6 +456,7 @@ class SmartRouter:
                     f"Warning: {self.vision_model} failed for page {page_num}: {exc}",
                     file=sys.stderr, flush=True,
                 )
+                self._note_failure(page_num, self.vision_model, 0, exc)
         return chunks
 
     def _route_flattened(
@@ -450,6 +475,7 @@ class SmartRouter:
                 f"Warning: {self.ocr_model} failed for flattened page {page_num}: {exc}",
                 file=sys.stderr, flush=True,
             )
+            self._note_failure(page_num, self.ocr_model, 0, exc)
             return []
         if len(ocr_text) >= self.flattened_min_yield:
             return [self._make_chunk(page_num, 0, ocr_text, "glm-ocr", page_class_str)]
@@ -465,6 +491,7 @@ class SmartRouter:
                 f"Warning: {self.vision_model} fallback failed for flattened page {page_num}: {exc}",
                 file=sys.stderr, flush=True,
             )
+            self._note_failure(page_num, self.vision_model, 0, exc)
             # Return the low-yield OCR result rather than discarding it
             return [self._make_chunk(page_num, 0, ocr_text, "glm-ocr", page_class_str)]
 
@@ -511,6 +538,7 @@ class SmartRouter:
                         f"tile {t_idx}: {exc}",
                         file=sys.stderr, flush=True,
                     )
+                    self._note_failure(page_num, model, t_idx, exc)
                     continue
                 if not text.strip():
                     continue
@@ -578,6 +606,17 @@ class SmartRouter:
             "content_type": page_class_str,  # consumed by pipeline._build_vision_metadata
         }
 
+    def _note_failure(self, page_num: int, model: str, image_index: int, exc: Exception) -> None:
+        """Remember a failed OCR/vision call for ``page_num`` (#148)."""
+        rec = {"model": model, "image_index": int(image_index), "error": str(exc)[:300]}
+        with self._failures_lock:
+            self._failures.setdefault(int(page_num), []).append(rec)
+
+    def pop_failures(self, page_num: int) -> list[dict]:
+        """Return and forget the failed calls recorded for ``page_num``."""
+        with self._failures_lock:
+            return self._failures.pop(int(page_num), [])
+
     def _call_ollama_vision(
         self,
         image_png_bytes: bytes,
@@ -597,7 +636,7 @@ class SmartRouter:
         # socket per page over a long visual drain.
         with requests.post(
             f"{self.ollama_url}/api/generate",
-            json={"model": model, "prompt": prompt, "images": [b64], "stream": True},
+            json=vision_request_body(model, prompt, b64, stream=True, num_ctx=self.num_ctx),
             timeout=timeout,
             stream=True,
         ) as resp:

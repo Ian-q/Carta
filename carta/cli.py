@@ -197,7 +197,8 @@ def cmd_embed(args):
     if getattr(args, "visual", False) is True:
         from carta.embed.pipeline import run_visual_embed
         repo_root = cfg_path.parent.parent
-        summary = run_visual_embed(repo_root, cfg, verbose=True)
+        retry_failed = getattr(args, "retry_failed", False) is True
+        summary = run_visual_embed(repo_root, cfg, verbose=True, retry_failed=retry_failed)
         status = summary.get("status", "")
         if status == "visual_unavailable":
             sys.exit(1)
@@ -206,6 +207,16 @@ def cmd_embed(args):
             f"{summary['pages_failed']} failed, across {summary['files']} file(s).",
             flush=True,
         )
+        n_desc = summary.get("descriptions_failed", 0)
+        if n_desc:
+            print(
+                f"  {n_desc} image description(s) failed on "
+                f"{summary.get('pages_with_failed_descriptions', 0)} page(s); the pages "
+                f"are recorded as visual_failed. Retry with "
+                f"`carta embed --visual --retry-failed` (if the error says the request "
+                f"exceeds the context size, raise embed.vision_num_ctx first).",
+                flush=True,
+            )
         _notify_if_update(cfg_path, cfg)
         sys.exit(1 if summary["pages_failed"] else 0)
 
@@ -697,6 +708,20 @@ def cmd_doctor(args):
                             "  → source is missing/renamed — relocate the source "
                             "or re-point the enrichment doc (not `--repair`)"
                         )
+                # Informational, not failures: printed whatever the verdict above.
+                untracked = report.get("visual_text_untracked", {})
+                if untracked:
+                    print(
+                        f"  ℹ️  {len(untracked)} sidecar(s) predate per-page OCR chunk "
+                        f"counts; `carta embed --repair` records them (no re-embed)"
+                    )
+                failed_desc = report.get("visual_failed_pages", {})
+                if failed_desc:
+                    print(
+                        f"  ℹ️  {sum(failed_desc.values())} page(s) in {len(failed_desc)} "
+                        f"file(s) have failed image descriptions; retry with "
+                        f"`carta embed --visual --retry-failed`"
+                    )
         except Exception as e:
             if args.json:
                 # Still emit one valid JSON document; note the skipped check
@@ -1433,6 +1458,12 @@ def main():
         "--visual",
         action="store_true",
         help="Run the slow visual pass: drain visual_pending pages (OCR text + ColPali).",
+    )
+    embed_p.add_argument(
+        "--retry-failed",
+        action="store_true",
+        help="With --visual: first re-queue pages whose image descriptions failed "
+             "in an earlier drain (recorded as visual_failed in the sidecar).",
     )
     embed_p.add_argument(
         "--repair",
