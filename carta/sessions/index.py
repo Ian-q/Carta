@@ -9,7 +9,9 @@ installed, plain dense otherwise.
 Every chunk's payload carries ``session_id``, ``date``, ``start_ts``, ``end_ts``,
 ``repo``, ``worktree`` and ``branch`` so searches can filter (``session_filter``);
 chunk 0 also carries the whole structured record under ``record``, so a session
-stays readable after Claude Code has pruned its transcript.
+stays readable after Claude Code has pruned its transcript. Every chunk also carries
+``turn_start`` / ``turn_end``: the transcript turns its text was copied from
+(``carta.sessions.provenance``), the whole session for a chunk of headings only.
 
 Incremental: a transcript whose size and mtime match the state file is skipped
 unopened; one whose SHA-256 still matches is skipped unparsed; one that changed
@@ -48,15 +50,16 @@ from carta.embed.embed import (
     upsert_chunks,
 )
 from carta.embed.parse import apply_contextual_headers, chunk_text
-from carta.sessions.project import candidate_transcripts, git_worktrees, locate
+from carta.sessions.project import candidate_transcripts, git_worktrees, locate, main_checkout
 from carta.sessions.record import (
     RECORD_VERSION,
     RecordLimits,
     SessionRecord,
     build_record,
     record_heading,
-    render_record,
+    render_record_lines,
 )
+from carta.sessions import provenance as prov
 from carta.sessions.transcript import first_cwd, read_transcript
 
 STATE_VERSION = 1
@@ -172,10 +175,16 @@ def session_filter(*, since_ts: int | None = None, until_ts: int | None = None,
 def record_chunks(rec: SessionRecord, cfg: dict, generation: int) -> list[dict]:
     """Chunk dicts for ``upsert_chunks``: the rendered record, chunked like a doc."""
     chunking = (cfg.get("embed") or {}).get("chunking") or {}
-    text = render_record(rec)
+    rendered = render_record_lines(rec)
+    text = "\n".join(t for t, _ in rendered) + "\n"
     chunks = chunk_text([{"page": 1, "text": text, "headings": []}],
                         max_tokens=int(chunking.get("max_tokens", 800)),
                         overlap_fraction=float(chunking.get("overlap_fraction", 0.15)))
+    whole = (0, max(rec.turn_count - 1, 0))
+    try:
+        spans = chunk_turn_spans(rendered, [c["text"] for c in chunks], whole)
+    except Exception:   # a citation failure degrades to the whole session
+        spans = [whole] * len(chunks)
     if chunking.get("contextual_header", True):
         apply_contextual_headers(chunks, record_heading(rec), include_section=False)
     base = {
@@ -199,14 +208,53 @@ def record_chunks(rec: SessionRecord, cfg: dict, generation: int) -> list[dict]:
         "record_version": rec.record_version,
     }
     out = []
-    for c in chunks:
+    for c, (lo, hi) in zip(chunks, spans):
         c.pop("page", None)
         c.pop("section_heading", None)
         c.update(base)
+        c["turn_start"], c["turn_end"] = lo, hi
         if c["chunk_index"] == 0:
             c["record"] = rec.to_dict()
         out.append(c)
     return out
+
+
+def chunk_turn_spans(rendered: list[tuple[str, tuple[int, int] | None]],
+                     chunk_texts: list[str], whole: tuple[int, int]) -> list[tuple[int, int]]:
+    """The turn range each chunk's text was copied from.
+
+    ``chunk_text`` keeps the rendered words in order (joined by single spaces when it
+    splits), so each chunk is located as a run of words in the rendered text, and its
+    range is the span of the turns of the lines those words came from. Lines with no
+    turn (headings, metadata) do not narrow it; a chunk of only such lines, or one
+    that cannot be located, cites the whole session.
+    """
+    words: list[str] = []
+    word_span: list[tuple[int, int] | None] = []
+    for text, span in rendered:
+        for w in text.split():
+            words.append(w)
+            word_span.append(span)
+    out = []
+    start_from = 0
+    for ct in chunk_texts:
+        cw = ct.split()
+        at = _find_run(words, cw, start_from) if cw else -1
+        if at < 0:
+            out.append(whole)
+            continue
+        start_from = at
+        spans = [s for s in word_span[at:at + len(cw)] if s is not None]
+        out.append((min(s[0] for s in spans), max(s[1] for s in spans)) if spans else whole)
+    return out
+
+
+def _find_run(words: list[str], run: list[str], start: int) -> int:
+    n = len(run)
+    for i in range(start, len(words) - n + 1):
+        if words[i] == run[0] and words[i:i + n] == run:
+            return i
+    return -1 if start == 0 else _find_run(words, run, 0)
 
 
 def index_record(rec: SessionRecord, cfg: dict, client: QdrantClient, generation: int) -> int:
@@ -259,7 +307,8 @@ def run_index(cfg: dict, repo_root: Path, *, transcripts_dir: Path | None = None
         verbose: print one line per indexed session and a closing summary.
     """
     summary = {"indexed": 0, "chunks": 0, "unchanged": 0, "empty": 0, "other_project": 0,
-               "unreadable": 0, "considered": 0, "disabled": False, "records": []}
+               "unreadable": 0, "considered": 0, "disabled": False, "records": [],
+               "outcomes": prov.tally([])}
     if not (cfg.get("modules") or {}).get("session_memory", True):
         summary["disabled"] = True
         if verbose:
@@ -267,7 +316,7 @@ def run_index(cfg: dict, repo_root: Path, *, transcripts_dir: Path | None = None
         return summary
 
     scfg = _sessions_cfg(cfg)
-    repo_root = Path(repo_root)
+    repo_root = main_checkout(Path(repo_root))
     worktrees = git_worktrees(repo_root)
     limits = RecordLimits.from_config(cfg)
     include_sdk = bool(scfg.get("include_sdk_sessions", False))
@@ -320,7 +369,8 @@ def run_index(cfg: dict, repo_root: Path, *, transcripts_dir: Path | None = None
             continue
 
         try:
-            rec = build_record(read_transcript(path), repo_root=repo_root,
+            tf = read_transcript(path)
+            rec = build_record(tf, repo_root=repo_root,
                                worktrees=worktrees, limits=limits, include_sdk=include_sdk)
         except (OSError, ValueError) as e:
             summary["unreadable"] += 1
@@ -338,15 +388,15 @@ def run_index(cfg: dict, repo_root: Path, *, transcripts_dir: Path | None = None
             continue
 
         if summarize is not None:
-            try:
-                rec.summary = summarize(rec) or None
-            except Exception as e:  # an optional nicety must never cost the record
-                print(f"Warning: summary for {rec.session_id} failed: {e}", file=sys.stderr)
-                rec.summary = None
+            apply_summary(rec, summarize, tf)
 
+        prov.tally(rec.outcomes, summary["outcomes"])
         summary["records"].append({"session_id": rec.session_id, "date": rec.date,
                                    "worktree": rec.worktree, "prompts": rec.prompts_total,
-                                   "title": rec.title})
+                                   "title": rec.title,
+                                   "unverified_outcomes": sum(
+                                       o.get("status") != prov.VERIFIED
+                                       for o in rec.outcomes)})
         if dry_run:
             summary["indexed"] += 1
             if verbose:
@@ -375,10 +425,39 @@ def run_index(cfg: dict, repo_root: Path, *, transcripts_dir: Path | None = None
 
     if verbose:
         verb = "Would index" if dry_run else "Indexed"
+        unverified = summary["outcomes"]["unverified"]
+        tail = f"; {unverified} unverified outcome(s)" if unverified else ""
         print(f"{verb} {summary['indexed']} session(s), {summary['chunks']} chunk(s); "
               f"unchanged {summary['unchanged']}, no prompts {summary['empty']}, "
-              f"other project {summary['other_project']}.")
+              f"other project {summary['other_project']}{tail}.")
     return summary
+
+
+def apply_summary(rec: SessionRecord, summarize: Callable, tf) -> None:
+    """Run the optional summarizer and check what it claims (rule 2 of #137).
+
+    ``summarize(rec)`` may return a string (stored, but unverified: it has no quote),
+    or one or a list of ``{"text", "quote", "turn" | "turn_start"/"turn_end",
+    "kind"?}`` dicts (see ``provenance.outcomes_from_model``). Each is checked against
+    the transcript; the record's ``summary`` is the text of the ``summary`` outcome.
+    Any failure leaves the record exactly as the builder made it.
+    """
+    try:
+        result = summarize(rec)
+    except Exception as e:  # an optional nicety must never cost the record
+        print(f"Warning: summary for {rec.session_id} failed: {e}", file=sys.stderr)
+        return
+    try:
+        new = prov.outcomes_from_model(result)
+        texts = prov.turn_texts(tf)
+        new = [prov.verify(o, texts) for o in new]
+    except Exception as e:
+        print(f"Warning: checking the summary of {rec.session_id} failed: {e}",
+              file=sys.stderr)
+        return
+    rec.outcomes = [*rec.outcomes, *new]
+    so = prov.summary_outcome({"outcomes": new})
+    rec.summary = so["text"] if so else None
 
 
 def _mtime(path: Path) -> float:
