@@ -4,6 +4,10 @@ All notable changes to **carta-cc** are documented here. The format is loosely b
 
 ## [Unreleased]
 
+### Added
+
+- **`carta sessions import-claude-mem` keeps history that predates the transcripts (#137).** Reads a claude-mem SQLite store read-only (`--db`, default `~/.claude-mem/claude-mem.db`) and writes one session record per claude-mem session of this project (its `<name>/<worktree>` projects and rows merged into it included) into `<project>_sessions`, in the transcript indexer's record shape: summaries, observation titles (narratives with `--with-narratives`), the user's prompts, files edited, issue and PR refs. The text is model-written and has no transcript behind it, so every chunk carries `source: claude-mem`, `verified: false` and a `citation` (Claude Code and claude-mem session ids, start and end time); the brief skips such records and `carta recall` / `carta_recall` print them as UNVERIFIED. Imports use the session id `claude-mem:<id>`, so they never share points with a transcript record. A session already indexed from its transcript, or whose transcript is still on disk, is skipped. Point IDs are stable and chunk 0 holds a hash of the text, so a second run embeds nothing; `--dry-run` counts by month without writing, `--json` prints the summary, `--purge` deletes every import. Observations claude-mem types `sensitive` stay out unless `--include-sensitive`.
+
 ## [0.19.0] — 2026-12-06
 
 **Carta remembers your sessions.** Every Claude Code transcript in a project is indexed into `<project>_sessions` as a deterministic record (prompts, files edited, issues, PRs, commits, outcome) with no model call. `carta recall` and the `carta_recall` MCP tool search those records, and a session-start brief lists recent work in the current worktree. Every derived statement in a record cites the transcript turns it came from, and a claimed outcome is kept only if its quote is found in those turns. Ollama can now be split between an ingest host and a query host, and a recall hook that had died silently now shows up in `carta doctor`.
