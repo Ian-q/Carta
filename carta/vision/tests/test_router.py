@@ -1328,3 +1328,85 @@ class TestExtractPageDeep:
         with patch.object(router, "_call_ollama_vision", return_value="txt"):
             result = router.extract_page_deep(page, 1)
         assert len(result) > 2  # multi-tile page, more than a single tile's worth
+
+
+# ---------------------------------------------------------------------------
+# Context size and failure recording (#148)
+# ---------------------------------------------------------------------------
+
+def _ok_stream():
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.iter_lines.return_value = iter([b'{"response": "ok", "done": true}'])
+    resp.__enter__.return_value = resp
+    resp.__exit__.return_value = False
+    return resp
+
+
+class TestVisionNumCtx:
+    def test_default_num_ctx_is_sent_as_ollama_option(self):
+        """Every OCR/vision call carries options.num_ctx — without it Ollama runs
+        at its server default (often 4096), smaller than one page image."""
+        from carta.config import DEFAULTS
+        router = SmartRouter(_cfg())
+        with patch("carta.vision.router.requests") as mock_requests:
+            mock_requests.post.return_value = _ok_stream()
+            router._call_ollama_vision(b"png", model="qwen3-vl:8b", prompt="describe")
+        body = mock_requests.post.call_args[1]["json"]
+        assert body["options"] == {"num_ctx": DEFAULTS["embed"]["vision_num_ctx"]}
+        assert DEFAULTS["embed"]["vision_num_ctx"] >= 12288  # one ~8.4k-token page + answer
+
+    def test_configured_num_ctx_wins(self):
+        router = SmartRouter(_cfg(vision_num_ctx=32768))
+        with patch("carta.vision.router.requests") as mock_requests:
+            mock_requests.post.return_value = _ok_stream()
+            router._call_ollama_vision(b"png", model="glm-ocr:latest", prompt="extract")
+        assert mock_requests.post.call_args[1]["json"]["options"] == {"num_ctx": 32768}
+
+    def test_zero_sends_no_options(self):
+        router = SmartRouter(_cfg(vision_num_ctx=0))
+        with patch("carta.vision.router.requests") as mock_requests:
+            mock_requests.post.return_value = _ok_stream()
+            router._call_ollama_vision(b"png", model="glm-ocr:latest", prompt="extract")
+        assert "options" not in mock_requests.post.call_args[1]["json"]
+
+    def test_legacy_vision_path_sends_num_ctx(self):
+        from carta.embed import vision
+        resp = MagicMock(status_code=200)
+        resp.json.return_value = {"response": "a caption"}
+        with patch.object(vision.requests, "post", return_value=resp) as post:
+            vision._call_vision_model(b"png", "http://x", "m", num_ctx=16384)
+        assert post.call_args[1]["json"]["options"] == {"num_ctx": 16384}
+
+
+class TestFailureRecording:
+    def test_failed_image_description_is_recorded_per_page(self):
+        """A failed VLM call still degrades (other images kept) but is remembered
+        for the drain to write onto the sidecar, then forgotten once popped."""
+        router = SmartRouter(_cfg())
+        crops = [(0, b"a"), (1, b"b")]
+
+        def call(png, **kw):
+            if png == b"b":
+                raise RuntimeError("Ollama returned 400: request (8342 tokens) exceeds "
+                                   "the available context size (4096 tokens)")
+            return "chart"
+
+        with patch.object(router, "_extract_image_crops", return_value=crops), \
+             patch.object(router, "_call_ollama_vision", side_effect=call):
+            chunks = router._route_text_with_images(MagicMock(), 27, MagicMock(), MagicMock())
+        assert [c["image_index"] for c in chunks] == [0]
+        failures = router.pop_failures(27)
+        assert len(failures) == 1
+        assert failures[0]["image_index"] == 1
+        assert failures[0]["model"] == router.vision_model
+        assert "context size" in failures[0]["error"]
+        assert router.pop_failures(27) == []
+
+    def test_failed_ocr_is_recorded(self):
+        router = SmartRouter(_cfg())
+        page = MagicMock()
+        page.get_pixmap.return_value = _pixmap()
+        with patch.object(router, "_call_ollama_vision", side_effect=RuntimeError("timeout")):
+            assert router._route_structured(page, 3) == []
+        assert [f["model"] for f in router.pop_failures(3)] == [router.ocr_model]

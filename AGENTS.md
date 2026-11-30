@@ -148,6 +148,9 @@ visual-rich enough to justify the cost.
 For the OCR/VLM text-extraction pipeline (separate from ColPali), use `vision_routing`
 to override the per-page routing heuristic: `auto` (default) | `ocr` | `vision` | `off`.
 Set `vision_call_timeout_s` if Ollama calls time out on dense pages (default: 300 s).
+`vision_num_ctx` (default 16384) is sent as Ollama's `num_ctx` on every OCR/vision call;
+a "request exceeds the available context size" warning means raise it, then re-run the
+failed pages with `carta embed --visual --retry-failed`.
 
 See the "Scoping heavy visual models" section in README.md for full config reference.
 

@@ -9,6 +9,15 @@ from __future__ import annotations
 
 VISUAL_PENDING_KEY = "visual_pending"
 VISUAL_DONE_KEY = "visual_done"
+# {page: n} — OCR/vision text chunks the drain stored in _doc for that page (#147).
+# Kept apart from chunk_count (the text pass's count) so a re-drained page
+# replaces its entry instead of adding to it. A sidecar without this key predates
+# the field: the integrity scan does not count its drain points against it.
+VISUAL_TEXT_CHUNKS_KEY = "visual_text_chunks"
+# {page: [{"model", "image_index", "error"}]} — image descriptions / OCR calls that
+# failed while the page was drained (#148). The page is still marked done (its
+# other output was stored); `carta embed --visual --retry-failed` re-queues it.
+VISUAL_FAILED_KEY = "visual_failed"
 
 
 def add_pending_pages(sidecar: dict, pages: list[int]) -> None:
@@ -28,6 +37,23 @@ def move_to_done(sidecar: dict, page: int) -> None:
     if page not in done:
         done = sorted(done + [page])
     sidecar[VISUAL_DONE_KEY] = done
+
+
+def requeue_failed_pages(sidecar: dict) -> list[int]:
+    """Move every page recorded in visual_failed back to visual_pending.
+
+    The page leaves visual_done (add_pending_pages would otherwise skip it); its
+    visual_failed entry stays until a drain of the page succeeds without failures.
+    Returns the re-queued pages.
+    """
+    failed = sorted(int(p) for p in (sidecar.get(VISUAL_FAILED_KEY) or {}))
+    if not failed:
+        return []
+    sidecar[VISUAL_DONE_KEY] = [
+        p for p in sidecar.get(VISUAL_DONE_KEY, []) or [] if p not in failed
+    ]
+    add_pending_pages(sidecar, failed)
+    return failed
 
 
 def queue_summary(sidecars: list[dict]) -> dict:

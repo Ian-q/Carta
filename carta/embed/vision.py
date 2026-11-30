@@ -146,6 +146,7 @@ def _call_vision_model(
     ollama_url: str,
     model: str,
     timeout: int = 60,
+    num_ctx: int = 0,
 ) -> str:
     """Send a PNG image to an Ollama vision model and return the description.
 
@@ -154,6 +155,7 @@ def _call_vision_model(
         ollama_url: base URL for Ollama API (e.g. "http://localhost:11434").
         model: Ollama model name (e.g. "llava:latest").
         timeout: request timeout in seconds.
+        num_ctx: Ollama context window (``options.num_ctx``); 0 sends none (#148).
 
     Returns:
         Description string from the model.
@@ -161,15 +163,11 @@ def _call_vision_model(
     Raises:
         RuntimeError: if Ollama returns a non-200 status.
     """
+    from carta.vision.router import vision_request_body
     b64 = base64.b64encode(image_png_bytes).decode("utf-8")
     resp = requests.post(
         f"{ollama_url}/api/generate",
-        json={
-            "model": model,
-            "prompt": VISION_PROMPT,
-            "images": [b64],
-            "stream": False,
-        },
+        json=vision_request_body(model, VISION_PROMPT, b64, stream=False, num_ctx=num_ctx),
         timeout=timeout,
     )
     if resp.status_code != 200:
@@ -204,8 +202,9 @@ def extract_image_descriptions(pdf_path: Path, cfg: dict) -> list[dict]:
     Returns:
         List of image description dicts, empty if no images or all failed.
     """
-    from carta.config import ingest_ollama_url
+    from carta.config import ingest_ollama_url, vision_num_ctx
     ollama_url = ingest_ollama_url(cfg)  # vision is ingest (#116)
+    num_ctx = vision_num_ctx(cfg)
     model = cfg["embed"].get("ollama_vision_model", "llava:latest")
 
     with mupdf_quiet():
@@ -226,7 +225,7 @@ def extract_image_descriptions(pdf_path: Path, cfg: dict) -> list[dict]:
             embedded_pngs = _extract_embedded_images(doc, page, fitz)
             for img_index, png_bytes in enumerate(embedded_pngs):
                 try:
-                    description = _call_vision_model(png_bytes, ollama_url, model)
+                    description = _call_vision_model(png_bytes, ollama_url, model, num_ctx=num_ctx)
                     results.append({
                         "page_num": page_num,
                         "image_index": img_index,
@@ -244,7 +243,7 @@ def extract_image_descriptions(pdf_path: Path, cfg: dict) -> list[dict]:
             if not embedded_pngs and _has_significant_vector_content(page):
                 try:
                     png_bytes = _render_page_as_png(page, dpi=150)
-                    description = _call_vision_model(png_bytes, ollama_url, model)
+                    description = _call_vision_model(png_bytes, ollama_url, model, num_ctx=num_ctx)
                     results.append({
                         "page_num": page_num,
                         "image_index": 0,

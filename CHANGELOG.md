@@ -4,6 +4,11 @@ All notable changes to **carta-cc** are documented here. The format is loosely b
 
 ## [Unreleased]
 
+### Fixed
+
+- **A drained PDF no longer reads as a count mismatch, so `--repair` no longer loops on it (#147).** The `--visual` drain stores each page's OCR text in the `_doc` collection, but only the text pass's count reached the sidecar, so every drained PDF showed `count mismatch (sidecar N vs qdrant M)` and `carta embed --repair` purged it, re-embedded it and re-queued its pages, which the next drain stored again. The drain now records the chunks it stored per page (`visual_text_chunks`), and the integrity scan compares the text pass's points (`chunk_count`) and the drain's points (payload `source: visual_drainer`) against each separately. A re-drained page replaces its entry and sweeps its own older OCR points, so the count holds across re-drains, generation bumps and a page that now yields less; a text re-embed that sweeps the file's points empties the map with them. **Existing corpora:** sidecars written before this have no map and their drain points are left out of the comparison, so the false mismatches disappear on upgrade; `carta embed --repair` fills the map from Qdrant (no re-embed, no model calls), and the next drain of such a file reads the counts first.
+- **OCR and image-description requests set Ollama's context size (#148).** Carta sent no `num_ctx`, so these calls ran at the server's default (often 4096 tokens) and a full-page image (about 6,000 to 8,500 tokens for `qwen3-vl:8b` at 150 dpi) failed with HTTP 400. New `embed.vision_num_ctx`, default 16384, sent as `options.num_ctx` on every OCR/vision call; `0` sends none. A description that still fails is recorded on the sidecar (`visual_failed`, per page, with the model and error), counted in the `--visual` summary and in `carta doctor`, and re-queued by the new `carta embed --visual --retry-failed`.
+
 ## [0.18.0] — 2026-10-17
 
 **Carta gets a second arm, and its recall hook stops guessing.** Search answers "which passage is about this question?"; nothing answered "which docs describe the file I just changed?", which is the question a stale doc actually poses. A deterministic graph arm now does: mention, co-change and symbol edges in a local SQLite store, queried by `carta impact` with no model, Qdrant or Ollama involved.
