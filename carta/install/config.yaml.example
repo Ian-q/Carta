@@ -75,6 +75,7 @@ embed:
   ollama_vision_model: qwen3-vl:8b         # PDF page describer (requires Ollama >= 0.12.7)
   ocr_model: glm-ocr:latest                # OCR for text/tables on image-heavy pages
   vision_routing: auto                     # auto | ocr | vision | both
+  vision_num_ctx: 16384                    # Ollama context for OCR/vision calls; one page image is ~8k tokens
   chunking:
     max_tokens: 800
     overlap_fraction: 0.15
