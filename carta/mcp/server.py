@@ -797,7 +797,13 @@ def carta_recall(
         {"results": [{"rank", "score", "session_id", "date", "started_at", "ended_at",
         "repo", "worktree", "branch", "title", "first_prompt", "summary", "issues",
         "prs", "commits", "transcript_path", "transcript_exists", "passages":
-        [{"chunk_index", "text"}]}]}, best first. Or {"error", "detail"}; error
+        [{"chunk_index", "text", "turn_start", "turn_end"}], "citation":
+        {"transcript_path", "session_id", "turn_start", "turn_end",
+        "transcript_exists", "resolves_to"}, "summary_status", "outcomes"}]},
+        best first. Cite a session by its citation; "resolves_to": "record" means
+        the transcript was pruned and the text is the copy kept in the index. A
+        "summary_status" of "unverified" means the summary's quote was not found
+        in the transcript: do not repeat it as fact. Or {"error", "detail"}; error
         "not_indexed" means no session has been indexed yet.
     """
     return _recall(query, since=since, worktree=worktree, branch=branch, limit=limit)

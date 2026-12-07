@@ -8,6 +8,12 @@ hits are grouped by session: each session keeps its best rank, and up to
 words with the query. The structured record stored on each session's chunk 0 then
 supplies the date, title, first prompt, issues and PRs.
 
+Every hit carries a ``citation`` (``transcript_path``, ``session_id``, ``turn_start``,
+``turn_end``) taken from its best chunk, and every passage the turn range of its
+chunk (``carta.sessions.provenance``). A summary is returned with its
+``summary_status``; an unverified one is marked as such. Reading the citation fields
+fails soft: a record indexed before them still comes back, with an unknown range.
+
 No model is called besides the embedding of the query itself.
 """
 from __future__ import annotations
@@ -20,7 +26,9 @@ from pathlib import Path
 from qdrant_client import QdrantClient
 from qdrant_client.models import FieldCondition, Filter, MatchAny, MatchValue
 
+from carta.sessions import provenance as prov
 from carta.sessions.index import session_filter, sessions_collection
+from carta.sessions.record import headline_prompt
 
 DEFAULT_LIMIT = 5
 PASSAGE_CHARS = 320
@@ -176,18 +184,22 @@ def recall(query: str, cfg: dict, *, since_ts: int | None = None,
     order: list[str] = []
     best: dict[str, float] = {}
     chunks: dict[str, list[dict]] = {}
+    spans: dict[str, tuple] = {}
     for point, score in _search_points(client, coll, query, qvec, cfg, flt, fetch):
         pl = point.payload or {}
         sid = pl.get("session_id")
         if not sid:
             continue
+        span = (_int_or_none(pl.get("turn_start")), _int_or_none(pl.get("turn_end")))
         if sid not in best:
             order.append(sid)
             best[sid] = float(score)
             chunks[sid] = []
+            spans[sid] = span
         if len(chunks[sid]) < passages and (pl.get("text") or "").strip():
             chunks[sid].append({"chunk_index": pl.get("chunk_index"),
-                                "text": best_passage(pl["text"], query)})
+                                "text": best_passage(pl["text"], query),
+                                "turn_start": span[0], "turn_end": span[1]})
 
     order = order[:limit]
     records = fetch_records(client, coll, order)
@@ -207,7 +219,7 @@ def recall(query: str, cfg: dict, *, since_ts: int | None = None,
             "worktree": head.get("worktree", ""),
             "branch": head.get("branch", ""),
             "title": head.get("title", "") or "",
-            "first_prompt": prompts[0] if prompts else "",
+            "first_prompt": headline_prompt(prompts),
             "summary": rec.get("summary") or "",
             "issues": list(head.get("issues") or []),
             "prs": list(head.get("prs") or []),
@@ -217,9 +229,39 @@ def recall(query: str, cfg: dict, *, since_ts: int | None = None,
             and Path(head["transcript_path"]).exists(),
             "passages": chunks.get(sid, []),
         }
+        hit.update(_provenance(head, rec, spans.get(sid, (None, None))))
         hit["file_path"] = session_key(hit)
         results.append(hit)
     return results
+
+
+def _int_or_none(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def _provenance(head: dict, rec: dict, span: tuple) -> dict:
+    """A hit's citation, summary status and outcomes. Never raises: with a record
+    indexed before citations, the range falls back to the whole session or stays
+    unknown, and the hit is still returned."""
+    out = {"citation": prov.citation(head.get("transcript_path", ""),
+                                     head.get("session_id", ""), None, None),
+           "summary_status": "", "outcomes": []}
+    try:
+        t0, t1 = span
+        if t0 is None:
+            count = _int_or_none(rec.get("turn_count"))
+            if count:
+                t0, t1 = 0, count - 1
+        out["citation"] = prov.citation(head.get("transcript_path", ""),
+                                        head.get("session_id", ""), t0, t1)
+        if rec.get("summary"):
+            so = prov.summary_outcome(rec)
+            out["summary_status"] = (so or {}).get("status") or prov.UNVERIFIED
+        out["outcomes"] = [{k: o.get(k) for k in (*prov.OUTCOME_KEYS, "reason") if k in o}
+                           for o in (rec.get("outcomes") or []) if isinstance(o, dict)]
+    except Exception:
+        pass
+    return out
 
 
 def refs_text(issues: list, prs: list, max_refs: int = 6) -> str:
@@ -249,11 +291,18 @@ def format_results(results: list[dict], width: int = 100) -> str:
         out.append(f"    {one_line(h['title'] or h['first_prompt'], width)}")
         if h["title"] and h["first_prompt"]:
             out.append(f"    asked: {one_line(h['first_prompt'], width - 7)}")
+        if h.get("summary"):
+            label = "summary" if h.get("summary_status") == prov.VERIFIED \
+                else "summary (UNVERIFIED: its quote is not in the transcript)"
+            out.append(f"    {label}: {one_line(h['summary'], width)}")
         refs = refs_text(h["issues"], h["prs"])
         if refs:
             out.append(f"    refs: {refs}")
+        if h.get("citation"):
+            out.append(f"    cite: {prov.format_citation(h['citation'])}")
         for p in h["passages"]:
-            out.append(f"    > {p['text']}")
+            turns = prov.turns_text(p.get("turn_start"), p.get("turn_end"))
+            out.append(f"    > {p['text']}  [{turns}]")
         out.append("")
     return "\n".join(out).rstrip() + ("\n" if out else "")
 

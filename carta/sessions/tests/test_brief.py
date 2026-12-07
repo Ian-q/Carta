@@ -94,19 +94,42 @@ def test_brief_trims_long_prompts(env):
     env["client"] = build_index(env["cfg"], env["root"], transcripts=[tr])
     lines = _brief(env, width=80)
     assert all(len(ln) <= 80 for ln in lines[1:])
-    assert lines[2].endswith("…")
+    assert "…  [sess-lon t0]" in lines[2]
 
 
-def test_brief_prefers_summary(env):
+def _summarized(env, summarize):
     from carta.sessions import index as sidx
     from carta.sessions.tests.corpus import bow_embedding, write_all
     write_all(env["cfg"], sessions(env["root"])[3:])
     client = QdrantClient(":memory:")
     with patch("carta.embed.embed.get_embedding", side_effect=bow_embedding):
-        sidx.run_index(env["cfg"], env["root"], client=client, backfill=True, verbose=False,
-                       summarize=lambda rec: "Refreshed the install guide.")
+        result = sidx.run_index(env["cfg"], env["root"], client=client, backfill=True,
+                                force=True, verbose=False, summarize=summarize)
     env["client"] = client
-    assert "Refreshed the install guide." in _brief(env)[2]
+    return result
+
+
+def test_brief_prefers_a_verified_summary(env):
+    # sess-readme: turn 0 is the prompt, turn 1 the reply "README install steps updated."
+    _summarized(env, lambda rec: {"text": "Refreshed the install guide.",
+                                  "quote": "README  install\n steps updated", "turn": 1})
+    line = _brief(env)[2]
+    assert "Refreshed the install guide." in line
+    assert line.endswith("[sess-rea t1]")
+
+
+def test_brief_never_shows_an_unverified_summary(env):
+    # A fabricated quote, a quote from the wrong turn, and a bare string (no quote).
+    for claim in ({"text": "Rewrote the build system.", "quote": "rewrote the whole build",
+                   "turn": 1},
+                  {"text": "Refreshed the install guide.",
+                   "quote": "README install steps updated", "turn": 0},
+                  "Refreshed the install guide."):
+        result = _summarized(env, lambda rec, c=claim: c)
+        assert result["outcomes"]["by_source"]["model"]["unverified"] == 1
+        line = _brief(env)[2]
+        assert "Update the README install section" in line, claim
+        assert "Refreshed" not in line and "Rewrote" not in line
 
 
 def test_brief_empty_when_no_collection(env):
