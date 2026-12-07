@@ -843,6 +843,15 @@ embed:
   vision_call_timeout_s: 600   # 10 minutes for very dense pages
 ```
 
+**`vision_num_ctx` — context size for OCR/vision calls**
+
+Every OCR and image-description request sends this as Ollama's `options.num_ctx` (default 16384). Without it Ollama uses its server default, often 4096 tokens, and a full-page image at `vision_render_dpi: 150` (about 6,000 to 8,500 tokens for `qwen3-vl:8b`) fails with `HTTP 400 ... exceeds the available context size`. Raise it if you raise `vision_render_dpi`; set `0` to send nothing and use the server default.
+
+```yaml
+embed:
+  vision_num_ctx: 16384
+```
+
 **Recommended ColQwen successor model**
 
 `vidore/colqwen2.5-v0.2` is the current recommended ColQwen successor. It loads via the same native `ColQwen2` transformers path and generally outperforms `colqwen2-v1.0-hf` on technical documents. Swap it in without any other config changes:
@@ -879,6 +888,12 @@ Drains the visual queue. For each pending page it runs:
 2. ColPali page-image embedding → stored in the `_visual` collection
 
 Each page is checkpointed (`visual_pending → visual_done`) as it completes, so the pass is resumable — interrupt at any time and re-run; only unfinished pages are retried.
+
+The sidecar also records, per page, how many OCR text chunks the drain stored (`visual_text_chunks`), so `carta doctor` can compare the text pass and the drain against Qdrant separately. An image description that fails (a timeout, or a request larger than `vision_num_ctx`) does not hold the page back: the page is marked done with what did succeed, the failed call is recorded under `visual_failed`, and the end-of-run summary counts them. Re-run those pages with:
+
+```bash
+carta embed --visual --retry-failed
+```
 
 **Typical workflow:**
 
@@ -947,7 +962,8 @@ carta embed --repair
 ```
 
 Purges and force re-embeds all files flagged by the integrity checks, and fixes stuck-stale sidecars
-in place. The summary reports: repaired / purged / flagged `extraction_failed` / queued-for-visual /
+in place. Sidecars written before the drain recorded its per-page OCR chunk counts get those counts
+filled in from Qdrant: a sidecar write, with no re-embed and no model calls. The summary reports: repaired / purged / flagged `extraction_failed` / queued-for-visual /
 failed.
 
 > **Agents:** see [`docs/field-notes.md`](docs/field-notes.md) for hard-won operating notes —

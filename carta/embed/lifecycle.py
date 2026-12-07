@@ -194,7 +194,8 @@ RETRY_BACKOFF_S = 0.25
 
 
 def delete_other_points(
-    client, collection_name: str, rel_path: str, keep_ids: list[str]
+    client, collection_name: str, rel_path: str, keep_ids: list[str],
+    extra_must: list | None = None,
 ) -> None:
     """Delete every point for a file except the ones just written.
 
@@ -203,9 +204,14 @@ def delete_other_points(
     stale generations, and tail chunks of files that shrank — regardless of
     what doc_generation they carry.  Best-effort: errors are retried then
     reported, but never fail the embed that just succeeded.
+
+    ``extra_must`` narrows the sweep to a subset of the file's points (the
+    visual drain passes ``page_num`` + ``source`` conditions so re-draining one
+    page only replaces that page's OCR points, #147).
     """
     selector = Filter(
-        must=[FieldCondition(key="file_path", match=MatchValue(value=rel_path))],
+        must=[FieldCondition(key="file_path", match=MatchValue(value=rel_path)),
+              *(extra_must or [])],
         must_not=[HasIdCondition(has_id=keep_ids)],
     )
     last_exc = None

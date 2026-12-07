@@ -384,9 +384,10 @@ def test_colpali_upsert_shortfall_raises(monkeypatch, tmp_path):
 
 
 def test_full_success_returns_true(monkeypatch, tmp_path):
-    """When both upserts store everything expected, the page is done (True)."""
+    """When both upserts store everything expected, the page is done: it returns
+    the page's stored OCR chunk count and no failed descriptions (#147, #148)."""
     assert _drain_one_page(monkeypatch, tmp_path, upsert_chunks_ret=None, upsert_visual_ret=None,
-                           with_visual_page=True) is True
+                           with_visual_page=True) == {"text_chunks": 1, "failed_descriptions": []}
 
 
 def test_drain_processes_out_of_scope_file(monkeypatch, tmp_path):
@@ -485,7 +486,7 @@ def test_visual_embed_one_page_skips_colpali_when_out_of_scope(monkeypatch, tmp_
         )
     )
 
-    assert result is True
+    assert result["text_chunks"] == 1
     assert upsert_chunks_calls, "OCR chunks must still be upserted for an out-of-scope file"
     fake_embedder.embed_pdf_pages.assert_not_called()
     assert upsert_visual_calls == []
@@ -502,7 +503,7 @@ def test_visual_embed_one_page_runs_colpali_when_in_scope(monkeypatch, tmp_path)
         )
     )
 
-    assert result is True
+    assert result["text_chunks"] == 1
     assert upsert_chunks_calls, "OCR chunks must be upserted"
     fake_embedder.embed_pdf_pages.assert_called_once()
     assert upsert_visual_calls, "ColPali page must be upserted for an in-scope file"

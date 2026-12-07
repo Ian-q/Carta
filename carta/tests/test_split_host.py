@@ -192,7 +192,7 @@ def test_image_descriptions_use_ingest_url(tmp_path):
     seen = []
     with patch.object(vision, "_extract_embedded_images", return_value=[b"png"]), \
          patch.object(vision, "_call_vision_model",
-                      side_effect=lambda png, url, model: seen.append(url) or "a caption"):
+                      side_effect=lambda png, url, model, **kw: seen.append(url) or "a caption"):
         out = vision.extract_image_descriptions(pdf, _cfg(ingest=INGEST))
     assert seen == [INGEST] and out[0]["text"] == "a caption"
 

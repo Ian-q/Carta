@@ -15,6 +15,11 @@ from carta.config import collection_name, collection_for_doc_type
 from carta.embed.lifecycle import compute_file_hash
 from carta.embed.induct import iter_canonical_sidecars
 from carta.embed.enrichment import enrichment_is_stale
+from carta.embed.visual_queue import VISUAL_FAILED_KEY, VISUAL_TEXT_CHUNKS_KEY
+
+# Payload `source` of the points the `--visual` drain writes (pipeline.VISUAL_DRAIN_SOURCE;
+# not imported from there — integrity must not pull in the embed pipeline).
+_DRAIN_SOURCE = "visual_drainer"
 
 
 def _scroll_all(client, coll: str):
@@ -43,7 +48,22 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
                               (informational; path-based IDs make this harmless)
         empty_files:          [file_path] — every point for the file has empty text
         partial_empty_files:  {file_path: n_empty} — some (not all) points empty
-        count_mismatches:     {file_path: {"sidecar": n, "qdrant": n}}
+        count_mismatches:     {file_path: {"sidecar": n, "qdrant": n, ...}} — n
+                              counts text-pass chunks plus the visual drain's
+                              OCR chunks; when the file has drain chunks the
+                              breakdown is in "text" and "visual_text"
+                              ({"sidecar", "qdrant"} each).
+                              Text-pass chunks are compared with chunk_count;
+                              drain chunks (payload source "visual_drainer")
+                              with the sum of visual_text_chunks (#147). A
+                              sidecar written before that key existed has its
+                              drain chunks left out of the comparison.
+        visual_text_untracked: {file_path: {page: n}} — sidecars with drain
+                              chunks in Qdrant but no visual_text_chunks map;
+                              `--repair` records these counts (no re-embed)
+        visual_failed_pages:  {file_path: n_pages} — pages whose drain recorded
+                              failed image descriptions (#148); retried by
+                              `carta embed --visual --retry-failed`
         stuck_stale:          [rel_path] — status="stale" but file hash matches disk
         affected_files:       sorted union of _doc files needing re-embed/purge
                               (empty + partial + count mismatches; slug collisions
@@ -68,6 +88,9 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
     slug_files: dict[str, set] = defaultdict(set)
     per_file_counts: dict[str, int] = defaultdict(int)
     per_file_empty: dict[str, int] = defaultdict(int)
+    # Visual-drain OCR points, per file and per page (#147).
+    per_file_drain: dict[str, int] = defaultdict(int)
+    per_file_drain_pages: dict[str, dict[int, int]] = defaultdict(lambda: defaultdict(int))
 
     if client.collection_exists(coll):
         for payload in _scroll_all(client, coll):
@@ -75,6 +98,11 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
             slug = payload.get("slug", "")
             slug_files[slug].add(fp)
             per_file_counts[fp] += 1
+            if payload.get("source") == _DRAIN_SOURCE:
+                per_file_drain[fp] += 1
+                page = payload.get("page_num")
+                if isinstance(page, int):
+                    per_file_drain_pages[fp][page] += 1
             if not (payload.get("text") or "").strip():
                 per_file_empty[fp] += 1
 
@@ -124,6 +152,8 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
     # whose current_path resolves to a real file they do not own (#40).
     count_mismatches: dict[str, dict] = {}
     visual_count_mismatches: dict[str, dict] = {}
+    visual_text_untracked: dict[str, dict] = {}
+    visual_failed_pages: dict[str, int] = {}
     stuck_stale: list[str] = []
     stale_enrichments: list[str] = []
     orphaned_enrichments: list[dict] = []
@@ -145,6 +175,20 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
         # strongest mismatch of all, not an exemption.
         qdrant_count = routed_counts.get(rel, 0)
         sidecar_count = sc.get("chunk_count")
+        # Split off the visual drain's OCR points (#147): chunk_count is the
+        # text pass's count, and the drain records its own per page.
+        qdrant_drain = per_file_drain.get(rel, 0) if routed_counts is per_file_counts else 0
+        drain_map = sc.get(VISUAL_TEXT_CHUNKS_KEY)
+        if isinstance(drain_map, dict):
+            sidecar_drain = sum(int(v or 0) for v in drain_map.values())
+        else:
+            # Written before the map existed: nothing to compare the drain's
+            # points with, so leave them out rather than flag every drained PDF.
+            sidecar_drain = qdrant_drain
+            if qdrant_drain:
+                visual_text_untracked[rel] = dict(sorted(per_file_drain_pages.get(rel, {}).items()))
+        if sc.get(VISUAL_FAILED_KEY):
+            visual_failed_pages[rel] = len(sc[VISUAL_FAILED_KEY])
 
         # Stuck-stale: status is "stale" but file hash matches disk — a bug
         # artifact, not a pending re-embed.
@@ -163,15 +207,17 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
         # Checked for "embedded" sidecars AND stuck-stale ones (their counts
         # should agree with Qdrant — nothing is pending). Genuinely-stale
         # sidecars (hash differs) are expected to be out of sync and exempt.
+        qdrant_text = qdrant_count - qdrant_drain
         if (
             (status == "embedded" or is_stuck)
             and sidecar_count is not None
-            and sidecar_count != qdrant_count
+            and (sidecar_count != qdrant_text or sidecar_drain != qdrant_drain)
         ):
-            count_mismatches[rel] = {
-                "sidecar": sidecar_count,
-                "qdrant": qdrant_count,
-            }
+            entry = {"sidecar": sidecar_count + sidecar_drain, "qdrant": qdrant_count}
+            if sidecar_drain or qdrant_drain:
+                entry["text"] = {"sidecar": sidecar_count, "qdrant": qdrant_text}
+                entry["visual_text"] = {"sidecar": sidecar_drain, "qdrant": qdrant_drain}
+            count_mismatches[rel] = entry
 
         # Visual count mismatch: sidecar visual_done count vs _visual point
         # count. Files no longer on disk surface as orphaned_visual_files (#38).
@@ -216,6 +262,8 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
         "affected_files": sorted(affected),
         "visual_count_mismatches": visual_count_mismatches,
         "orphaned_visual_files": orphaned_visual_files,
+        "visual_text_untracked": visual_text_untracked,
+        "visual_failed_pages": visual_failed_pages,
         "stale_enrichments": sorted(stale_enrichments),
         "orphaned_enrichments": sorted(orphaned_enrichments, key=lambda d: d["current_path"]),
     }

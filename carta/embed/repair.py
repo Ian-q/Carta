@@ -11,6 +11,10 @@ are purged, while count mismatches for live files are re-queued for the
 `--visual` drain rather than deleted — ColPali embeddings can't be re-created
 deterministically, but the visual point IDs are idempotent so a re-drain
 overwrites in place.
+
+Sidecars written before ``visual_text_chunks`` existed (#147) get the map filled
+in from the drain's points already in Qdrant — a sidecar write, no re-embed and
+no model call.
 """
 from __future__ import annotations
 
@@ -23,6 +27,7 @@ from carta.config import collection_name
 from carta.embed.induct import read_sidecar, sidecar_path
 from carta.embed.integrity import scan_corpus_integrity
 from carta.embed.pipeline import run_embed_file
+from carta.embed.visual_queue import VISUAL_TEXT_CHUNKS_KEY
 
 
 def _delete_file_points(client, coll: str, rel_path: str) -> None:
@@ -38,14 +43,40 @@ def run_repair(repo_root: Path, cfg: dict, verbose: bool = True) -> dict:
     report = scan_corpus_integrity(cfg, repo_root, client=client)
     coll = collection_name(cfg, "doc")
 
+    # Record per-page drain counts for sidecars that predate the field (#147).
+    # Only a sidecar write: the points are already there and correct, so this
+    # needs no re-embed, no OCR and no GPU. Files re-embedded below are skipped —
+    # their purge empties the map anyway.
+    affected_set = set(report["affected_files"])
+    visual_text_recorded = 0
+    if report.get("visual_text_untracked"):
+        from carta.embed.pipeline import _update_sidecar
+        for rel, pages in report["visual_text_untracked"].items():
+            if rel in affected_set:
+                continue
+            sc_path = sidecar_path(repo_root / rel, repo_root)
+            if not sc_path.exists():
+                continue
+            _update_sidecar(sc_path, {
+                VISUAL_TEXT_CHUNKS_KEY: {int(p): int(n) for p, n in sorted(pages.items())},
+            })
+            visual_text_recorded += 1
+        if verbose and visual_text_recorded:
+            print(
+                f"  recorded visual OCR chunk counts for {visual_text_recorded} "
+                f"sidecar(s) written before they were tracked (no re-embed)",
+                flush=True,
+            )
+
     if (not report["affected_files"] and not report["stuck_stale"]
             and not report.get("orphaned_visual_files")
             and not report.get("visual_count_mismatches")):
-        if verbose:
+        if verbose and not visual_text_recorded:
             print("Corpus integrity: nothing to repair.", flush=True)
         return {"affected": 0, "repaired": 0, "purged_only": 0,
                 "flagged": 0, "queued_visual": 0, "failed": 0, "stale_fixed": 0,
-                "visual_purged": 0, "visual_requeued": 0}
+                "visual_purged": 0, "visual_requeued": 0,
+                "visual_text_recorded": visual_text_recorded}
 
     repaired = purged_only = flagged = queued_visual = failed = 0
     for rel in report["affected_files"]:
@@ -56,6 +87,13 @@ def run_repair(repo_root: Path, cfg: dict, verbose: bool = True) -> dict:
             _delete_file_points(client, coll, rel)
         except Exception as e:
             print(f"  Warning: could not purge points for {rel} — {e}", flush=True)
+        else:
+            # The purge took the drain's OCR points too: restart their count, so a
+            # re-embed that writes no text (pages queued for OCR) leaves a true map.
+            sc_file = sidecar_path(src, repo_root)
+            if sc_file.exists():
+                from carta.embed.pipeline import _update_sidecar
+                _update_sidecar(sc_file, {VISUAL_TEXT_CHUNKS_KEY: {}})
         if not src.exists():
             purged_only += 1
             if verbose:
@@ -143,6 +181,7 @@ def run_repair(repo_root: Path, cfg: dict, verbose: bool = True) -> dict:
         "stale_fixed": stale_fixed,
         "visual_purged": visual_purged,
         "visual_requeued": visual_requeued,
+        "visual_text_recorded": visual_text_recorded,
     }
     if verbose:
         print(
