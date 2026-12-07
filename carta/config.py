@@ -139,6 +139,12 @@ DEFAULTS = {
         "visual_triage_paths": [],  # repo-relative prefixes prioritized in visual drain; [] = no triage
         "vision_call_timeout_s": 300,  # seconds per Ollama vision/OCR call (was hardcoded 120)
         "vision_render_dpi": 150,  # full-page pixmap render DPI (structured/text-with-images-fallback/flattened+vector-drawing routes)
+        # Ollama context window (options.num_ctx) for every OCR/vision call (#148).
+        # Ollama's server default (often 4096) is smaller than one full-page image
+        # at vision_render_dpi 150: qwen3-vl:8b requests measured ~6,100-8,400
+        # tokens and failed with HTTP 400. 16384 holds one page plus a long answer.
+        # Raise it with vision_render_dpi; 0 = send nothing (server default).
+        "vision_num_ctx": 16384,
         "deep_scan": {  # NEW: vector-CAD detection thresholds (+ future tiled-render config)
             "dpi": 300,
             "tile_px": 1280,
@@ -411,6 +417,21 @@ def ingest_ollama_url(cfg: dict) -> str:
     if isinstance(url, str) and url.strip():
         return url.strip().rstrip("/")
     return query_ollama_url(cfg)
+
+
+def vision_num_ctx(cfg: dict) -> int:
+    """`embed.vision_num_ctx` as an int (#148); 0 when unset-to-zero or invalid.
+
+    Sent as Ollama's ``options.num_ctx`` on every OCR/vision call. 0 means the
+    request carries no context size and runs at the Ollama server's default.
+    """
+    embed = cfg.get("embed") or {}
+    raw = embed.get("vision_num_ctx", DEFAULTS["embed"]["vision_num_ctx"])
+    try:
+        n = int(raw or 0)
+    except (TypeError, ValueError):
+        return 0
+    return max(n, 0)
 
 
 def is_split_ollama(cfg: dict) -> bool:
