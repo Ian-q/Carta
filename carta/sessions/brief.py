@@ -5,6 +5,11 @@ each: date, the first prompt (or the summary when one was written), and the issu
 and PR numbers. Built from the payloads already stored in ``{project}_sessions`` —
 no embedding, no model call — and never longer than ``max_lines``.
 
+Every line ends with its citation, ``[<session id prefix> t<turns>]``: the session
+and the transcript turns the line's text was copied from (``carta.sessions.provenance``).
+A summary is used only when its quote verified against the transcript; an unverified
+one never reaches the brief, and the line falls back to the first prompt.
+
 It is also the SessionStart hook's output, so every failure (no config, Qdrant down,
 no collection, anything else) yields no lines rather than an error.
 """
@@ -16,9 +21,11 @@ from pathlib import Path
 from qdrant_client import QdrantClient
 from qdrant_client.models import FieldCondition, Filter, MatchValue
 
+from carta.sessions import provenance as prov
 from carta.sessions.index import sessions_collection
-from carta.sessions.project import git_worktrees, locate
+from carta.sessions.project import git_worktrees, locate, main_checkout
 from carta.sessions.recall import one_line, refs_text
+from carta.sessions.record import headline_index
 
 HARD_MAX_LINES = 15
 _LIST_FIELDS = ["session_id", "start_ts", "date", "worktree", "doc_generation"]
@@ -55,18 +62,49 @@ def recent_heads(client: QdrantClient, coll: str) -> list[dict]:
                                                  h.get("session_id", "")))
 
 
-def _line(head: dict, payload: dict, width: int, show_worktree: bool) -> str:
+def line_source(payload: dict) -> tuple[str, int | None, int | None]:
+    """The text a brief line shows and the turn range it cites.
+
+    A verified summary first, then the first prompt a person typed (slash commands
+    and continuation boilerplate skipped), then the session's title (which describes
+    the whole session), else nothing. Fails soft: an old or malformed record gives no
+    turn range.
+    """
     rec = payload.get("record") or {}
+    try:
+        so = prov.verified_summary(rec)
+        if so and so.get("text"):
+            return so["text"], so.get("turn_start"), so.get("turn_end")
+    except Exception:
+        pass
     prompts = rec.get("prompts") or []
-    text = rec.get("summary") or (prompts[0] if prompts else "") or payload.get("title", "")
+    i = headline_index(prompts)
+    if i is not None:
+        turns = rec.get("prompt_turns") or []
+        t = turns[i] if i < len(turns) and isinstance(turns[i], int) else None
+        return prompts[i], t, t
+    count = rec.get("turn_count")
+    end = count - 1 if isinstance(count, int) and count > 0 else None
+    title = rec.get("title") or payload.get("title", "") or ""
+    return title, 0 if end is not None else None, end
+
+
+def cite_text(session_id: str, turn_start, turn_end) -> str:
+    """``[1a2b3c4d t3]``: the session (id prefix) and turns a brief line cites."""
+    return f"[{(session_id or '?')[:8]} {prov.turns_text(turn_start, turn_end)}]"
+
+
+def _line(head: dict, payload: dict, width: int, show_worktree: bool) -> str:
+    text, t0, t1 = line_source(payload)
     refs = refs_text(list(payload.get("issues") or []), list(payload.get("prs") or []),
                      max_refs=4)
     prefix = f"  {head.get('date', '')}  "
     if show_worktree and head.get("worktree"):
         prefix += f"[{head['worktree']}] "
-    suffix = f"  ({refs})" if refs else ""
+    cite = cite_text(head.get("session_id") or payload.get("session_id", ""), t0, t1)
+    suffix = (f"  ({refs})" if refs else "") + f"  {cite}"
     room = max(20, width - len(prefix) - len(suffix))
-    return f"{prefix}{one_line(text, room)}{suffix}"
+    return f"{prefix}{one_line(text, room) or '(no typed prompt)'}{suffix}"
 
 
 def build_brief(cfg: dict, cwd: str | Path, *, repo_root: Path | None = None,
@@ -100,7 +138,7 @@ def build_brief(cfg: dict, cwd: str | Path, *, repo_root: Path | None = None,
     if not heads:
         return []
 
-    root = Path(repo_root) if repo_root else None
+    root = main_checkout(Path(repo_root)) if repo_root else None
     loc = locate(str(cwd), root, git_worktrees(root)) if root else None
     here = loc.worktree if loc else None
     repo = loc.repo if loc else (root.name if root else cfg.get("project_name", ""))
@@ -136,7 +174,8 @@ def build_brief(cfg: dict, cwd: str | Path, *, repo_root: Path | None = None,
                 client.retrieve(coll, ids=[h["_id"] for h in shown], with_payload=True,
                                 with_vectors=False)}
 
-    lines = ["Past sessions (Carta; `carta recall \"<words>\"` searches them):"]
+    lines = ["Past sessions (Carta; [session turns] cite the transcript; "
+             "`carta recall \"<words>\"` searches them):"]
     for (header, items, show_wt), n in zip(sections, sizes):
         if n <= 0:
             continue

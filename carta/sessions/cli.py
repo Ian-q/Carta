@@ -92,8 +92,8 @@ def _cmd_brief(args) -> None:
 
 def current_worktree(cfg_path: Path, cwd: Path | None = None) -> str | None:
     """Name of the worktree ``cwd`` is in, as the index records it."""
-    from carta.sessions.project import git_worktrees, locate
-    repo_root = cfg_path.parent.parent
+    from carta.sessions.project import git_worktrees, locate, main_checkout
+    repo_root = main_checkout(cfg_path.parent.parent)
     loc = locate(str(cwd or Path.cwd()), repo_root, git_worktrees(repo_root))
     return loc.worktree if loc else None
 
