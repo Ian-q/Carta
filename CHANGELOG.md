@@ -4,6 +4,13 @@ All notable changes to **carta-cc** are documented here. The format is loosely b
 
 ## [Unreleased]
 
+### Added
+- `carta eval recall <queries.yaml>`: scores each query against the sources that answer it (`id`, `query`, `expect` with `source` and optional `contains`, `collection` docs or sessions, `notes`) and reports hit@1, hit@5, hit@k and MRR@k overall and per collection, with the rank of every expected source and where the file surfaced when the answering chunk did not. `--json` with no path prints only JSON; `--min-hit5` exits 3 below the floor so a CI or scheduled run can gate on it; `--hook` searches with the proactive-recall hook's config. A search error counts as a miss and exits 1. Format and example: README "Retrieval quality", `carta/eval/datasets/recall-example.yaml`.
+- `carta eval <set> --json` with no path prints the metrics JSON to stdout (the text report moves to stderr).
+
+### Changed
+- The hook's search-config override (no reranker, no ColPali) is now `carta.hook.hook.hook_search_cfg`, shared with `carta eval recall --hook`.
+
 ### Fixed
 
 - **A drained PDF no longer reads as a count mismatch, so `--repair` no longer loops on it (#147).** The `--visual` drain stores each page's OCR text in the `_doc` collection, but only the text pass's count reached the sidecar, so every drained PDF showed `count mismatch (sidecar N vs qdrant M)` and `carta embed --repair` purged it, re-embedded it and re-queued its pages, which the next drain stored again. The drain now records the chunks it stored per page (`visual_text_chunks`), and the integrity scan compares the text pass's points (`chunk_count`) and the drain's points (payload `source: visual_drainer`) against each separately. A re-drained page replaces its entry and sweeps its own older OCR points, so the count holds across re-drains, generation bumps and a page that now yields less; a text re-embed that sweeps the file's points empties the map with them. **Existing corpora:** sidecars written before this have no map and their drain points are left out of the comparison, so the false mismatches disappear on upgrade; `carta embed --repair` fills the map from Qdrant (no re-embed, no model calls), and the next drain of such a file reads the counts first.

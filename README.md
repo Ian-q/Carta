@@ -91,6 +91,47 @@ superseded plan); ranking one above the gold is counted as a **hard-negative vio
 writes the full metrics, per-query ranks included, for A/B tooling. See
 `carta/eval/datasets/example.yaml`.
 
+**Recall against named sources: `carta eval recall`.** The substring format above asks "did a
+path containing this word come back?". A regression gate, or a comparison with another memory
+tool, needs to know *which* acceptable source came back, at which rank, and whether the returned
+chunk actually holds the answer:
+
+```bash
+carta eval recall .carta/eval/recall-queries.yaml            # text report
+carta eval recall .carta/eval/recall-queries.yaml --json     # JSON only, on stdout
+carta eval recall .carta/eval/recall-queries.yaml --min-hit5 0.7   # exit 3 below the floor
+carta eval recall .carta/eval/recall-queries.yaml --hook     # the proactive-recall hook's config
+```
+
+```yaml
+collection: docs                 # optional default: docs | sessions
+queries:
+  - id: bridge-baud              # unique and stable; reports key on it
+    query: "what speed does the serial link to the host run at"
+    expect:                      # one or more acceptable sources
+      - source: docs/transport.md        # repo-relative path, a bare file name, or a glob
+        contains: "460800"               # optional: must appear in the returned chunk
+      - docs/overview.md                 # bare string = source only
+    notes: "answer is in the wiring table"   # optional, not scored
+  - id: dry-boil
+    collection: sessions         # matched on session id (unique prefix) or transcript path
+    query: "when we chased the heater turning on with an empty tank"
+    expect: sess-dryboil
+```
+
+Docs queries run through the same `run_search` as `carta search` (`--hook` applies the hook's
+overrides: no reranker, no ColPali; the hook's wall-clock budget is not applied, so a slow backend
+reads as slow, not as a miss). Sessions queries run through `carta recall`. A query's rank is the
+first rank in the top `-k` (default 10) where any expectation is met; the report gives **hit@1**,
+**hit@5**, **hit@k** and **MRR@k** overall and per collection, plus each expected source's rank
+and `source_rank` — where the file came back regardless of `contains`. A file found with
+`contains` unmet means the right document surfaced but not the passage that answers. `contains`
+is case-insensitive with whitespace collapsed; it is checked against chunk text, so a visual
+(page-image) hit can satisfy only a source-only expectation, and with `search.dedupe_results`
+on, only each file's best-ranked chunk is seen. A search error counts as a miss and exits 1, so an
+unreachable backend can't pass a gate. Exit codes: 0 pass, 1 search error or a fail-open
+reranker, 2 usage, 3 below `--min-hit5`. Example: `carta/eval/datasets/recall-example.yaml`.
+
 **Comparing against public benchmarks.** To position Carta against standard suites:
 - **[ViDoRe](https://huggingface.co/spaces/vidore/vidore-leaderboard) v1/v2** (nDCG@5) — the visual-document-retrieval benchmark ColPali/ColQwen2 are evaluated on; the most direct check of Carta's visual layer.
 - **[BEIR](https://github.com/beir-cellar/beir)** / **[MTEB retrieval](https://huggingface.co/spaces/mteb/leaderboard)** / **[RTEB](https://huggingface.co/blog/rteb)** (nDCG@10) — standard text-retrieval generalization.
@@ -220,7 +261,7 @@ last_reviewed: 2026-03-20
 | Find structural doc issues (stale/broken `related:`, homeless/orphaned docs) | `carta scan` (no LLM) or the `/doc-audit` skill (structural **+** semantic) | `.carta/scan-results.json` / `docs/AUDIT_REPORT.md` |
 | Check embedded-data integrity (orphaned sidecars, damaged/duplicate points) | `carta audit` | JSON report |
 | Diagnose the environment (Qdrant/Ollama/models) | `carta doctor` (+ `--fix`) | stdout |
-| Measure retrieval quality | `carta eval` | scores |
+| Measure retrieval quality | `carta eval` · `carta eval recall` (hit@1/hit@5/MRR per named source, `--min-hit5` gate) | scores (`--json`) |
 | Find the docs that describe the files you changed | `carta impact <path>...` · `carta impact --diff` | ranked docs + evidence lines (`--json`) |
 | Find docs that name a file which was deleted or renamed | `carta scan` (`missing_path_mention` findings) | `.carta/scan-results.json` |
 | Reconcile CLAUDE.md against the docs (detect superseded sections, draft corrections) | `carta claude-md check` (report JSON) · `carta claude-md record` (stamp sync sidecar) · `/claude-md-sync` skill | JSON findings |
