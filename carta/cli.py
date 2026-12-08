@@ -261,6 +261,12 @@ def cmd_embed(args):
         skipped=summary["skipped"],
         errors=len(summary["errors"]),
     )
+    if summary.get("reembedded"):
+        print(f"Re-embedded {summary['reembedded']} file(s) whose content changed "
+              f"since they were last embedded.")
+    if summary.get("hashes_backfilled"):
+        print(f"Recorded file_hash for {summary['hashes_backfilled']} unchanged "
+              f"file(s) embedded by an older carta (no re-embed needed).")
     failed_extractions = summary.get("extraction_failed", 0)
     if failed_extractions:
         print(
@@ -665,9 +671,10 @@ def cmd_doctor(args):
                 orphan_vis = report.get("orphaned_visual_files", [])
                 stale_enr = report.get("stale_enrichments", [])
                 orphan_enr = report.get("orphaned_enrichments", [])
+                changed = report.get("changed_since_embed", [])
                 if (not report["affected_files"] and not report["stuck_stale"]
                         and not visual_mm and not orphan_vis and not stale_enr
-                        and not orphan_enr):
+                        and not orphan_enr and not changed):
                     print("  ✅ no issues found")
                 else:
                     for slug, files in report["slug_collisions"].items():
@@ -708,7 +715,22 @@ def cmd_doctor(args):
                             "  → source is missing/renamed — relocate the source "
                             "or re-point the enrichment doc (not `--repair`)"
                         )
+                    if changed:
+                        print(f"  ⚠️  {len(changed)} file(s) changed since they were "
+                              f"embedded — the index holds an older version:")
+                        for fp in changed[:10]:
+                            print(f"       {fp}")
+                        if len(changed) > 10:
+                            print(f"       … and {len(changed) - 10} more")
+                        print("  → run `carta embed` to re-embed them")
                 # Informational, not failures: printed whatever the verdict above.
+                unhashed = report.get("unhashed_sidecars", [])
+                if unhashed:
+                    print(
+                        f"  ℹ️  {len(unhashed)} sidecar(s) carry no file_hash (written by "
+                        f"an older carta); `carta embed` backfills it, re-embedding only "
+                        f"those touched since they were embedded"
+                    )
                 untracked = report.get("visual_text_untracked", {})
                 if untracked:
                     print(
