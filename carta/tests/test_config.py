@@ -212,3 +212,12 @@ def test_load_config_rejects_non_mapping_graph(tmp_path):
     cfg.write_text("project_name: demo\nqdrant_url: http://localhost:6333\ngraph: nope\n")
     with pytest.raises(ConfigError, match="graph"):
         load_config(cfg)
+
+
+def test_search_passages_per_result_default():
+    """#153: each result carries up to 2 extra chunks of its file (3 chunks in all)."""
+    assert DEFAULTS["search"]["passages_per_result"] == 3
+
+
+def test_search_rerank_before_dedupe_default_on():
+    assert DEFAULTS["search"]["rerank"]["before_dedupe"] is True

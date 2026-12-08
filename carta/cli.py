@@ -348,6 +348,12 @@ def cmd_search(args):
         caveat = ("  ⚠ OCR-diagram, unverified — `carta focus` for the page image"
                   if r.get("text_source") == "ocr_visual" else "")
         print(f"[{r['score']:.2f}] {tag}{r['source']}{loc} — {r['excerpt']}{caveat}")
+        for p in r.get("passages") or []:
+            # More of the same file (#153): the best chunk is not always the answer.
+            ploc = f" p.{p['page']}" if p.get("page") is not None else ""
+            if p.get("section_heading"):
+                ploc += f" §{p['section_heading']}"
+            print(f"    ↳{ploc} — {p.get('excerpt', '')}")
 
     hops = getattr(args, "hops", 0)
     if hops > 0:
