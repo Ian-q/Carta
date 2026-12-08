@@ -8,6 +8,7 @@ Wire-protocol discipline:
 """
 import base64
 import concurrent.futures
+import contextlib
 import logging
 import sys
 from pathlib import Path
@@ -498,7 +499,7 @@ def carta_embed(
     """Embed files into the project's vector store with targeted scope control.
 
     Args:
-        scope: Embedding scope — "all" (full collection), "file" (single file), or "stale" (stale files).
+        scope: Embedding scope — "all" (pending + files changed since embed), "file" (single file), or "stale" (only files changed since embed).
         path: Path to the file to embed (required when scope='file'). Relative or absolute.
         force: If True, re-embed even if file has not changed since last embed.
 
@@ -566,16 +567,18 @@ def _carta_embed_run(scope, path, force, cfg) -> dict:
     if scope == "stale":
         try:
             repo_root = _repo_root_from_cfg()
-            stale_files = discover_stale_files(repo_root)
-            reembedded = 0
-            for stale_file in stale_files:
-                try:
-                    result = run_embed_file(stale_file, cfg, force=force, verbose=False)
-                    if result.get("status") in ("ok", "embedded"):
-                        reembedded += 1
-                except Exception as e:
-                    _logger.warning("Error re-embedding stale file %s: %s", stale_file, e)
-            return {"status": "ok", "scope": "stale", "reembedded": reembedded}
+            # Same code path as plain `carta embed` (#152), restricted to files
+            # changed since embed. stdout is the MCP transport: keep the
+            # pipeline's progress prints off it.
+            with contextlib.redirect_stdout(sys.stderr):
+                summary = run_embed(repo_root, cfg, verbose=False, stale_only=True)
+            out = {"status": "ok", "scope": "stale",
+                   "reembedded": summary.get("reembedded", 0),
+                   "hashes_backfilled": summary.get("hashes_backfilled", 0)}
+            for key in ("failed", "partial", "errors", "timed_out"):
+                if summary.get(key):
+                    out[key] = summary[key]
+            return out
         except (ConfigError, FileNotFoundError) as e:
             return {"error": "service_unavailable", "detail": str(e)}
         except Exception as e:
@@ -586,7 +589,8 @@ def _carta_embed_run(scope, path, force, cfg) -> dict:
     if scope == "all":
         try:
             repo_root = _repo_root_from_cfg()
-            result = run_embed(repo_root, cfg, verbose=False)
+            with contextlib.redirect_stdout(sys.stderr):
+                result = run_embed(repo_root, cfg, verbose=False)
             return result
         except (ConfigError, FileNotFoundError) as e:
             return {"error": "service_unavailable", "detail": str(e)}

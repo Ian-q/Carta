@@ -13,7 +13,10 @@ import subprocess
 import time
 from pathlib import Path
 
-from carta.embed.induct import read_sidecar
+from carta.embed.induct import read_sidecar, sidecar_path
+from carta.embed.staleness import (
+    REEMBED_KINDS, UNHASHED_CHANGED, UNHASHED_UNCHANGED, classify,
+)
 from carta.statusline import (
     _pid_alive, _fmt_elapsed, _fmt_chunks, STALE_WINDOW_S,
     _RESET, _DIM, _CYAN, _GREEN, _RED,
@@ -90,7 +93,8 @@ def _gather_embed(repo_root: Path, now: float) -> dict:
 def _gather_corpus(repo_root: Path) -> dict:
     counts = {"total": 0, "done": 0, "pending": 0, "stale": 0,
               "extraction_failed": 0, "no_text_content": 0, "other": 0,
-              "flagged": 0, "awaiting_deep_scan": 0, "enrichment_stale": 0}
+              "flagged": 0, "awaiting_deep_scan": 0, "enrichment_stale": 0,
+              "changed": 0, "unhashed": 0}
     sidecars = Path(repo_root) / ".carta" / "sidecars"
     if not sidecars.is_dir():
         return counts
@@ -113,6 +117,23 @@ def _gather_corpus(repo_root: Path) -> dict:
         rec = data.get("enrichment_source_hash")
         if rec and rec != data.get("file_hash", ""):
             counts["enrichment_stale"] += 1
+        # Changed since embedded (#152), classified in this same pass (sidecar
+        # parsing dominates the cost). quick=True trusts an unchanged mtime so
+        # walking every registered project is a stat() per file, not a hash.
+        # Canonical sidecars only — a nested junk copy (e.g. under
+        # sidecars/.worktrees/) names a real source it does not own.
+        cur = data.get("current_path")
+        if cur:
+            try:
+                src = Path(repo_root) / cur
+                own = sidecar_path(src, Path(repo_root)) == sc
+                kind = classify(src, data, quick=True) if own and src.is_file() else None
+            except (OSError, TypeError, ValueError):
+                kind = None
+            if kind in REEMBED_KINDS:
+                counts["changed"] += 1
+            if kind in (UNHASHED_CHANGED, UNHASHED_UNCHANGED):
+                counts["unhashed"] += 1
     return counts
 
 
@@ -320,6 +341,8 @@ def _corpus_line(co: dict, color: bool) -> str:
         parts.append(f"{co['pending']} pending")
     if co["stale"]:
         parts.append(f"{co['stale']} stale")
+    if co.get("changed"):
+        parts.append(f"{co['changed']} changed since embedded (run carta embed)")
     if co["extraction_failed"]:
         parts.append(f"{co['extraction_failed']} extraction-failed")
     if co.get("no_text_content"):
@@ -396,7 +419,9 @@ def format_other(snap: dict, *, color: bool = True) -> str:
             parts.append(f"{co['pending']} pending")
         if co["stale"]:
             parts.append(f"{co['stale']} stale")
-        if co["total"] and not co["pending"] and not co["stale"]:
+        if co.get("changed"):
+            parts.append(f"{co['changed']} changed")
+        if co["total"] and not co["pending"] and not co["stale"] and not co.get("changed"):
             parts.append("all done")
         summary = " · ".join(parts)
     line = f"  {snap['name']:<14} {word} {summary}   {_home_path(snap['path'])}"
