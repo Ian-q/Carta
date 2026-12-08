@@ -126,7 +126,9 @@ def test_candidate_pool_slice_is_not_blamed_on_the_reranker(monkeypatch, tmp_pat
     from carta.search.trace import format_trace
 
     cfg = dict(_BASE_CFG)
-    cfg["search"] = {"top_n": 5, "dedupe_results": True,
+    # top_n == candidate_pool: rerank-first grows a pool that holds fewer than
+    # top_n files (#153), so the slice only cuts once the pool already fills top_n.
+    cfg["search"] = {"top_n": 3, "dedupe_results": True,
                      "rerank": {"enabled": True, "candidate_pool": 3}}
     merged = _docs(3) + [{"source": "TARGET.md", "type": "text", "excerpt": "t"}]
 
