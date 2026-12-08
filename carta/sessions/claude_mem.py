@@ -31,7 +31,9 @@ exactly like a transcript record, with the same payload fields plus:
   record never appears in the session-start brief and recall marks it unverified.
 - the citation that exists: ``claude_session_id`` (the transcript's would-be stem),
   ``claude_mem_session_id``, ``claude_mem_project``, start and end times, and
-  ``citation`` naming the store row.
+  ``source_citation`` naming the store row. It is kept apart from the ``citation``
+  dict recall builds for every hit (#151), which points at a transcript and turn
+  range an import does not have.
 
 Its ``session_id`` is ``claude-mem:<memory_session_id>``, never the bare Claude Code
 id, so a transcript record and an import can never share (or delete) each other's
@@ -74,7 +76,7 @@ from carta.sessions.index import (
     ensure_sessions_collection,
     sessions_collection,
 )
-from carta.sessions.project import git_worktrees, locate
+from carta.sessions.project import git_worktrees, locate, main_checkout
 from carta.sessions.record import (
     RecordLimits,
     SessionRecord,
@@ -88,7 +90,7 @@ from carta.sessions.record import (
 
 SOURCE = "claude-mem"
 DEFAULT_DB = "~/.claude-mem/claude-mem.db"
-IMPORT_VERSION = 1
+IMPORT_VERSION = 2   # 2: store citation renamed to source_citation
 # Point IDs are generation 1 forever: a changed import overwrites the same IDs and
 # deletes the chunks it no longer has.
 GENERATION = 1
@@ -387,11 +389,13 @@ def build_import(cms: CmSession, *, repo_root: Path, worktrees: list[Path] | Non
             rel = _rel(f, loc) if loc else f
             if rel not in files:
                 files.append(rel)
-    ref_texts = list(prompts)
+    # a bare "#123" is a ref only in the user's own prompts (#151); model-written
+    # text counts explicit forms ("issue #12", "PR #57") only
+    ref_texts: list[str] = []
     for s in cms.summaries:
         ref_texts += [s.get(k) or "" for k, _ in SUMMARY_FIELDS]
     ref_texts += [f"{o.get('title') or ''} {o.get('subtitle') or ''}" for o in cms.observations]
-    prs, issues = _refs(ref_texts)
+    prs, issues = _refs(ref_texts, prompts)
     last = next((s for s in reversed(cms.summaries)
                  if (s.get("completed") or s.get("request") or "").strip()), None)
     summary = None
@@ -436,12 +440,13 @@ def build_import(cms: CmSession, *, repo_root: Path, worktrees: list[Path] | Non
         "prompt_range": [min(numbers), max(numbers)] if numbers else [],
         "counts": {"observations": len(cms.observations), "summaries": len(cms.summaries),
                    "prompts": len(cms.prompts)},
-        "citation": (f"claude-mem {db_path or DEFAULT_DB} sdk_sessions."
+        "source_citation": (f"claude-mem {db_path or DEFAULT_DB} sdk_sessions."
                      f"memory_session_id={cms.memory_session_id or ''} "
                      f"content_session_id={cms.content_session_id or ''} "
                      f"{rec.started_at}..{rec.ended_at}; no transcript"),
         "import_version": IMPORT_VERSION,
-        "import_sha": hashlib.sha256(text.encode()).hexdigest(),
+        # the version is hashed in, so a format change rewrites earlier imports
+        "import_sha": hashlib.sha256(f"{IMPORT_VERSION}\n{text}".encode()).hexdigest(),
     }
     return rec, extra, text
 
@@ -478,7 +483,7 @@ def import_chunks(rec: SessionRecord, extra: dict, text: str, cfg: dict) -> list
         "verified": extra["verified"],
         "claude_session_id": extra["claude_session_id"],
         "claude_mem_session_id": extra["claude_mem_session_id"],
-        "citation": extra["citation"],
+        "source_citation": extra["source_citation"],
     }
     out = []
     for c in chunks:
@@ -582,7 +587,7 @@ def run_import(cfg: dict, repo_root: Path, *, db_path: str | Path | None = None,
             print("Session memory is off (modules.session_memory: false).")
         return summary
 
-    repo_root = Path(repo_root)
+    repo_root = main_checkout(Path(repo_root))
     projects = projects or [cfg.get("project_name") or repo_root.name]
     summary["projects"] = projects
     scfg = cfg.get("sessions") or {}
