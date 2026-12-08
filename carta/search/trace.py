@@ -190,7 +190,10 @@ def _trace_survival(stages: dict, needle_lower: str):
     appears in any stage at all, which is the only case that genuinely indicts
     ingestion.
     """
-    recorded = [s for s in _STAGE_ORDER if s in stages]
+    # run_search records "stage_order" when it ran the narrowings in a different
+    # order (rerank before dedup, #153); otherwise the default pipeline order holds.
+    order = stages.get("stage_order") or _STAGE_ORDER
+    recorded = [s for s in order if s in stages]
     last_seen, hit = None, None
     for stage in recorded:
         found = _find_in_stage(stages.get(stage), needle_lower)

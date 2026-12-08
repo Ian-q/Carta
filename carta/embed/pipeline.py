@@ -2500,23 +2500,56 @@ def run_focus(source: str, cfg: dict, *, query: str = "",
     return _focus_deep(client, collections, ff, query, cfg, repo_root, source, limit)
 
 
-def _dedupe_by_source(results: list[dict]) -> list[dict]:
+def _pool_size_covering_sources(hits: list[dict], min_size: int, n_sources: int) -> int:
+    """Smallest prefix length >= ``min_size`` of ``hits`` holding ``n_sources`` distinct
+    sources, capped at ``len(hits)``. Hits without a ``source`` count as distinct, as in
+    ``_dedupe_by_source``."""
+    seen: set = set()
+    distinct = 0
+    for i, hit in enumerate(hits):
+        if i >= min_size and distinct >= n_sources:
+            return i
+        src = hit.get("source")
+        if src is None or src not in seen:
+            distinct += 1
+            if src is not None:
+                seen.add(src)
+    return len(hits)
+
+
+def _dedupe_by_source(results: list[dict], passages_per_result: int = 1) -> list[dict]:
     """Keep the first (best-ranked) occurrence of each distinct ``source``, drop the rest.
 
     Order preserved. Hits without a ``source`` are passed through (treated as distinct),
     so a missing key never collapses unrelated results.
+
+    ``passages_per_result`` > 1 keeps up to that many chunks of one file in all: the
+    best stays the result's ``excerpt`` and the next best text chunks, in rank order,
+    ride along on it as ``passages`` ({excerpt, page, section_heading}). The file still
+    takes one slot, so the set and order of results is identical to the default; only
+    the text shown for each grows. This is #153: the chunk that answers a question is
+    often not the one that ranked best in its file. Visual hits and empty chunks never
+    become passages.
     """
-    seen: set = set()
+    extra = max(0, int(passages_per_result or 1) - 1)
+    kept: dict = {}
     out: list[dict] = []
     for hit in results:
         src = hit.get("source")
         if src is None:
             out.append(hit)
             continue
-        if src in seen:
+        first = kept.get(src)
+        if first is None:
+            kept[src] = hit
+            out.append(hit)
             continue
-        seen.add(src)
-        out.append(hit)
+        if (extra and first.get("type", "text") == "text"
+                and hit.get("type", "text") == "text" and hit.get("excerpt")):
+            passages = first.setdefault("passages", [])
+            if len(passages) < extra:
+                passages.append({"excerpt": hit["excerpt"], "page": hit.get("page"),
+                                 "section_heading": hit.get("section_heading", "")})
     return out
 
 
@@ -2887,18 +2920,40 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
     if trace_stages is not None:
         trace_stages["fused"] = list(all_results)
 
-    # De-duplicate by source so the reranker ranks distinct docs and the shown
-    # top_n covers distinct docs (not duplicate chunks of the same one).
-    if dedupe_results:
-        all_results = _dedupe_by_source(all_results)
+    # De-duplicate by source so the shown top_n covers distinct docs (not duplicate
+    # chunks of the same one). With a reranker on, dedup runs AFTER it by default
+    # (`search.rerank.before_dedupe`, #153): the reranker scores chunks, so a file is
+    # represented by the chunk the reranker likes best, not the one fusion ranked
+    # first — which is often a loose match while the answer sits in another chunk.
+    rerank_first = bool(rerank_enabled and rr_cfg.get("before_dedupe", True))
+    passages_per_result = cfg.get("search", {}).get("passages_per_result", 1)
+
+    def _dedupe_stage(hits: list) -> list:
+        hits = _dedupe_by_source(hits, passages_per_result=passages_per_result)
         if trace_stages is not None:
-            trace_stages["post_dedupe"] = list(all_results)
+            trace_stages["post_dedupe"] = list(hits)
+        return hits
+
+    if trace_stages is not None and dedupe_results and rerank_first:
+        # Tell the tracer the narrowings ran in a different order than its default.
+        trace_stages["stage_order"] = ("retrieved", "fused", "rerank_pool", "post_rerank",
+                                       "post_dedupe", "final")
+
+    if dedupe_results and not rerank_first:
+        all_results = _dedupe_stage(all_results)
 
     # Optional second-stage cross-encoder reranking (opt-in via search.rerank.enabled)
     rerank_applied = False
     if rerank_enabled and all_results:
         from carta.search.rerank import rerank_dispatch
-        pool = all_results[:candidate_pool]
+        pool_size = candidate_pool
+        if rerank_first and dedupe_results:
+            # candidate_pool counts chunks here, and dedup runs after the reranker. If
+            # one long file floods the pool, it would collapse to fewer than top_n
+            # files although more were fused, so grow it until it holds top_n distinct
+            # files (or the list runs out). Never shrinks below candidate_pool.
+            pool_size = _pool_size_covering_sources(all_results, candidate_pool, top_n)
+        pool = all_results[:pool_size]
         # Recorded separately from post_rerank: hits beyond candidate_pool are never
         # scored by the cross-encoder at all. Blaming their loss on the reranker
         # points at reranker quality when the remedy is raising candidate_pool.
@@ -2912,7 +2967,9 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
             pool,
             rr_cfg=rr_cfg,
             ollama_url=query_ollama_url(cfg),
-            top_n=top_n,
+            # Rerank-first keeps the whole scored pool: dedup still has to collapse
+            # it, and cutting to top_n chunks first would leave fewer than top_n files.
+            top_n=len(pool) if (rerank_first and dedupe_results) else top_n,
         )
         # Both backends stamp rerank_score only when they actually ran; every
         # fail-open path returns unstamped hits. Capture the signal before
@@ -2925,6 +2982,9 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
             _h.pop("rerank_score", None)
         if trace_stages is not None:
             trace_stages["post_rerank"] = list(all_results)
+
+    if dedupe_results and rerank_first:
+        all_results = _dedupe_stage(all_results)
 
     if stats is not None:
         stats["rerank_requested"] = rerank_enabled
