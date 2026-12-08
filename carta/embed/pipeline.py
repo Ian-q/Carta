@@ -2500,6 +2500,23 @@ def run_focus(source: str, cfg: dict, *, query: str = "",
     return _focus_deep(client, collections, ff, query, cfg, repo_root, source, limit)
 
 
+def _pool_size_covering_sources(hits: list[dict], min_size: int, n_sources: int) -> int:
+    """Smallest prefix length >= ``min_size`` of ``hits`` holding ``n_sources`` distinct
+    sources, capped at ``len(hits)``. Hits without a ``source`` count as distinct, as in
+    ``_dedupe_by_source``."""
+    seen: set = set()
+    distinct = 0
+    for i, hit in enumerate(hits):
+        if i >= min_size and distinct >= n_sources:
+            return i
+        src = hit.get("source")
+        if src is None or src not in seen:
+            distinct += 1
+            if src is not None:
+                seen.add(src)
+    return len(hits)
+
+
 def _dedupe_by_source(results: list[dict], passages_per_result: int = 1) -> list[dict]:
     """Keep the first (best-ranked) occurrence of each distinct ``source``, drop the rest.
 
@@ -2929,7 +2946,14 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
     rerank_applied = False
     if rerank_enabled and all_results:
         from carta.search.rerank import rerank_dispatch
-        pool = all_results[:candidate_pool]
+        pool_size = candidate_pool
+        if rerank_first and dedupe_results:
+            # candidate_pool counts chunks here, and dedup runs after the reranker. If
+            # one long file floods the pool, it would collapse to fewer than top_n
+            # files although more were fused, so grow it until it holds top_n distinct
+            # files (or the list runs out). Never shrinks below candidate_pool.
+            pool_size = _pool_size_covering_sources(all_results, candidate_pool, top_n)
+        pool = all_results[:pool_size]
         # Recorded separately from post_rerank: hits beyond candidate_pool are never
         # scored by the cross-encoder at all. Blaming their loss on the reranker
         # points at reranker quality when the remedy is raising candidate_pool.

@@ -225,6 +225,34 @@ def test_rerank_first_still_fills_top_n_with_distinct_files(monkeypatch, tmp_pat
     assert sorted(h["source"] for h in out) == ["d0.md", "d1.md", "d2.md"]
 
 
+def test_rerank_first_pool_covers_top_n_files_when_one_file_floods_it(monkeypatch, tmp_path):
+    """candidate_pool counts chunks: when one long file fills most of it, the pool
+    must grow past candidate_pool until it holds top_n distinct files, or dedup
+    would leave fewer than top_n results although more files were fused."""
+    seen: list = []
+    _prefer_answer_reranker(monkeypatch, seen=seen)
+    merged = [{"source": "long.md", "type": "text", "excerpt": f"c{i}"} for i in range(28)]
+    merged += [{"source": "a.md", "type": "text", "excerpt": "a"}]
+    merged += [{"source": f"o{i}.md", "type": "text", "excerpt": "o"} for i in range(6)]
+    cfg = {**_BASE_CFG, "search": {"top_n": 5, "dedupe_results": True,
+                                   "rerank": {"enabled": True, "candidate_pool": 30}}}
+    out = _run_search_with_merge(monkeypatch, tmp_path, merged, cfg)
+    assert [h["source"] for h in out] == ["long.md", "a.md", "o0.md", "o1.md", "o2.md"]
+    # Grown only as far as needed: 28 + a.md + o0..o2 = 32 chunks, not the whole list.
+    assert len(seen[0]) == 32
+
+
+def test_rerank_first_pool_not_shrunk_below_candidate_pool(monkeypatch, tmp_path):
+    """Growing for coverage never trims a pool that already holds top_n files."""
+    seen: list = []
+    _prefer_answer_reranker(monkeypatch, seen=seen)
+    merged = [{"source": f"d{i}.md", "type": "text", "excerpt": str(i)} for i in range(40)]
+    cfg = {**_BASE_CFG, "search": {"top_n": 5, "dedupe_results": True,
+                                   "rerank": {"enabled": True, "candidate_pool": 30}}}
+    _run_search_with_merge(monkeypatch, tmp_path, merged, cfg)
+    assert len(seen[0]) == 30
+
+
 def test_rerank_first_trace_blames_dedup_after_rerank(monkeypatch, tmp_path):
     """With dedup after the reranker the tracer must walk the stages in that order."""
     from carta.search.trace import format_trace
