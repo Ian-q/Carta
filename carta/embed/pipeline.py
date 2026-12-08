@@ -199,9 +199,11 @@ def _update_sidecar(sidecar_path: Path, updates: dict) -> None:
         yaml.dump(data, f, default_flow_style=False, sort_keys=False)
 
 
-# Sidecar statuses that mean "not finished — retry me". Shared by batch
-# discovery and the single-file fast-path guard so the two surfaces agree.
-REPICKABLE_STATUSES = frozenset({"pending", "embed_failed", "partial"})
+# REPICKABLE_STATUSES lives in carta.embed.staleness (shared with doctor/status);
+# re-exported here because callers import it from the pipeline.
+from carta.embed.staleness import (  # noqa: E402
+    REPICKABLE_STATUSES, REEMBED_KINDS, UNHASHED_UNCHANGED, scan_staleness,
+)
 
 
 def discover_pending_files(repo_root: Path) -> list[dict]:
@@ -231,29 +233,90 @@ def discover_pending_files(repo_root: Path) -> list[dict]:
 
 
 def discover_stale_files(repo_root: Path) -> list[Path]:
-    """Find source files whose content has changed since they were last embedded.
+    """Find source files whose indexed content may no longer match the file.
 
-    A file is stale when it still exists, its sidecar recorded a ``file_hash``,
-    and the file's current content hash differs from that recorded hash. (The
-    old sidecar ``status: stale`` flag is no longer written — staleness now lives
-    in the Qdrant payload — so staleness is recomputed on demand here. See #39.)
+    Two cases (see ``carta.embed.staleness``): the sidecar's recorded
+    ``file_hash`` differs from the file's current hash, or the sidecar has no
+    ``file_hash`` and the file was touched since it was embedded (unknown →
+    re-embed once). Sidecars in a re-pickable status are left to
+    ``discover_pending_files``. (The old sidecar ``status: stale`` flag is no
+    longer written — staleness lives in the Qdrant payload — so it is
+    recomputed on demand here. See #39, #152.)
 
     Returns list of source file paths.
     """
-    results = []
-    for sc_path, data in iter_canonical_sidecars(repo_root):
-        recorded_hash = data.get("file_hash")
-        if not recorded_hash:
-            continue
-        source_file = repo_root / data["current_path"]
-        if not source_file.exists():
+    return [e.source for e in scan_staleness(repo_root) if e.kind in REEMBED_KINDS]
+
+
+def _reembed_lifecycle_updates(file_path: Path, sidecar_data: dict, cfg: dict,
+                               current_hash: str, now: datetime) -> dict:
+    """Sidecar lifecycle fields for re-embedding a file as a new generation.
+
+    Shared by ``run_embed_file`` and ``run_embed``'s changed-file pass so a
+    re-embed means the same thing on every surface. VISUAL_DONE_KEY is reset to
+    [] so pass-1 re-queues image-heavy pages and the visual drainer re-processes
+    them; VISUAL_PENDING_KEY is left alone (pass-1's fresh queuing merges into
+    it and stale pending pages re-drain idempotently). "status" and
+    "stale_as_of" are NOT set here — they follow what the embed returns.
+    """
+    new_generation = int(sidecar_data.get("generation") or 0) + 1
+    version_history = list(sidecar_data.get("version_history") or [])
+    version_history.append({
+        "hash": current_hash,
+        "generation": new_generation,
+        "indexed_at": now.isoformat(),
+    })
+    max_gens = cfg.get("embed", {}).get("max_generations", 2)
+    if len(version_history) > max_gens:
+        version_history = version_history[-max_gens:]
+    return {
+        "generation": new_generation,
+        "file_hash": current_hash,
+        "file_mtime": os.path.getmtime(str(file_path)),
+        "last_hash_check_at": now.isoformat(),
+        "version_history": version_history,
+        VISUAL_DONE_KEY: [],
+    }
+
+
+def _flag_previous_generation(client, cfg: dict, sidecar_data: dict, count: int,
+                              now: datetime, new_generation: int, name: str) -> None:
+    """After a re-embed wrote replacement points, flag whatever older generation
+    survives as stale — never the generation just written (#96). Best-effort:
+    the new points already exist, so a failure here must not fail the embed.
+    Pre-999.1 sidecars carry no sidecar_id and are skipped."""
+    if count <= 0 or not sidecar_data.get("sidecar_id"):
+        return
+    try:
+        mark_sidecar_stale(
+            client, collection_name(cfg, "doc"), sidecar_data.get("sidecar_id"), now,
+            exclude_generation=new_generation,
+        )
+    except Exception as exc:
+        print(
+            f"Warning: could not stale-flag the previous generation of {name}: {exc}",
+            file=sys.stderr, flush=True,
+        )
+
+
+def _backfill_file_hashes(repo_root: Path, entries) -> int:
+    """Stamp file_hash on hashless sidecars whose file is untouched since embed.
+
+    The indexed content is the current content (mtime unchanged), so recording
+    its hash now is exact and costs no re-embed. Returns how many were stamped.
+    """
+    n = 0
+    now = datetime.now(timezone.utc).isoformat()
+    for e in entries:
+        if e.kind != UNHASHED_UNCHANGED:
             continue
         try:
-            if compute_file_hash(source_file) != recorded_hash:
-                results.append(source_file)
+            h = compute_file_hash(e.source)
         except OSError:
             continue
-    return results
+        _update_sidecar(e.sidecar_path, {"file_hash": h, "last_hash_check_at": now})
+        n += 1
+    return n
 
 
 def _glob_scope_re(pattern: str):
@@ -1676,40 +1739,9 @@ def run_embed_file(path: Path, cfg: dict, force: bool = False, verbose: bool = F
 
     # Hash changed: mark for re-embedding and update lifecycle fields
     now = datetime.now(timezone.utc)
-    old_generation = sidecar_data.get("generation", 0)
-    new_generation = old_generation + 1
-
-    # Build version_history entry
-    version_entry = {
-        "hash": current_hash,
-        "generation": new_generation,
-        "indexed_at": now.isoformat(),
-    }
-
-    # Get current version_history and append new entry
-    version_history = sidecar_data.get("version_history", [])
-    version_history.append(version_entry)
-
-    # Trim to max_generations
-    max_gens = cfg.get("embed", {}).get("max_generations", 2)
-    if len(version_history) > max_gens:
-        version_history = version_history[-max_gens:]
-
-    # Prepare lifecycle updates.
-    # VISUAL_DONE_KEY is reset to [] so add_pending_pages no longer excludes these pages;
-    # pass-1 re-queues image-heavy pages and the visual drainer re-processes them.
-    # VISUAL_PENDING_KEY is intentionally omitted — pass-1's fresh queuing merges into it
-    # and any stale pending pages re-drain idempotently (point IDs overwrite in place).
-    # NOTE: "status" and "stale_as_of" are intentionally excluded here — they are set
-    # after the embed completes based on what _embed_one_file returns (Bug A fix).
-    lifecycle_updates = {
-        "generation": new_generation,
-        "file_hash": current_hash,
-        "file_mtime": current_mtime,
-        "last_hash_check_at": now.isoformat(),
-        "version_history": version_history,
-        VISUAL_DONE_KEY: [],
-    }
+    lifecycle_updates = _reembed_lifecycle_updates(
+        file_path, sidecar_data, cfg, current_hash, now)
+    new_generation = lifecycle_updates["generation"]
 
     # Stale-flagging the previous generation happens AFTER the embed step, and
     # only once replacement points exist (#96). Flagging first left every failure
@@ -1743,24 +1775,9 @@ def run_embed_file(path: Path, cfg: dict, force: bool = False, verbose: bool = F
         _update_sidecar(sc_path, {"status": "pending"})
         return {"status": "skipped", "reason": "extraction skipped — optional dependency missing"}
     # Replacement points now exist: flag whatever older generation survives
-    # (a complete upsert already deleted it; a partial one keeps it on purpose)
-    # as stale — never the generation just written (migration boundary guard:
-    # pre-999.1 sidecars carry no sidecar_id and are skipped).
-    # Best-effort: the new points are already written, so a failure to set a
-    # payload flag on the OLD ones must not turn a successful embed into an
-    # exception that skips the sidecar update below.
-    if count > 0 and sidecar_data.get("sidecar_id"):
-        try:
-            mark_sidecar_stale(
-                client, collection_name(cfg, "doc"), sidecar_data.get("sidecar_id"), now,
-                exclude_generation=new_generation,
-            )
-        except Exception as exc:
-            print(
-                f"Warning: could not stale-flag the previous generation of "
-                f"{file_path.name}: {exc}",
-                file=sys.stderr, flush=True,
-            )
+    # (a complete upsert already deleted it; a partial one keeps it on purpose).
+    _flag_previous_generation(client, cfg, sidecar_data, count, now,
+                              new_generation, file_path.name)
     # Merge lifecycle updates with embedding updates.
     # lifecycle_updates must NOT clobber the status _embed_one_file chose ("embedded"
     # or "extraction_failed") — apply lifecycle fields first, then let embed results win.
@@ -1772,8 +1789,17 @@ def run_embed_file(path: Path, cfg: dict, force: bool = False, verbose: bool = F
     return {"status": "ok", "chunks": count}
 
 
-def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None) -> dict:
-    """Run the embed pipeline on all pending files under repo_root.
+def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
+              stale_only: bool = False) -> dict:
+    """Run the embed pipeline on all pending and changed files under repo_root.
+
+    Pending files (re-pickable sidecars) are embedded; files whose content
+    changed since they were embedded (``discover_stale_files``) are re-embedded
+    as a new generation, the previous one stale-flagged — the same lifecycle as
+    ``run_embed_file``. Hashless sidecars whose file is untouched since embed get
+    their ``file_hash`` backfilled without a re-embed (#152).
+
+    stale_only=True skips pending files (MCP ``carta_embed(scope='stale')``).
 
     Args:
         repo_root: root directory to scan for .embed-meta.yaml sidecars.
@@ -1782,7 +1808,7 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None) 
 
     Returns:
         {"embedded": int, "skipped": int, "extraction_failed": int,
-         "no_text_content": int,
+         "no_text_content": int, "reembedded": int, "hashes_backfilled": int,
          "failed": list[str], "partial": list[str],
          "errors": list[str], "timed_out": list[str]}
 
@@ -1792,7 +1818,7 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None) 
     as "embedded".
     """
     summary: dict = {"embedded": 0, "skipped": 0, "extraction_failed": 0,
-                     "no_text_content": 0,
+                     "no_text_content": 0, "reembedded": 0, "hashes_backfilled": 0,
                      "failed": [], "partial": [], "errors": [], "timed_out": []}
 
     # Migrate any co-located sidecars from old format to .carta/sidecars/
@@ -1858,16 +1884,33 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None) 
         repo_root, enabled=cfg.get("embed", {}).get("status_file", True)
     )
 
-    pending = discover_pending_files(repo_root)
-    total = len(pending)
+    pending = [] if stale_only else discover_pending_files(repo_root)
+    pending_sidecars = {fi["sidecar_path"] for fi in pending}
+
+    # Changed-since-embed files (#152). One hashing walk serves both the
+    # backfill and the re-embed list; pending files are never double-listed.
+    staleness = scan_staleness(repo_root)
+    summary["hashes_backfilled"] = _backfill_file_hashes(repo_root, staleness)
+    changed = [
+        {**e.data, "sidecar_path": e.sidecar_path, "file_path": e.source, "_reembed": True}
+        for e in staleness
+        if e.kind in REEMBED_KINDS and e.sidecar_path not in pending_sidecars
+    ]
+    work = pending + changed
+    total = len(work)
     if progress is not None:
         progress.set_total(total)
     if verbose:
-        print(f"carta embed: {total} file(s) pending.", flush=True)
+        print(f"carta embed: {len(pending)} file(s) pending, "
+              f"{len(changed)} changed since embedded.", flush=True)
+        if summary["hashes_backfilled"]:
+            print(f"carta embed: backfilled file_hash on "
+                  f"{summary['hashes_backfilled']} unchanged sidecar(s).", flush=True)
     status.start(total)
+    still_stale = len(changed)
 
     try:
-        for idx, file_info in enumerate(pending, start=1):
+        for idx, file_info in enumerate(work, start=1):
             file_path: Path = file_info["file_path"]
             sc_path: Path = file_info["sidecar_path"]
             rel_file = str(file_path.relative_to(repo_root)) if file_path.is_relative_to(repo_root) else str(file_path)
@@ -1892,8 +1935,23 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None) 
             if progress:
                 progress.file(idx, file_path.name)
             elif verbose:
-                print(f"  [{idx}/{total}] Embedding: {file_path.name} ...", flush=True)
+                verb = "Re-embedding (changed)" if file_info.get("_reembed") else "Embedding"
+                print(f"  [{idx}/{total}] {verb}: {file_path.name} ...", flush=True)
             t0 = time.monotonic()
+
+            # Hash the content BEFORE extraction: if the file is edited while it
+            # embeds, the stamped hash is the old one and the next run sees the
+            # change. The batch path used to stamp no hash at all (#152).
+            try:
+                pre_hash = compute_file_hash(file_path)
+            except OSError:
+                pre_hash = None
+            reembed_now = datetime.now(timezone.utc)
+            lifecycle_updates: dict = {}
+            if file_info.get("_reembed") and pre_hash:
+                lifecycle_updates = _reembed_lifecycle_updates(
+                    file_path, file_info, cfg, pre_hash, reembed_now)
+                file_info = {**file_info, "generation": lifecycle_updates["generation"]}
 
             # Per-file watchdog: a daemon thread runs the work; main thread waits
             # up to file_timeout_s. Daemon thread dies cleanly at interpreter exit,
@@ -1964,6 +2022,22 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None) 
             else:
                 count, sidecar_updates = result_holder["value"]
                 vision_events = sidecar_updates.pop("_vision_events", [])
+                # A "pending" return (missing optional dependency) stamps no
+                # lifecycle fields — a fresh hash would hide the file from both
+                # pending and changed discovery once the dependency is installed.
+                if sidecar_updates.get("status") != "pending" and pre_hash:
+                    if lifecycle_updates:
+                        _flag_previous_generation(
+                            client, cfg, file_info, count, reembed_now,
+                            lifecycle_updates["generation"], file_path.name)
+                        sidecar_updates = {**lifecycle_updates, **sidecar_updates,
+                                           "stale_as_of": None}
+                    else:
+                        sidecar_updates = {
+                            "file_hash": pre_hash,
+                            "last_hash_check_at": reembed_now.isoformat(),
+                            **sidecar_updates,
+                        }
                 _update_sidecar(sc_path, sidecar_updates)
                 if progress:
                     progress.done(chunks=count, elapsed=elapsed)
@@ -1992,8 +2066,12 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None) 
                     status.file_done(skipped=1)
                 else:
                     summary["embedded"] += 1
+                    if file_info.get("_reembed"):
+                        summary["reembedded"] += 1
                     perf_status = "ok"
                     status.file_done(embedded=1, chunks=count)
+                if file_info.get("_reembed") and st not in ("embed_failed", "partial", "pending"):
+                    still_stale -= 1  # the file's current content is now indexed
                 _write_perf_log_entry(perf_log_path, {
                     **perf_context, "file": rel_file, "status": perf_status,
                     "chunks": count, "elapsed_s": round(elapsed, 2),
@@ -2003,8 +2081,9 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None) 
         status.finish("failed")
         raise
 
-    # Emit stale alert after embed loop
-    stale_count = len(discover_stale_files(repo_root))
+    # Emit stale alert after embed loop: changed files this run did not manage
+    # to re-embed (timeouts, errors, partial upserts). Counted, not re-hashed.
+    stale_count = still_stale
     total_count = summary["embedded"] + summary["skipped"] + stale_count
     threshold = cfg.get("embed", {}).get("stale_alert_threshold", 0.30)
     alert_msg = check_stale_alert(stale_count, total_count, threshold)

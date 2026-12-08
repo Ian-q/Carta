@@ -32,6 +32,7 @@ def test_corpus_counts_by_status(tmp_path):
         "total": 6, "done": 2, "pending": 1, "stale": 1,
         "extraction_failed": 1, "no_text_content": 0, "other": 1,
         "flagged": 0, "awaiting_deep_scan": 0, "enrichment_stale": 0,
+        "changed": 0, "unhashed": 0,  # #152 — sidecars here have no source file
     }
 
 
