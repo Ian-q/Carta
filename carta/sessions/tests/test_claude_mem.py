@@ -208,7 +208,8 @@ def test_import_marks_records_unverified_with_citation(env):
     assert june["source"] == "claude-mem" and june["verified"] is False
     assert june["claude_session_id"] == "cc-june"
     assert june["transcript_path"] == ""
-    assert "cc-june" in june["citation"] and "no transcript" in june["citation"]
+    assert "cc-june" in june["source_citation"] and "no transcript" in june["source_citation"]
+    assert "citation" not in june   # the hit's #151 citation dict is a different thing
     assert june["date"] == "2026-06-03" and june["worktree"] == "widgets"
     assert june["issues"] == [12]
     rec = june["record"]
@@ -281,8 +282,61 @@ def test_brief_skips_imports_and_recall_marks_them(env):
     hits = recall("telemetry frame drops log rotation", env["cfg"], client=env["client"])
     assert hits[0]["session_id"] == "claude-mem:mem-june"
     assert hits[0]["verified"] is False and hits[0]["source"] == "claude-mem"
-    assert "cc-june" in hits[0]["citation"]
-    assert "UNVERIFIED (claude-mem" in format_results(hits)
+    # the store citation has its own key; #151's citation dict is left as it is
+    assert "cc-june" in hits[0]["source_citation"]
+    assert "no transcript" in hits[0]["source_citation"]
+    assert isinstance(hits[0]["citation"], dict)
+    assert hits[0]["citation"]["session_id"] == "claude-mem:mem-june"
+    text = format_results(hits)   # must not raise on an import hit
+    block = text.split("\n[2]")[0]   # the first hit
+    unverified = [ln for ln in block.splitlines() if "UNVERIFIED (claude-mem" in ln]
+    # printed whole: the session ids survive a long store path
+    assert len(unverified) == 1 and "content_session_id=cc-june" in unverified[0]
+    # #151's "cite:" line (and its "re-index to add it" hint) is wrong for an import
+    assert "cite:" not in block and "re-index" not in block
+    assert "[t?]" not in block
+
+
+def test_bare_issue_numbers_in_prompts_are_refs(env):
+    db = sqlite3.connect(env["db"])
+    _prompt(db, "cc-june", 2, "also look at #77 while you are there", ms(2026, 6, 3) + 500)
+    db.commit()
+    db.close()
+    _run(env, transcripts_dir=env["tdir"])
+    june = [p.payload for p in _points(env)
+            if p.payload["session_id"] == "claude-mem:mem-june"
+            and p.payload["chunk_index"] == 0][0]
+    assert 77 in june["issues"] and 12 in june["issues"]
+
+
+def test_bare_issue_numbers_in_model_text_are_not_refs(env):
+    db = sqlite3.connect(env["db"])
+    _obs(db, "mem-orphan", "widgets", ms(2026, 7, 21), "Pump step #3 of the procedure")
+    db.commit()
+    db.close()
+    _run(env, transcripts_dir=env["tdir"])
+    orphan = [p.payload for p in _points(env)
+              if p.payload["session_id"] == "claude-mem:mem-orphan"
+              and p.payload["chunk_index"] == 0][0]
+    assert 3 not in orphan["issues"]
+
+
+def test_import_from_a_linked_worktree_names_repo_and_worktree_right(env):
+    import subprocess
+    root = env["root"]
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    subprocess.run(git + ["-C", str(root), "init", "-q"], check=True)
+    subprocess.run(git + ["-C", str(root), "commit", "-q", "--allow-empty", "-m", "i"],
+                   check=True)
+    wt = env["tmp"] / "widgets-exporter"
+    subprocess.run(git + ["-C", str(root), "worktree", "add", "-q", str(wt)], check=True)
+    cm.run_import(env["cfg"], wt, db_path=env["db"], client=env["client"],
+                  transcripts_dir=env["tdir"], verbose=False)
+    heads = {p.payload["session_id"]: p.payload for p in _points(env)
+             if p.payload["chunk_index"] == 0}
+    june = heads["claude-mem:mem-june"]   # ran in the main checkout
+    assert june["repo"] == "widgets" and june["worktree"] == "widgets"
+    assert heads["claude-mem:mem-july"]["repo"] == "widgets"
 
 
 def test_transcript_records_stay_verified_in_recall(env):

@@ -229,7 +229,8 @@ def recall(query: str, cfg: dict, *, since_ts: int | None = None,
             "transcript_path": head.get("transcript_path", ""),
             "source": head.get("source") or "transcript",
             "verified": head.get("verified") is not False,
-            "citation": head.get("citation") or "",
+            # an import's store row; #151's "citation" dict is set by _provenance
+            "source_citation": head.get("source_citation") or "",
             "transcript_exists": bool(head.get("transcript_path"))
             and Path(head["transcript_path"]).exists(),
             "passages": chunks.get(sid, []),
@@ -295,7 +296,9 @@ def format_results(results: list[dict], width: int = 100) -> str:
         out.append(f"[{h['rank']}] {when} UTC  {where}{branch}  session {h['session_id']}")
         if h.get("verified") is False:
             out.append(f"    UNVERIFIED ({h.get('source') or 'derived'}; no transcript to "
-                       f"check against): {one_line(h.get('citation') or '', width - 40)}")
+                       f"check against): "
+                       # whole, not cut to width: a cut citation loses its session ids
+                       f"{' '.join((h.get('source_citation') or '').split())}")
         out.append(f"    {one_line(h['title'] or h['first_prompt'], width)}")
         if h["title"] and h["first_prompt"]:
             out.append(f"    asked: {one_line(h['first_prompt'], width - 7)}")
@@ -306,9 +309,13 @@ def format_results(results: list[dict], width: int = 100) -> str:
         refs = refs_text(h["issues"], h["prs"])
         if refs:
             out.append(f"    refs: {refs}")
-        if h.get("citation"):
+        imported = h.get("verified") is False   # no transcript, no turns to cite
+        if h.get("citation") and not imported:
             out.append(f"    cite: {prov.format_citation(h['citation'])}")
         for p in h["passages"]:
+            if imported:
+                out.append(f"    > {p['text']}")
+                continue
             turns = prov.turns_text(p.get("turn_start"), p.get("turn_end"))
             out.append(f"    > {p['text']}  [{turns}]")
         out.append("")
