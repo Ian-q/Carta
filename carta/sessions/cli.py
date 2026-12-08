@@ -46,7 +46,33 @@ def add_parser(sub) -> None:
     hp.add_argument("event", choices=["stop", "session-start"],
                     help="stop: index the ended session in the background (Stop, "
                          "SessionEnd); session-start: print the brief")
+    _add_import_claude_mem_parser(ssub)
     p.set_defaults(sessions_usage=p.format_usage())
+
+
+def _add_import_claude_mem_parser(ssub) -> None:
+    mp = ssub.add_parser(
+        "import-claude-mem",
+        help="Import this project's claude-mem history into <project>_sessions as "
+             "unverified records (never in the brief; searchable by recall)")
+    mp.add_argument("--db", metavar="FILE", default=None,
+                    help="claude-mem database (default ~/.claude-mem/claude-mem.db; "
+                         "opened read-only)")
+    mp.add_argument("--project", metavar="NAME", action="append", default=None,
+                    help="claude-mem project name to import (repeatable; default: "
+                         "project_name). Its <NAME>/<worktree> projects are included")
+    mp.add_argument("--transcripts-dir", metavar="DIR", default=None,
+                    help="Where transcripts live, for the dedupe (default: "
+                         "sessions.transcripts_dir, ~/.claude/projects)")
+    mp.add_argument("--with-narratives", action="store_true",
+                    help="Also embed each observation's narrative (larger index)")
+    mp.add_argument("--include-sensitive", action="store_true",
+                    help="Include observations claude-mem typed 'sensitive'")
+    mp.add_argument("--purge", action="store_true",
+                    help="Delete every previously imported record instead of importing")
+    mp.add_argument("--dry-run", action="store_true",
+                    help="Count by month what would be imported; write nothing")
+    mp.add_argument("--json", action="store_true", help="Print the summary as JSON")
 
 
 def add_recall_parser(sub) -> None:
@@ -73,6 +99,9 @@ def run(args) -> None:
         _cmd_index(args)
     elif action == "brief":
         _cmd_brief(args)
+    elif action == "import-claude-mem":
+        from carta.sessions.claude_mem import run_cli
+        run_cli(args)
     elif action == "hook":
         from carta.sessions.hooks import run_hook
         sys.exit(run_hook(args.event))
