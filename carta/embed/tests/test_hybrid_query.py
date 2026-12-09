@@ -214,7 +214,8 @@ def _patch_run_search_deps(monkeypatch, *, captured_limits,
     # response, so callers that iterate `entry["point"]` are still exercised
     # for real instead of silently iterating an empty MagicMock.
     def capturing_hybrid(client, coll_name, query, dense_vec, top_n,
-                         prefetch_limit, bm25_model, query_filter=None, rrf_k=2):
+                         prefetch_limit, bm25_model, query_filter=None, rrf_k=2,
+                         fusion=None):
         captured_limits.append(top_n)
         return [{"point": p, "score": p.score, "ranks": {"dense": i, "sparse": None}}
                 for i, p in enumerate(fake_resp.points)]

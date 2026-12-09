@@ -319,7 +319,7 @@ def cmd_search(args):
         sys.exit(1)
 
     if getattr(args, "trace", None):
-        from carta.search.trace import format_trace
+        from carta.search.trace import format_trace, fusion_label
         from carta.search.scoped import get_search_collections
         # Prefer the collections that actually answered over the ones config says
         # would be searched — a 404 or a not-ready visual collection is skipped.
@@ -327,7 +327,8 @@ def cmd_search(args):
         if collections is None:
             collections = get_search_collections(cfg, "repo")
         print(format_trace(results, args.trace, query, collections,
-                           stages=trace_stages))
+                           stages=trace_stages,
+                           intra_label=fusion_label(cfg.get("search", {}).get("hybrid", {}))))
         print()
 
     if not results:

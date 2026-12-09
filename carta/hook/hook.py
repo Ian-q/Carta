@@ -566,13 +566,16 @@ def _emit_trace(
         # presence, not the cfg flag — use the same signal here, so a legacy
         # trace line never claims score_kind="rrf" alongside lanes=null.
         is_rrf = bool(hits and hits[0].get("lane_ranks"))
+        # The lane-fusion method (#160) names the score; k only means something
+        # to the two RRF variants.
+        fusion = hybrid.get("fusion", "rrf") if is_rrf else "cosine"
         rec = build_trace_record(
             query=query,
             collections=collections,
             hits=hits, zone=zone, judge=judge_verdict,
             latency_ms=int((time.monotonic() - started_at) * 1000),
-            score_kind="rrf" if is_rrf else "cosine",
-            rrf_k=hybrid.get("rrf_k", 2) if is_rrf else None,
+            score_kind=fusion,
+            rrf_k=hybrid.get("rrf_k", 2) if fusion in ("rrf", "weighted_rrf") else None,
             judge_backend=judge_backend,
             judge_score=judge_score,
         )

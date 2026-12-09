@@ -5,6 +5,7 @@ All notable changes to **carta-cc** are documented here. The format is loosely b
 ## [Unreleased]
 
 - **Eval slices and paired bootstrap CIs (#157).** Eval queries take an optional `slice:` (metrics per slice in `by_slice`), and `carta eval ... --compare BASELINE.json` reports each metric's paired-bootstrap 95% CI on the per-query difference, overall and per slice.
+- **Selectable lane fusion (#160).** `search.hybrid.fusion` picks how the dense and BM25 lanes combine inside a collection: `rrf` (default, unchanged), `weighted_rrf` (`fusion_weights`), `dbsf` (per-lane mean ± 3σ normalisation, summed) or `convex` (`fusion_alpha` over per-lane min-max scores). Lane ranks and the dense cosine the recall hook gates on are kept for every method; `carta search --trace` and hook traces name the method used.
 
 ## [0.19.0] — 2026-12-06
 

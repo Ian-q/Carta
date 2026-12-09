@@ -113,6 +113,7 @@ def _search_points(client: QdrantClient, coll: str, query: str, qvec: list[float
     hybrid = collection_is_hybrid(client, coll)
     hcfg = (cfg.get("search") or {}).get("hybrid") or {}
     if hybrid and hcfg.get("enabled", False):
+        from carta.config import fusion_settings
         from carta.embed.pipeline import _hybrid_query_collection
         from carta.embed.sparse import query_kwargs
         fused = _hybrid_query_collection(
@@ -120,6 +121,7 @@ def _search_points(client: QdrantClient, coll: str, query: str, qvec: list[float
             prefetch_limit=max(int(hcfg.get("prefetch_limit", 40)), fetch),
             bm25_model=hcfg.get("bm25_model", "Qdrant/bm25"),
             query_filter=flt, rrf_k=hcfg.get("rrf_k", 2),
+            fusion=fusion_settings(hcfg),
             **query_kwargs(hcfg))
         return [(e["point"], e["score"]) for e in fused]
     kwargs = {"using": DENSE_VECTOR_NAME} if hybrid else {}
