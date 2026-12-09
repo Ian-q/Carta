@@ -91,6 +91,14 @@ superseded plan); ranking one above the gold is counted as a **hard-negative vio
 writes the full metrics, per-query ranks included, for A/B tooling. See
 `carta/eval/datasets/example.yaml`.
 
+**Slices and A/B confidence intervals.** Any eval query (either format) may name the kind of
+query it is with `slice:` (a name or a list: `vocab-mismatch`, `literal-identifier`,
+`table-cell`, `two-files`, `reject`); metrics are then also reported per slice (`by_slice`).
+`--compare BASELINE.json` pairs the run with a saved `--json` result of the same set, query by
+query, and reports each metric's mean with a bootstrap CI and the **paired bootstrap 95% CI on
+the per-query difference** (10,000 resamples, seed 0), overall and per slice; a `*` marks a
+difference whose CI excludes 0. Both runs must use the same `-k`.
+
 **Recall against named sources: `carta eval recall`.** The substring format above asks "did a
 path containing this word come back?". A regression gate, or a comparison with another memory
 tool, needs to know *which* acceptable source came back, at which rank, and whether the returned

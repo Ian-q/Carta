@@ -4,6 +4,8 @@ All notable changes to **carta-cc** are documented here. The format is loosely b
 
 ## [Unreleased]
 
+- **Eval slices and paired bootstrap CIs (#157).** Eval queries take an optional `slice:` (metrics per slice in `by_slice`), and `carta eval ... --compare BASELINE.json` reports each metric's paired-bootstrap 95% CI on the per-query difference, overall and per slice.
+
 ## [0.19.0] — 2026-12-06
 
 **Carta remembers your sessions.** Every Claude Code transcript in a project is indexed into `<project>_sessions` as a deterministic record (prompts, files edited, issues, PRs, commits, outcome) with no model call. `carta recall` and the `carta_recall` MCP tool search those records, and a session-start brief lists recent work in the current worktree. Every derived statement in a record cites the transcript turns it came from, and a claimed outcome is kept only if its quote is found in those turns. Ollama can now be split between an ingest host and a query host, and a recall hook that had died silently now shows up in `carta doctor`.

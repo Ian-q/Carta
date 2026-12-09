@@ -9,6 +9,8 @@
 #   contains: optional; must appear in the returned chunk (case-insensitive, whitespace
 #             collapsed). Use it to prove the chunk holding the answer came back, not
 #             just some chunk of the right file.
+#   slice:    optional name or list (vocab-mismatch, table-cell, two-files, ...); metrics are
+#             also reported per slice, and `--compare BASELINE.json` adds paired CIs.
 # Scores: hit@1, hit@5, MRR@k (k defaults to 10). Write queries the way you would ask
 # mid-task, in your own words rather than the document's title.
 #
@@ -30,6 +32,7 @@ queries:
         contains: "1800 W"
       - docs/hardware/power-budget.xlsx   # the budget sheet lists it too
     notes: "datasheet table; exercises PDF table extraction"
+    slice: [table-cell, two-files]
 
   - id: status-frame-rate
     query: "how often is the status message broadcast"
