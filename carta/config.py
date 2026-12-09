@@ -234,6 +234,12 @@ DEFAULTS = {
         # The record holds the derived query, which for prompts <=500 chars is
         # the prompt verbatim — set false to switch that off.
         "trace": True,
+        # Rule-based pre-gate (#166, carta/hook/prefilter.py): skip recall before any
+        # embedding for prompts that ask nothing — confirmations ("yes", "go ahead",
+        # "commit this"), slash commands, and mostly-pasted logs/diffs/stack traces.
+        # Any "?" or wh-word keeps the prompt. Skips are traced with `"skip": <reason>`.
+        # Off by default; set true to opt in.
+        "skip_non_questions": False,
     },
     "hooks": {
         "stale_scan": {

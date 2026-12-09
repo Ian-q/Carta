@@ -256,6 +256,11 @@ Each invocation appends one JSONL calibration record to
 outside every repo, because the record holds the derived query (the prompt
 verbatim for prompts ≤500 chars). Disable with `proactive_recall.trace: false`.
 
+Opt-in pre-gate (#166, `proactive_recall.skip_non_questions`, default **false**):
+`carta/hook/prefilter.py` skips recall before any embedding for confirmations, slash commands
+and mostly-pasted logs/diffs/tracebacks, never for a prompt with a `?` or wh-word; the trace
+record gains `"skip": <reason>`. Rule errors fail open into normal recall.
+
 A second, opt-in hook — `carta hook` — installs a managed git `pre-push` (or
 `pre-commit`) shim that scans changed docs and warns when a section has been
 superseded by an authoritative doc in the graph. Warn-only by default; fail-open.
