@@ -183,7 +183,7 @@ keeping the board honest.
 | `focus` | Deep retrieval scoped to **one file**: page-anchored passages, an outline (omit query), and table/figure pages as images. Two-step partner to `search` (locate → go deep) |
 | `audit` | Embed-pipeline **data integrity** check → JSON |
 | `doctor` | Diagnose environment (Qdrant/Ollama/models); `--fix` auto-installs |
-| `eval` | Score retrieval quality against an eval set |
+| `eval` | Score retrieval quality against an eval set; `slice:` on a query adds per-slice metrics, `--compare BASELINE.json` adds paired-bootstrap CIs vs a saved `--json` run |
 | `remember` | Capture a curated note (quirk / bug-note / helpful-note); `--about <file>` associates it with a source file |
 | `status` | System-wide status across registered projects (`~/.carta/registry.json`) |
 | `statusline` | Status-line widget output (embed progress) |

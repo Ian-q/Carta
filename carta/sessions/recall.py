@@ -342,6 +342,9 @@ def run_sessions_eval(eval_path: Path, cfg: dict, *, k: int = 5,
     for tag, t in metrics["by_tag"].items():
         print(f"  {tag:<16} n={t['n']:<3}  recall@{k}={t['recall_at_k']:.3f}  "
               f"MRR={t['mrr']:.3f}")
+    from carta.eval.harness import format_slices
+    for line in format_slices(metrics):
+        print(line)
     for row in metrics["per_query"]:
         mark = row["first_hit_rank"] if row["first_hit_rank"] is not None else "MISS"
         flag = f"  (reject@{row['first_reject_rank']})" if row["reject_violation"] else ""
