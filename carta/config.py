@@ -52,6 +52,12 @@ DEFAULTS = {
             # fusion is behaviour-identical. Flath's course and most literature use
             # 60. Changing it shifts ordering — do it against an eval, not by feel.
             "rrf_k": 2,
+            # Opt-in BM25 knobs (#159), deliberately not defaults so a generated
+            # config stays unchanged; either one needs a sparse re-index (re-embed):
+            #   bm25_avg_len: <float>  corpus mean chunk length in BM25 tokens
+            #     (fastembed assumes 256; `python -m carta.embed.sparse avg-len`)
+            #   bm25_whole_identifiers: true  also index part numbers, hex, paths
+            #     as whole tokens (carta/embed/sparse.py)
         },
         "rerank": {
             "enabled": False,
