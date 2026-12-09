@@ -2038,10 +2038,22 @@ QDRANT_RRF_K = 2
 def _lane_queries(client: QdrantClient, coll_name: str, query: str, dense_vec: list[float],
                   prefetch_limit: int, bm25_model: str,
                   query_filter: Filter | None = None,
-                  whole_identifiers: bool = False) -> tuple[list, list]:
-    """Query the dense and sparse lanes separately and return both point lists."""
+                  whole_identifiers: bool = False,
+                  sparse_hyde: tuple[str, int] | None = None) -> tuple[list, list]:
+    """Query the dense and sparse lanes separately and return both point lists.
+
+    `sparse_hyde` — `(hypothetical, query_repeat)`, set only when `search.hyde.sparse`
+    is on and there is a hypothetical — adds the hypothetical to the BM25 query vector
+    (query x repeat + hypothetical; carta/search/hyde.py::sparse_blend, #162). None
+    leaves the sparse query exactly the raw query.
+    """
     extra = {"whole_identifiers": True} if whole_identifiers else {}  # #159, opt-in
     sv = embed_sparse_query(query, model_name=bm25_model, **extra)
+    if sparse_hyde is not None:
+        from carta.search import hyde
+        hypothetical, repeat = sparse_hyde
+        sv = hyde.sparse_blend(sv, embed_sparse_query(hypothetical, model_name=bm25_model,
+                                                      **extra), repeat)
     dense_resp = client.query_points(
         collection_name=coll_name, query=dense_vec, using=DENSE_VECTOR_NAME,
         limit=prefetch_limit, query_filter=query_filter, with_payload=True,
@@ -2164,7 +2176,8 @@ def _fuse_lanes(dense_points, sparse_points, top_n: int,
 def _hybrid_query_collection(client, coll_name, query, dense_vec, top_n,
                               prefetch_limit, bm25_model, query_filter=None,
                               rrf_k: int = QDRANT_RRF_K, whole_identifiers: bool = False,
-                              fusion: dict | None = None):
+                              fusion: dict | None = None,
+                              sparse_hyde: tuple[str, int] | None = None):
     """Run a hybrid BM25+dense query, fused client-side so per-lane ranks are available.
 
     Fetches `prefetch_limit` candidates from each of the dense and sparse
@@ -2184,6 +2197,8 @@ def _hybrid_query_collection(client, coll_name, query, dense_vec, top_n,
     `whole_identifiers` mirrors `search.hybrid.bm25_whole_identifiers` (#159): the
     query must carry the same whole-identifier tokens the documents were indexed with.
 
+    `sparse_hyde` (optional) is passed to `_lane_queries`; see there.
+
     Returns a list of dicts: `{"point": <qdrant point>, "score": float,
     "ranks": {"dense": int | None, "sparse": int | None},
     "dense_score": float | None}`.
@@ -2191,6 +2206,7 @@ def _hybrid_query_collection(client, coll_name, query, dense_vec, top_n,
     dense_points, sparse_points = _lane_queries(
         client, coll_name, query, dense_vec, prefetch_limit, bm25_model, query_filter,
         whole_identifiers=whole_identifiers,
+        sparse_hyde=sparse_hyde,
     )
     return _fuse_lanes(dense_points, sparse_points, top_n, rrf_k, fusion)
 
@@ -2699,7 +2715,8 @@ def _apply_graph_expansion(results: list[dict], cfg: dict, repo_root) -> list[di
 def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None = None,
                timeout_s: float | None = None, *,
                trace_stages: dict | None = None,
-               hypothetical: str | None = None) -> list[dict]:
+               hypothetical: str | None = None,
+               hyde_sparse: bool | None = None) -> list[dict]:
     """Search both text and visual collections for results matching query.
 
     Args:
@@ -2726,8 +2743,12 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
             with no deadline checks.
         hypothetical: optional caller-written passage phrased the way the docs would
             state the answer (HyDE; it need not be correct). Blended into the DENSE
-            query vector only — BM25 and ColPali keep the raw query. None or blank
-            leaves behaviour unchanged. See carta/search/hyde.py.
+            query vector; ColPali keeps the raw query, and so does BM25 unless
+            `search.hyde.sparse` is on. None or blank leaves behaviour unchanged.
+            See carta/search/hyde.py.
+        hyde_sparse: overrides `search.hyde.sparse` when not None: also add the
+            hypothetical to the BM25 query (query x `search.hyde.sparse_query_repeat`
+            + hypothetical, #162). No effect without a usable hypothetical.
 
     Returns:
         List of dicts: {"score": float, "source": str, "excerpt": str}
@@ -2798,7 +2819,8 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
     text_query_vec = _embed_query_or_raise(query, cfg, collections, timeout=_remaining())
     from carta.search import hyde
     if text_query_vec is not None and hyde.usable(hypothetical):
-        # Dense lane only: BM25 and ColPali below still receive the raw `query`.
+        # Dense vector here. ColPali keeps the raw `query`; BM25 does too unless
+        # search.hyde.sparse is on (sparse_kw below).
         try:
             hyp_vec = hyde.embed_hypothetical(
                 hypothetical, query_ollama_url(cfg), cfg["embed"]["ollama_model"],
@@ -2809,6 +2831,10 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
                 f"(Detail: {e})"
             ) from e
         text_query_vec = hyde.blend(text_query_vec, hyp_vec)
+    # Opt-in BM25 HyDE (#162). Passed to the hybrid lane only when on, so the default
+    # call — and the sparse query it sends — is exactly what it was.
+    sparse_repeat = hyde.sparse_settings(cfg, hyde_sparse) if hyde.usable(hypothetical) else None
+    sparse_kw = {} if sparse_repeat is None else {"sparse_hyde": (hypothetical, sparse_repeat)}
 
     # Constructed AFTER the embed so a budgeted caller's client reflects the time
     # already spent rather than getting a fresh full budget. Safe to reorder:
@@ -2905,6 +2931,7 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
                         rrf_k=hybrid_cfg.get("rrf_k", 2),
                         fusion=fusion_settings(hybrid_cfg),
                         **sparse_query_kwargs(hybrid_cfg),
+                        **sparse_kw,
                     )
                     for entry in fused:
                         payload = entry["point"].payload or {}

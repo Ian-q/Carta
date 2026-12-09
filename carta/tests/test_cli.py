@@ -384,6 +384,11 @@ class TestCmdSearchHypothetical:
         got = self._run(["search", "stale", "prices"])
         assert got["query"] == "stale prices"          # run_search really was called
         assert got["hypothetical"] is None
+        assert got["hyde_sparse"] is None              # config decides (#162)
+
+    def test_hyde_sparse_flag_is_tri_state(self):
+        assert self._run(["search", "q", "--hypothetical", "h", "--hyde-sparse"])["hyde_sparse"] is True
+        assert self._run(["search", "q", "--hypothetical", "h", "--no-hyde-sparse"])["hyde_sparse"] is False
 
 
 class TestCmdEvalJsonRerankGuard:

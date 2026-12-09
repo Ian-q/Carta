@@ -7,15 +7,25 @@ in pulls the dense lane toward documents that read like the answer. Measured on 
 hypotheticals, while a local 9b writer did not help — so Carta never writes one itself;
 the caller (Claude, via MCP or the /doc-search skill) does.
 See docs/superpowers/specs/2026-09-21-hyde-hypothetical-query-design.md.
+
+Optionally (``search.hyde.sparse``, off by default; #162) the hypothetical also feeds the
+BM25 lane, query2doc-style: the query counted ``sparse_query_repeat`` times plus the
+hypothetical once, so the hypothetical's vocabulary widens the lexical match without
+drowning the question. See ``sparse_blend``.
 """
 from __future__ import annotations
 
 import math
 
 from carta.embed.embed import get_embedding
+from carta.embed.sparse import SparseVec
 
 # A hypothetical is shaped like a document, so it is embedded as one.
 HYPOTHETICAL_PREFIX = "search_document: "
+
+# query2doc (Wang et al., 2023) repeated the query 5 times ahead of the pseudo-document
+# for BM25. A starting point, not a Carta measurement.
+DEFAULT_SPARSE_QUERY_REPEAT = 5
 
 
 def usable(hypothetical: str | None) -> bool:
@@ -49,3 +59,34 @@ def embed_hypothetical(text: str, ollama_url: str, model: str,
     if timeout is not None:
         kwargs["timeout"] = timeout
     return get_embedding(text, **kwargs)
+
+
+def sparse_settings(cfg: dict, override: bool | None = None) -> int | None:
+    """The query repeat count when the hypothetical should reach the BM25 lane, else None.
+
+    ``override`` (the CLI's --hyde-sparse / --no-hyde-sparse) wins over
+    ``search.hyde.sparse``. A repeat below 1 is clamped to 1 so the query is never dropped.
+    """
+    hyde_cfg = (cfg.get("search") or {}).get("hyde") or {}
+    enabled = hyde_cfg.get("sparse", False) if override is None else override
+    if not enabled:
+        return None
+    repeat = hyde_cfg.get("sparse_query_repeat", DEFAULT_SPARSE_QUERY_REPEAT)
+    return max(1, int(repeat))
+
+
+def sparse_blend(query_sv: SparseVec, hyp_sv: SparseVec, repeat: int) -> SparseVec:
+    """Weighted sum of two sparse query vectors: ``repeat`` x query + 1 x hypothetical.
+
+    This is query2doc's "query repeated n times + pseudo-document", done on the vectors
+    rather than the text. It has to be: fastembed's ``Qdrant/bm25`` query encoder keeps
+    each distinct token once with weight 1.0, so repeating the query *text* would change
+    nothing and the query terms would weigh exactly as much as the hypothetical's. Terms in
+    both add up. Order is query terms first, then new hypothetical terms.
+    """
+    weights: dict[int, float] = {}
+    for i, v in zip(query_sv.indices, query_sv.values):
+        weights[i] = weights.get(i, 0.0) + repeat * v
+    for i, v in zip(hyp_sv.indices, hyp_sv.values):
+        weights[i] = weights.get(i, 0.0) + v
+    return SparseVec(indices=list(weights), values=list(weights.values()))

@@ -452,6 +452,14 @@ CLI path. Carta never writes the hypothetical itself: a local `qwen3.5:9b` write
 the caller that benefits is already a frontier model. Full measurement in
 [the design spec](docs/superpowers/specs/2026-09-21-hyde-hypothetical-query-design.md).
 
+**Keyword lane (opt-in, unmeasured).** `search.hyde.sparse: true` (or `--hyde-sparse` on one
+search) also adds the hypothetical to the BM25 query, query2doc-style: the query's terms are
+weighted `search.hyde.sparse_query_repeat` times (default 5) and the hypothetical's once, so the
+hypothetical's vocabulary widens the keyword match without drowning the question. It is off by
+default because a hypothetical's invented identifiers can also pull in wrong keyword hits; turn
+it on only after an eval on your own corpus shows it helps. The MCP tool's text search is
+semantic only, so it is unaffected.
+
 ### Graph-aware retrieval (opt-in)
 
 An optional pre-rerank stage walks the `related:` frontmatter graph (undirected, 1 hop) from the

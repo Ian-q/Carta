@@ -89,6 +89,14 @@ DEFAULTS = {
             "seed_count": 10,       # how many top fused hits seed the walk
             "candidate_depth": 50,  # deep-fetch size when graph expansion is enabled
         },
+        "hyde": {
+            # Opt-in (#162): also add the caller's hypothetical to the BM25 query,
+            # query2doc-style — the query weighted `sparse_query_repeat` times plus the
+            # hypothetical once. Off = BM25 sees the raw query (the measured default).
+            # Turn on per project only against an eval.
+            "sparse": False,
+            "sparse_query_repeat": 5,
+        },
         "fusion": {
             # Ceiling on the visual (_visual/ColPali) collection's share of the fused
             # candidate pool, as a fraction of pool size (cap = round(ratio * pool)).

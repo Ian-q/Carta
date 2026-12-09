@@ -3,6 +3,7 @@ import math
 
 import pytest
 
+from carta.embed.sparse import SparseVec
 from carta.search import hyde
 
 
@@ -54,3 +55,47 @@ def test_embed_hypothetical_omits_timeout_when_none(monkeypatch):
     monkeypatch.setattr(hyde, "get_embedding", lambda text, **kw: seen.update(kw) or [1.0])
     hyde.embed_hypothetical("x", "http://o", "m")
     assert "timeout" not in seen
+
+
+# --- BM25 lane (#162): query2doc-style "query x n + hypothetical" on the vectors ---
+
+def _as_dict(sv):
+    return dict(zip(sv.indices, sv.values))
+
+
+def test_sparse_blend_weights_query_n_times_and_hypothetical_once():
+    q = SparseVec(indices=[1, 2], values=[1.0, 1.0])
+    h = SparseVec(indices=[3, 4], values=[1.0, 1.0])
+    assert _as_dict(hyde.sparse_blend(q, h, 5)) == {1: 5.0, 2: 5.0, 3: 1.0, 4: 1.0}
+
+
+def test_sparse_blend_adds_shared_terms():
+    q = SparseVec(indices=[1, 2], values=[1.0, 1.0])
+    h = SparseVec(indices=[2, 3], values=[1.0, 1.0])
+    assert _as_dict(hyde.sparse_blend(q, h, 5)) == {1: 5.0, 2: 6.0, 3: 1.0}
+
+
+def test_sparse_blend_keeps_query_terms_first():
+    q = SparseVec(indices=[9, 7], values=[1.0, 1.0])
+    h = SparseVec(indices=[3, 9], values=[1.0, 1.0])
+    assert hyde.sparse_blend(q, h, 2).indices == [9, 7, 3]
+
+
+def test_sparse_settings_off_by_default():
+    assert hyde.sparse_settings({}) is None
+    assert hyde.sparse_settings({"search": {"hyde": {"sparse": False}}}) is None
+
+
+def test_sparse_settings_on_uses_configured_repeat_and_default():
+    assert hyde.sparse_settings({"search": {"hyde": {"sparse": True}}}) == hyde.DEFAULT_SPARSE_QUERY_REPEAT == 5
+    assert hyde.sparse_settings({"search": {"hyde": {"sparse": True, "sparse_query_repeat": 3}}}) == 3
+
+
+def test_sparse_settings_override_wins_both_ways():
+    on = {"search": {"hyde": {"sparse": True}}}
+    assert hyde.sparse_settings(on, override=False) is None
+    assert hyde.sparse_settings({}, override=True) == 5
+
+
+def test_sparse_settings_never_drops_the_query():
+    assert hyde.sparse_settings({"search": {"hyde": {"sparse": True, "sparse_query_repeat": 0}}}) == 1

@@ -182,6 +182,12 @@ def test_fusion_defaults_present():
     assert fusion["visual_max_ratio"] == 0.2
 
 
+def test_hyde_sparse_defaults_off():
+    """BM25 HyDE is opt-in (#162): default search must send the raw query to BM25."""
+    from carta.config import DEFAULTS
+    assert DEFAULTS["search"]["hyde"] == {"sparse": False, "sparse_query_repeat": 5}
+
+
 def test_ollama_keep_alive_default_and_env_override(monkeypatch):
     """keep_alive defaults to 10m (Ollama's own default is 5m) and is overridable
     via CARTA_OLLAMA_KEEP_ALIVE (e.g. '-1' = keep resident indefinitely)."""
