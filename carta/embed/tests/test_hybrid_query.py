@@ -231,7 +231,7 @@ def test_run_search_overfetch_when_rerank_enabled(monkeypatch):
     # Stub out rerank_hits so no cross-encoder model loads
     import carta.search.rerank as rr_mod
     monkeypatch.setattr(rr_mod, "_scores",
-                        lambda query, texts, model_name: [0.5] * len(texts))
+                        lambda query, texts, model_name, *_: [0.5] * len(texts))
 
     cfg = _make_run_search_cfg(top_n=5, rerank_enabled=True, candidate_pool=30)
     results = pipeline.run_search("serial bridge baud", cfg)
@@ -290,7 +290,7 @@ def test_run_search_hybrid_overfetch_when_rerank_enabled(monkeypatch):
 
     import carta.search.rerank as rr_mod
     monkeypatch.setattr(rr_mod, "_scores",
-                        lambda query, texts, model_name: [0.5] * len(texts))
+                        lambda query, texts, model_name, *_: [0.5] * len(texts))
 
     cfg = _make_run_search_cfg(top_n=5, rerank_enabled=True, candidate_pool=30,
                                 hybrid_enabled=True)
@@ -312,7 +312,7 @@ def test_run_search_final_truncation_rerank_on(monkeypatch):
 
     import carta.search.rerank as rr_mod
     monkeypatch.setattr(rr_mod, "_scores",
-                        lambda query, texts, model_name: list(range(len(texts))))
+                        lambda query, texts, model_name, *_: list(range(len(texts))))
 
     cfg = _make_run_search_cfg(top_n=5, rerank_enabled=True, candidate_pool=30)
     results = pipeline.run_search("q", cfg)

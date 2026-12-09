@@ -314,7 +314,11 @@ search:
     candidate_pool: 40      # docs fetched before reranking (default 30; ~40 suits the llm backend)
 ```
 
-- **`cross-encoder`** — fastembed `bge-reranker-base`, no Ollama, fast.
+- **`cross-encoder`** — fastembed `bge-reranker-base`, no Ollama, fast. `model` can also name a
+  cross-encoder fastembed does not ship — `cross-encoder/ettin-reranker-32m-v1` or `-68m-v1`
+  (Apache-2.0) — which Carta registers on load (needs fastembed ≥ 0.7); `model_file` overrides
+  the ONNX path inside the HF repo (default `onnx/model.onnx`). Not yet measured against the
+  default — run `carta eval` before switching.
 - **`llm`** — sends the query + candidate excerpts to a local Ollama model in a **single** call and
   reorders by its judgment. **Fail-open:** any error/timeout falls back to the fused order.
   Reasoning models are handled (`think` is disabled so the answer lands in the reply, not the
@@ -347,6 +351,13 @@ probability. Re-derive it for a different `judge_model`, or for your own corpus:
 python -m carta.hook.eval.calibrate chunks http://localhost:6333 myproj_doc chunks.jsonl
 python -m carta.hook.eval.calibrate judge .carta/eval/myproj.yaml chunks.jsonl
 ```
+
+`judge_model` may name a smaller cross-encoder fastembed does not ship, such as
+`cross-encoder/ettin-reranker-17m-v1` (registered on load, fastembed ≥ 0.7; `judge_model_file`
+overrides its ONNX path). Any judge other than MiniLM **must** come with its own
+`judge_threshold` (`calibrate judge … --model <it>`): left at `-10.4`, the hook treats the
+threshold as unset, the judge stays silent, and `carta doctor` reports it. Re-check
+`calibrate gate` and the hook's cold-start latency after switching.
 
 `judge_backend` defaults to `auto`: the cross-encoder when fastembed is installed (it ships in
 the `carta-cc[hybrid]` extra), the yes/no LLM judge when it is not — so a plain install still
