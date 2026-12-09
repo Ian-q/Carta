@@ -58,6 +58,14 @@ DEFAULTS = {
             #     (fastembed assumes 256; `python -m carta.embed.sparse avg-len`)
             #   bm25_whole_identifiers: true  also index part numbers, hex, paths
             #     as whole tokens (carta/embed/sparse.py)
+            # How the dense and BM25 lanes are combined inside one collection (#160):
+            # rrf (default, unchanged) | weighted_rrf | dbsf | convex. Every
+            # alternative normalises per lane before combining, so raw score scales
+            # are never compared. Tune weights/alpha with k-fold CV on an eval set,
+            # not by feel. See fusion_settings() below.
+            "fusion": "rrf",
+            "fusion_weights": {"dense": 1.0, "sparse": 1.0},   # weighted_rrf
+            "fusion_alpha": 0.5,   # convex: weight on the dense lane (1-alpha on BM25)
         },
         "rerank": {
             "enabled": False,
@@ -394,7 +402,47 @@ def load_config(path: Path) -> dict:
             f"Field 'embed.ingest_ollama_url' must be a URL string, got {type(ingest).__name__}"
         )
     merged = _deep_merge(DEFAULTS, raw)
+    fusion_settings(merged.get("search", {}).get("hybrid") or {})   # fail at load, not mid-query
     return merged
+
+
+FUSION_METHODS = ("rrf", "weighted_rrf", "dbsf", "convex")
+
+
+def fusion_settings(hybrid_cfg: dict) -> dict:
+    """Resolve and validate `search.hybrid.fusion*` into `{method, weights, alpha}` (#160).
+
+    Unset keys fall back to DEFAULTS, so a cfg built in code (tests, MCP) without
+    them resolves to plain RRF. Raises ConfigError on an unknown method, a
+    negative or non-numeric weight, or an alpha outside [0, 1].
+    """
+    d = DEFAULTS["search"]["hybrid"]
+    method = hybrid_cfg.get("fusion", d["fusion"])
+    if method not in FUSION_METHODS:
+        raise ConfigError(
+            f"Field 'search.hybrid.fusion' must be one of {', '.join(FUSION_METHODS)}; "
+            f"got {method!r}"
+        )
+    raw_w = hybrid_cfg.get("fusion_weights")
+    if raw_w is None:
+        raw_w = {}
+    if not isinstance(raw_w, dict):
+        raise ConfigError("Field 'search.hybrid.fusion_weights' must be a mapping "
+                          "with 'dense' and/or 'sparse'")
+    weights = {}
+    for lane in ("dense", "sparse"):
+        w = raw_w.get(lane, d["fusion_weights"][lane])
+        if isinstance(w, bool) or not isinstance(w, (int, float)) or w < 0:
+            raise ConfigError(
+                f"Field 'search.hybrid.fusion_weights.{lane}' must be a number >= 0; got {w!r}"
+            )
+        weights[lane] = float(w)
+    alpha = hybrid_cfg.get("fusion_alpha", d["fusion_alpha"])
+    if isinstance(alpha, bool) or not isinstance(alpha, (int, float)) or not 0 <= alpha <= 1:
+        raise ConfigError(
+            f"Field 'search.hybrid.fusion_alpha' must be a number in [0, 1]; got {alpha!r}"
+        )
+    return {"method": method, "weights": weights, "alpha": float(alpha)}
 
 
 # ---------------------------------------------------------------------------

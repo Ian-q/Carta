@@ -320,6 +320,35 @@ search:
 **Changing either one requires a sparse re-index** (re-embed the collections); check the effect
 with `carta eval` before keeping it.
 
+### Lane fusion
+
+Inside each collection the dense and BM25 lanes are combined with Reciprocal Rank Fusion at
+`rrf_k: 2`. Three alternatives can be selected for comparison on an eval (`carta eval`):
+
+```yaml
+search:
+  hybrid:
+    fusion: rrf          # rrf (default) | weighted_rrf | dbsf | convex
+    rrf_k: 2             # rrf and weighted_rrf
+    fusion_weights:      # weighted_rrf: sum of w_lane / (k + rank)
+      dense: 1.0
+      sparse: 1.0
+    fusion_alpha: 0.5    # convex: alpha * dense + (1 - alpha) * BM25
+```
+
+- **`weighted_rrf`** scales each lane's RRF term; equal weights give plain RRF.
+- **`dbsf`** (distribution-based score fusion) maps each lane's scores onto mean ± 3σ for that
+  query, clips to [0, 1] and sums the lanes.
+- **`convex`** min-max normalises each lane per query and mixes them with `alpha` (1.0 = dense
+  order, 0.0 = BM25 order).
+
+Every method normalises per lane before combining, so a raw cosine is never compared with a
+raw BM25 score; a lane that did not return a document contributes 0 for it. Per-lane ranks and
+the dense cosine are kept for every method, so the recall hook's gate is unaffected. Tune
+`fusion_weights` and `fusion_alpha` with k-fold cross-validation on your eval set rather than on
+the whole set, or the chosen value will overfit those queries. Changing the method shifts
+ordering; keep the default unless an eval shows a gain.
+
 ### Search reranking
 
 Hybrid retrieval (dense + BM25, RRF-fused) is the default. An optional second-stage **reranker**

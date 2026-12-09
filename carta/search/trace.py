@@ -159,7 +159,30 @@ _CAP_DIVERTED = "cap_diverted"
 _CAP_LOSS = "dropped by the visual cap"
 
 
-def _hit_detail_lines(h: dict) -> list:
+def fusion_label(hybrid_cfg: dict) -> str:
+    """How the intra-collection score was made, for the trace's `intra-score` row.
+
+    Read from `search.hybrid` so the label names the method and parameters that
+    actually produced the score (#160) instead of a hard-coded "RRF, k=2".
+    """
+    method = hybrid_cfg.get("fusion", "rrf")
+    k = hybrid_cfg.get("rrf_k", 2)
+    if method == "weighted_rrf":
+        w = hybrid_cfg.get("fusion_weights") or {}
+        return (f"dense+sparse weighted RRF, k={k}, "
+                f"w=dense {w.get('dense', 1.0)}/sparse {w.get('sparse', 1.0)}")
+    if method == "dbsf":
+        return "dense+sparse DBSF, per-lane mean±3σ normalised"
+    if method == "convex":
+        return (f"dense+sparse convex, alpha={hybrid_cfg.get('fusion_alpha', 0.5)}, "
+                "per-lane min-max")
+    return f"dense+sparse RRF, k={k}"
+
+
+_DEFAULT_FUSION_LABEL = "dense+sparse RRF, k=2"
+
+
+def _hit_detail_lines(h: dict, intra_label: str = _DEFAULT_FUSION_LABEL) -> list:
     """The per-hit rank/score rows, shared by the shown and dropped paths."""
     ranks = h.get("lane_ranks") or {}
     return [
@@ -167,7 +190,7 @@ def _hit_detail_lines(h: dict) -> list:
         f"  dense rank   : {_fmt_rank(ranks.get('dense'))}",
         f"  dense cosine : {_fmt_value(h.get('dense_score'))}  "
         f"(raw dense-lane similarity, not an RRF score)",
-        f"  intra-score  : {_fmt_value(h.get('score'))}  (dense+sparse RRF, k=2)",
+        f"  intra-score  : {_fmt_value(h.get('score'))}  ({intra_label})",
         f"  post-RRF     : fused_rank={_fmt_value(h.get('fused_rank'))}  "
         f"fused_score={_fmt_value(h.get('fused_score'))}  (cross-collection RRF, k=60)",
     ]
@@ -202,7 +225,8 @@ def _trace_survival(stages: dict, needle_lower: str):
 
 
 def format_trace(hits: list, needle: str, query: str, collections: list,
-                 *, stages: dict | None = None) -> str:
+                 *, stages: dict | None = None,
+                 intra_label: str = _DEFAULT_FUSION_LABEL) -> str:
     """Human-readable per-stage report for documents matching `needle`.
 
     `needle` is matched case-insensitively against each hit's `source` path.
@@ -224,6 +248,8 @@ def format_trace(hits: list, needle: str, query: str, collections: list,
     on, so it is shown even though it takes no part in ordering; like the other
     optional fields it renders as the "—" placeholder when absent (a
     sparse-only hit, or any visual/MCP hit, has no cosine to report).
+    `intra_label` names how `score` was made (`fusion_label(search.hybrid)`);
+    the default is the shipped RRF at k=2.
 
     The sparse lane is labelled "bm25 rank": Carta's hybrid lane is literally
     BM25 (see `bm25_model` in config, and "Hybrid (BM25 + dense, RRF)" in
@@ -245,7 +271,7 @@ def format_trace(hits: list, needle: str, query: str, collections: list,
             # It WAS retrieved. Show the evidence and name the narrowing that
             # dropped it — this is a ranking-stage loss, not an ingestion one.
             lines.append(str(hit.get("source") or needle))
-            lines.extend(_hit_detail_lines(hit))
+            lines.extend(_hit_detail_lines(hit, intra_label))
             # A quota casualty is reported as such regardless of which stage the
             # walk landed on — the cap runs inside the same step that truncates.
             if _find_in_stage(stages.get(_CAP_DIVERTED), needle_lower) is not None:
@@ -280,7 +306,7 @@ def format_trace(hits: list, needle: str, query: str, collections: list,
         if n > 0:
             lines.append("")   # separate multiple matched documents
         lines.append(str(h.get("source")))
-        lines.extend(_hit_detail_lines(h))
+        lines.extend(_hit_detail_lines(h, intra_label))
         lines.append(f"  FINAL        : {i}  ✓ shown")
     return "\n".join(lines)
 
