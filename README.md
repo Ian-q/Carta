@@ -432,6 +432,14 @@ host is asleep, the hook prints one line and lets the prompt through. To keep qu
 `carta embed` uses a GPU machine, set `embed.ingest_ollama_url`. See
 [docs/split-host.md](docs/split-host.md).
 
+**Skipping prompts that ask nothing (opt-in).** With `proactive_recall.skip_non_questions: true`
+the hook stays silent, before any embedding or search, for prompts that are not information needs:
+short confirmations ("yes", "go ahead", "commit this", "lgtm"), slash commands (`/review-pr 42`),
+and prompts that are mostly a pasted log, diff or stack trace. Any `?` or wh-word (outside the
+pasted block, or in a slash command's arguments) keeps the prompt, so "yes, but why does the
+parser fail?" is still searched. Skips are traced with a `"skip"` field (`confirmation`,
+`slash_command` or `pasted_log`). Default `false`.
+
 ### Hypothetical answers (HyDE)
 
 A short question and the passage that answers it often share almost no words — especially when
