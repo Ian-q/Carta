@@ -232,6 +232,13 @@ probability): it scores query-vs-passage directly, needs no Ollama, and costs ~1
 ~0.5 s cold in the fresh process the hook is. `judge_backend: ollama` keeps the yes/no LLM
 judge. Thresholds are derived with `carta/hook/eval/calibrate.py`, not by feel; fastembed
 models cache in `~/.carta/models/fastembed` (never `$TMPDIR`, which the OS reaps).
+Cross-encoders fastembed does not ship (the ettin rerankers, #158: `judge_model`
+`cross-encoder/ettin-reranker-17m-v1`, `search.rerank.model` `-32m-v1`/`-68m-v1`) are
+registered on load from `KNOWN_CUSTOM_CROSS_ENCODERS` in `carta/search/rerank.py`;
+`judge_model_file` / `search.rerank.model_file` override the ONNX path. A non-MiniLM judge left
+at −10.4 is refused (judge error → silent; `carta doctor` fails it) until it has its own
+calibrated threshold. Unmeasured: re-run latency, `calibrate judge` and `calibrate gate` against
+the private eval before changing any default.
 
 `low_threshold` (**0.65**) and `agree_rank` (**1**) are calibrated (#118) with
 `calibrate gate`, which sweeps them through this gate over an eval corpus plus off-corpus

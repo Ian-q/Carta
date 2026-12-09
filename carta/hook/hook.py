@@ -707,6 +707,35 @@ def _resolve_judge_backend(cfg: dict) -> str:
     return backend
 
 
+# The cross-encoder judge_threshold ships calibrated (#118) for this model only.
+_THRESHOLD_CALIBRATED_FOR = "Xenova/ms-marco-MiniLM-L-6-v2"
+
+
+def crossenc_threshold_problem(pr: dict) -> str | None:
+    """Why the cross-encoder judge's threshold cannot be trusted, or None when it can.
+
+    `judge_threshold` is a raw logit calibrated for MiniLM, and load_config merges that
+    default in whether or not the user wrote the key — so a config that swaps in another
+    `judge_model` (e.g. an ettin reranker, #158) but leaves the threshold alone would
+    silently judge with a number that means nothing on the new model's scale. Such a
+    config is refused: the MiniLM value with any other model counts as "not set". The
+    judge then errors, which the hook already turns into silence (fail-open, exit 0).
+    """
+    from carta.config import DEFAULTS
+
+    model = pr.get("judge_model", _THRESHOLD_CALIBRATED_FOR)
+    default = DEFAULTS["proactive_recall"]["judge_threshold"]
+    threshold = pr.get("judge_threshold", default)
+    if str(model).lower() == _THRESHOLD_CALIBRATED_FOR.lower():
+        return None
+    if threshold is None or threshold == default:
+        return (f"proactive_recall.judge_threshold {threshold!r} is calibrated for "
+                f"{_THRESHOLD_CALIBRATED_FOR}, not judge_model {model!r}; set a threshold "
+                "calibrated for that model (python -m carta.hook.eval.calibrate judge "
+                "... --model <it>) — the judge stays silent until then")
+    return None
+
+
 def _call_crossenc_judge(prompt: str, hits: list[dict], cfg: dict) -> bool:
     """True when the best candidate clears `judge_threshold` on a local cross-encoder.
 
@@ -725,9 +754,14 @@ def _call_crossenc_judge(prompt: str, hits: list[dict], cfg: dict) -> bool:
         return False
     pr = cfg.get("proactive_recall", {})
     model = pr.get("judge_model", "Xenova/ms-marco-MiniLM-L-6-v2")
+    problem = crossenc_threshold_problem(pr)
+    if problem:
+        # Raised, not returned False: _judge_with_timeout records it as status "error"
+        # (with this message) instead of a "no" that would hide the misconfiguration.
+        raise ValueError(problem)
     threshold = pr.get("judge_threshold", -10.4)
     texts = [(h.get("excerpt") or "")[:_CROSSENC_EXCERPT_CHARS] for h in hits]
-    scores = score_pairs(prompt[:300], texts, model)
+    scores = score_pairs(prompt[:300], texts, model, model_file=pr.get("judge_model_file"))
     best = max(scores) if scores else None
     _judge_score_out["score"] = best
     return best is not None and best >= threshold

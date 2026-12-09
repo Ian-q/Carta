@@ -15,7 +15,7 @@ the indexed chunk text as ground truth:
 Usage (from any Carta project; needs the corpus embedded):
 
     python -m carta.hook.eval.calibrate chunks   <qdrant_url> <collection> chunks.jsonl
-    python -m carta.hook.eval.calibrate judge    <eval.yaml> chunks.jsonl [--model M]
+    python -m carta.hook.eval.calibrate judge    <eval.yaml> chunks.jsonl [--model M] [--model-file F]
     python -m carta.hook.eval.calibrate gate     <eval.yaml> [--json out.json]
 
 `judge` prints, per excerpt length, AUC against each negative kind and two candidate
@@ -24,7 +24,9 @@ chunk false-positive rate stays <= 5% (the operating point Carta ships, because 
 unrelated documentation is the specific cost the gate exists to avoid).
 
 Scores are raw cross-encoder logits — model-specific and not probabilities. Re-run this
-whenever `proactive_recall.judge_model` changes.
+whenever `proactive_recall.judge_model` changes. A model fastembed does not ship (e.g. an
+ettin reranker, #158) is registered automatically; `--model-file` overrides the ONNX path
+inside its HF repo, as `proactive_recall.judge_model_file` does for the hook.
 
 `gate` calibrates the zone gate in front of the judge. It runs each eval query through the
 hook's own search path and its own `_gate_zone`, labels the top hit from the eval set
@@ -285,7 +287,8 @@ def _load(eval_path: str, chunks_path: str) -> tuple[list[dict], list[dict]]:
     return _load_queries(eval_path), chunks
 
 
-def run_judge(eval_path: str, chunks_path: str, model: str | None = None) -> dict:
+def run_judge(eval_path: str, chunks_path: str, model: str | None = None,
+              model_file: str | None = None) -> dict:
     from carta.config import DEFAULTS
     from carta.search.rerank import score_pairs
 
@@ -301,7 +304,8 @@ def run_judge(eval_path: str, chunks_path: str, model: str | None = None) -> dic
         lat, scores = [], []
         for p in pairs:
             t = time.perf_counter()
-            scores.append(score_pairs(p["q"][:300], [p["text"][:chars]], model)[0])
+            scores.append(score_pairs(p["q"][:300], [p["text"][:chars]], model,
+                                      model_file=model_file)[0])
             lat.append(time.perf_counter() - t)
         res = sweep(scores, kinds)
         res["p50_ms"] = round(1000 * statistics.median(lat), 1)
@@ -357,12 +361,16 @@ def main(argv: list[str] | None = None) -> None:
             rest = rest[:i] + rest[i + 2:]
         run_gate(rest[0], json_out)
     elif cmd == "judge":
-        model = None
+        model = model_file = None
+        if "--model-file" in rest:
+            i = rest.index("--model-file")
+            model_file = rest[i + 1]
+            rest = rest[:i] + rest[i + 2:]
         if "--model" in rest:
             i = rest.index("--model")
             model = rest[i + 1]
             rest = rest[:i] + rest[i + 2:]
-        run_judge(rest[0], rest[1], model)
+        run_judge(rest[0], rest[1], model, model_file)
     else:
         print(f"unknown command {cmd!r}")
         sys.exit(2)

@@ -522,3 +522,50 @@ def test_wrapper_without_carta_hook_exits_zero(tmp_path):
     assert r.returncode == 0, r.stderr
     assert r.stdout == ""
     assert "carta-hook not on PATH" in r.stderr
+
+
+def test_crossenc_other_model_with_minilm_threshold_fails_health(tmp_path):
+    """#158: a swapped judge_model left at MiniLM's threshold makes the hook's judge
+    refuse every grey-zone prompt — doctor must say so, not report it healthy."""
+    from carta.search import rerank
+    model = "cross-encoder/ettin-reranker-17m-v1"
+    (tmp_path / f"models--{model.replace('/', '--')}").mkdir()
+    with (
+        patch("importlib.util.find_spec", return_value=object()),
+        patch.object(rerank, "model_cache_dir", return_value=tmp_path),
+    ):
+        items = health._check_crossenc_judge(
+            {"judge_model": model, "judge_threshold": -10.4}, 3, probe=False)
+        ok = health._check_crossenc_judge(
+            {"judge_model": model, "judge_threshold": 0.1}, 3, probe=False)
+    by_name = {i.name: i for i in items}
+    assert by_name["recall_judge_model"].status == "pass"
+    assert by_name["recall_judge_threshold"].status == "fail"
+    assert [i.name for i in ok] == ["recall_judge_model"]
+
+
+def test_crossenc_default_model_has_no_threshold_item(tmp_path):
+    from carta.search import rerank
+    model = "Xenova/ms-marco-MiniLM-L-6-v2"
+    (tmp_path / f"models--{model.replace('/', '--')}").mkdir()
+    with (
+        patch("importlib.util.find_spec", return_value=object()),
+        patch.object(rerank, "model_cache_dir", return_value=tmp_path),
+    ):
+        items = health._check_crossenc_judge({}, 3, probe=False)
+    assert [i.name for i in items] == ["recall_judge_model"]
+
+
+def test_crossenc_probe_passes_model_file(tmp_path):
+    from carta.search import rerank
+    model = "cross-encoder/ettin-reranker-17m-v1"
+    (tmp_path / f"models--{model.replace('/', '--')}").mkdir()
+    with (
+        patch("importlib.util.find_spec", return_value=object()),
+        patch.object(rerank, "model_cache_dir", return_value=tmp_path),
+        patch.object(rerank, "score_pairs", return_value=[0.0]) as sp,
+    ):
+        health._check_crossenc_judge(
+            {"judge_model": model, "judge_threshold": 0.1, "judge_model_file": "m.onnx"},
+            3, probe=True)
+    assert sp.call_args.kwargs["model_file"] == "m.onnx"

@@ -57,6 +57,10 @@ DEFAULTS = {
             "enabled": False,
             "backend": "cross-encoder",   # cross-encoder | llm
             "model": "BAAI/bge-reranker-base",   # used when backend=cross-encoder
+            # A model fastembed does not ship is registered on load (#158), e.g.
+            # cross-encoder/ettin-reranker-32m-v1 or -68m-v1 (fastembed >= 0.7). Optional
+            # `model_file` overrides the ONNX path inside its HF repo (default
+            # onnx/model.onnx); with it, any HF cross-encoder repo can be named here.
             "llm_model": "qwen3.5:0.8b",  # used when backend=llm (local Ollama)
             "llm_timeout_s": 20,
             "candidate_pool": 30,
@@ -188,7 +192,10 @@ DEFAULTS = {
         "judge_model": "Xenova/ms-marco-MiniLM-L-6-v2",
         # Raw cross-encoder logit, model-specific and NOT a probability. Calibrated with
         # carta/hook/eval/calibrate_gate.py: the point where ~5% of random chunks pass
-        # while 80% of true passages do. Re-derive it if judge_model changes.
+        # while 80% of true passages do. Re-derive it if judge_model changes: with any
+        # other judge_model (e.g. cross-encoder/ettin-reranker-17m-v1, #158; optional
+        # `judge_model_file` = its ONNX path in the HF repo) this MiniLM value is treated
+        # as unset and the judge stays silent until a threshold for that model is set.
         "judge_threshold": -10.4,
         # Measurably-low dense cosine (< low_threshold) -> silent; else top-N in
         # BOTH lanes -> inject; otherwise -> judge.

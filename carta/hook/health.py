@@ -297,12 +297,26 @@ def _check_crossenc_judge(pr: dict, timeout_s: float, *, probe: bool) -> list[He
             suggestion="pip install 'carta-cc[hybrid]', or set "
                        "proactive_recall.judge_backend: ollama",
         )]
+    from carta.hook.hook import crossenc_threshold_problem
     from carta.search import rerank
+    model_file = pr.get("judge_model_file")
     snapshot = rerank.model_cache_dir() / f"models--{model.replace('/', '--')}"
 
+    def _score(q: str, t: str) -> list[float]:
+        return rerank.score_pairs(q, [t], model, model_file=model_file)
+
     def _fetch() -> bool:
-        rerank.score_pairs("warmup", ["warmup passage"], model)
+        _score("warmup", "warmup passage")
         return True
+
+    # A non-default judge_model with MiniLM's threshold judges on the wrong scale; the
+    # hook refuses it (fail-open, silent), so say so here rather than let it look healthy.
+    threshold_problem = crossenc_threshold_problem(pr)
+    threshold_items = ([HealthItem(
+        "recall_judge_threshold", "fail", threshold_problem,
+        suggestion="python -m carta.hook.eval.calibrate judge <eval.yaml> chunks.jsonl "
+                   f"--model {model}, then set proactive_recall.judge_threshold")]
+        if threshold_problem else [])
 
     if not snapshot.exists():
         return [HealthItem(
@@ -310,15 +324,14 @@ def _check_crossenc_judge(pr: dict, timeout_s: float, *, probe: bool) -> list[He
             f"recall judge model '{model}' is not cached — the hook would download it "
             "while blocking a prompt, overrun the judge timeout and stay silent",
             suggestion="carta doctor --fix", fix=_fetch,
-        )]
+        ), *threshold_items]
     items = [HealthItem("recall_judge_model", "pass",
-                        f"recall judge (cross-encoder '{model}') cached")]
+                        f"recall judge (cross-encoder '{model}') cached"), *threshold_items]
     if probe:
         # A fresh process per prompt is what the hook is, so the cold time is the
         # one that matters; this process may already have the model loaded, in
         # which case the number is optimistic.
-        cold, ok = _probe(lambda: rerank.score_pairs("probe", ["probe passage"], model),
-                          timeout_s)
+        cold, ok = _probe(lambda: _score("probe", "probe passage"), timeout_s)
         if not ok:
             items.append(HealthItem("recall_judge_latency", "fail",
                                     "cross-encoder judge raised when scoring a probe pair"))
