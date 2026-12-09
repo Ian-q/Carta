@@ -6,6 +6,9 @@
 #   reject: path substrings of plausible-but-wrong docs; ranking one above the gold
 #           (or in the top-k when the gold is absent) counts as a hard-negative violation
 #   tags:   labels such as pdf-deep / vocab-mismatch / why; metrics are broken down per tag
+#   slice:  the kind of query (a name or a list), e.g. vocab-mismatch / literal-identifier /
+#           table-cell / two-files / reject; metrics are broken down per slice, and
+#           `--compare BASELINE.json` gives a paired-bootstrap CI per slice
 queries:
   - q: "what baud rate does the serial bridge use"
     expect: ["CLAUDE.md", "serial-bridge"]
@@ -17,3 +20,4 @@ queries:
     expect: ["current-monitor-rev-b"]
     reject: ["current-monitor-rev-a"]
     tags: [pdf-deep, hard-negative]
+    slice: vocab-mismatch

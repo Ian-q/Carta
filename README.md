@@ -91,6 +91,14 @@ superseded plan); ranking one above the gold is counted as a **hard-negative vio
 writes the full metrics, per-query ranks included, for A/B tooling. See
 `carta/eval/datasets/example.yaml`.
 
+**Slices and A/B confidence intervals.** Any eval query (either format) may name the kind of
+query it is with `slice:` (a name or a list: `vocab-mismatch`, `literal-identifier`,
+`table-cell`, `two-files`, `reject`); metrics are then also reported per slice (`by_slice`).
+`--compare BASELINE.json` pairs the run with a saved `--json` result of the same set, query by
+query, and reports each metric's mean with a bootstrap CI and the **paired bootstrap 95% CI on
+the per-query difference** (10,000 resamples, seed 0), overall and per slice; a `*` marks a
+difference whose CI excludes 0. Both runs must use the same `-k`.
+
 **Recall against named sources: `carta eval recall`.** The substring format above asks "did a
 path containing this word come back?". A regression gate, or a comparison with another memory
 tool, needs to know *which* acceptable source came back, at which rank, and whether the returned
@@ -290,6 +298,57 @@ embed:
   ollama_model: nomic-embed-text:latest
 ```
 
+### BM25 lane tuning
+
+Two opt-in settings for the sparse (BM25) lane; with neither set, sparse vectors are exactly
+what they were before:
+
+```yaml
+search:
+  hybrid:
+    bm25_avg_len: 430             # corpus mean chunk length in BM25 tokens (fastembed assumes 256)
+    bm25_whole_identifiers: true  # also index XY1234-Q1, 0x1A2B3C4D, src/a/b.py as whole tokens
+```
+
+- **`bm25_avg_len`** sets BM25's length normalization. Measure it with
+  `python -m carta.embed.sparse avg-len [collection]` (reads chunk text from Qdrant; it runs a
+  little low because payloads omit the contextual header, so round up).
+- **`bm25_whole_identifiers`** keeps the usual stemmed fragments and adds each part number, hex
+  value, dotted version or file path (plus a path's filename) as one lowercased token, matched
+  the same way at query time.
+
+**Changing either one requires a sparse re-index** (re-embed the collections); check the effect
+with `carta eval` before keeping it.
+
+### Lane fusion
+
+Inside each collection the dense and BM25 lanes are combined with Reciprocal Rank Fusion at
+`rrf_k: 2`. Three alternatives can be selected for comparison on an eval (`carta eval`):
+
+```yaml
+search:
+  hybrid:
+    fusion: rrf          # rrf (default) | weighted_rrf | dbsf | convex
+    rrf_k: 2             # rrf and weighted_rrf
+    fusion_weights:      # weighted_rrf: sum of w_lane / (k + rank)
+      dense: 1.0
+      sparse: 1.0
+    fusion_alpha: 0.5    # convex: alpha * dense + (1 - alpha) * BM25
+```
+
+- **`weighted_rrf`** scales each lane's RRF term; equal weights give plain RRF.
+- **`dbsf`** (distribution-based score fusion) maps each lane's scores onto mean ± 3σ for that
+  query, clips to [0, 1] and sums the lanes.
+- **`convex`** min-max normalises each lane per query and mixes them with `alpha` (1.0 = dense
+  order, 0.0 = BM25 order).
+
+Every method normalises per lane before combining, so a raw cosine is never compared with a
+raw BM25 score; a lane that did not return a document contributes 0 for it. Per-lane ranks and
+the dense cosine are kept for every method, so the recall hook's gate is unaffected. Tune
+`fusion_weights` and `fusion_alpha` with k-fold cross-validation on your eval set rather than on
+the whole set, or the chosen value will overfit those queries. Changing the method shifts
+ordering; keep the default unless an eval shows a gain.
+
 ### Search reranking
 
 Hybrid retrieval (dense + BM25, RRF-fused) is the default. An optional second-stage **reranker**
@@ -306,7 +365,11 @@ search:
     candidate_pool: 40      # docs fetched before reranking (default 30; ~40 suits the llm backend)
 ```
 
-- **`cross-encoder`** — fastembed `bge-reranker-base`, no Ollama, fast.
+- **`cross-encoder`** — fastembed `bge-reranker-base`, no Ollama, fast. `model` can also name a
+  cross-encoder fastembed does not ship — `cross-encoder/ettin-reranker-32m-v1` or `-68m-v1`
+  (Apache-2.0) — which Carta registers on load (needs fastembed ≥ 0.7); `model_file` overrides
+  the ONNX path inside the HF repo (default `onnx/model.onnx`). Not yet measured against the
+  default — run `carta eval` before switching.
 - **`llm`** — sends the query + candidate excerpts to a local Ollama model in a **single** call and
   reorders by its judgment. **Fail-open:** any error/timeout falls back to the fused order.
   Reasoning models are handled (`think` is disabled so the answer lands in the reply, not the
@@ -340,6 +403,13 @@ python -m carta.hook.eval.calibrate chunks http://localhost:6333 myproj_doc chun
 python -m carta.hook.eval.calibrate judge .carta/eval/myproj.yaml chunks.jsonl
 ```
 
+`judge_model` may name a smaller cross-encoder fastembed does not ship, such as
+`cross-encoder/ettin-reranker-17m-v1` (registered on load, fastembed ≥ 0.7; `judge_model_file`
+overrides its ONNX path). Any judge other than MiniLM **must** come with its own
+`judge_threshold` (`calibrate judge … --model <it>`): left at `-10.4`, the hook treats the
+threshold as unset, the judge stays silent, and `carta doctor` reports it. Re-check
+`calibrate gate` and the hook's cold-start latency after switching.
+
 `judge_backend` defaults to `auto`: the cross-encoder when fastembed is installed (it ships in
 the `carta-cc[hybrid]` extra), the yes/no LLM judge when it is not — so a plain install still
 judges instead of going quiet. Force either with `judge_backend: crossenc` / `ollama` (the
@@ -362,6 +432,14 @@ host is asleep, the hook prints one line and lets the prompt through. To keep qu
 `carta embed` uses a GPU machine, set `embed.ingest_ollama_url`. See
 [docs/split-host.md](docs/split-host.md).
 
+**Skipping prompts that ask nothing (opt-in).** With `proactive_recall.skip_non_questions: true`
+the hook stays silent, before any embedding or search, for prompts that are not information needs:
+short confirmations ("yes", "go ahead", "commit this", "lgtm"), slash commands (`/review-pr 42`),
+and prompts that are mostly a pasted log, diff or stack trace. Any `?` or wh-word (outside the
+pasted block, or in a slash command's arguments) keeps the prompt, so "yes, but why does the
+parser fail?" is still searched. Skips are traced with a `"skip"` field (`confirmation`,
+`slash_command` or `pasted_log`). Default `false`.
+
 ### Hypothetical answers (HyDE)
 
 A short question and the passage that answers it often share almost no words — especially when
@@ -381,6 +459,14 @@ vocabulary-mismatch and design-rationale questions), Claude-written hypothetical
 CLI path. Carta never writes the hypothetical itself: a local `qwen3.5:9b` writer did not help, and
 the caller that benefits is already a frontier model. Full measurement in
 [the design spec](docs/superpowers/specs/2026-09-21-hyde-hypothetical-query-design.md).
+
+**Keyword lane (opt-in, unmeasured).** `search.hyde.sparse: true` (or `--hyde-sparse` on one
+search) also adds the hypothetical to the BM25 query, query2doc-style: the query's terms are
+weighted `search.hyde.sparse_query_repeat` times (default 5) and the hypothetical's once, so the
+hypothetical's vocabulary widens the keyword match without drowning the question. It is off by
+default because a hypothetical's invented identifiers can also pull in wrong keyword hits; turn
+it on only after an eval on your own corpus shows it helps. The MCP tool's text search is
+semantic only, so it is unaffected.
 
 ### Graph-aware retrieval (opt-in)
 

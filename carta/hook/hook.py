@@ -110,6 +110,16 @@ def _run() -> None:
         _debug(lambda: "carta-hook: proactive_recall disabled in config — nothing to do")
         sys.exit(0)
 
+    # 4. Pre-gate (#166, opt-in): prompts that ask nothing skip recall before any
+    # model or network call. The trace still gets a record, tagged with the reason.
+    skip = _prefilter_skip(prompt, cfg)
+    if skip:
+        _debug(lambda: f"carta-hook: silent skip={skip} (proactive_recall.skip_non_questions)")
+        _emit_trace(prompt if len(prompt) <= 500 else prompt[-500:], [], "silent", None,
+                    time.monotonic(), hook_search_cfg(cfg), judge_status="not_called",
+                    injected=False, skip=skip)
+        sys.exit(0)
+
     decision = _decide_bounded(prompt, cfg)
     if decision is None:
         # The hard ceiling fired: something below ignored its own timeout. Leave
@@ -142,6 +152,21 @@ def _run() -> None:
     if decision.inject:
         _inject(decision.hits)
     sys.exit(0)
+
+
+def _prefilter_skip(prompt: str, cfg: dict) -> str | None:
+    """The pre-gate's skip reason, or None. Off unless
+    `proactive_recall.skip_non_questions` is true; any error means "do not skip",
+    so a broken rule can only cost latency, never block or silence a prompt."""
+    try:
+        if (cfg.get("proactive_recall", {}) or {}).get("skip_non_questions", False) is not True:
+            return None
+        from carta.hook.prefilter import skip_reason
+        return skip_reason(prompt)
+    except Exception as e:
+        print(f"carta-hook: pre-gate error, running recall as usual: {_one_line(str(e))}",
+              file=sys.stderr)
+        return None
 
 
 def _one_line(msg: str, limit: int = 240) -> str:
@@ -528,6 +553,7 @@ def _emit_trace(
     judge_score: float | None = None,
     judge_status: str | None = None,
     injected: bool | None = None,
+    skip: str | None = None,
 ) -> None:
     """Append one trace record. Swallows everything — the hook must fail open.
 
@@ -566,13 +592,16 @@ def _emit_trace(
         # presence, not the cfg flag — use the same signal here, so a legacy
         # trace line never claims score_kind="rrf" alongside lanes=null.
         is_rrf = bool(hits and hits[0].get("lane_ranks"))
+        # The lane-fusion method (#160) names the score; k only means something
+        # to the two RRF variants.
+        fusion = hybrid.get("fusion", "rrf") if is_rrf else "cosine"
         rec = build_trace_record(
             query=query,
             collections=collections,
             hits=hits, zone=zone, judge=judge_verdict,
             latency_ms=int((time.monotonic() - started_at) * 1000),
-            score_kind="rrf" if is_rrf else "cosine",
-            rrf_k=hybrid.get("rrf_k", 2) if is_rrf else None,
+            score_kind=fusion,
+            rrf_k=hybrid.get("rrf_k", 2) if fusion in ("rrf", "weighted_rrf") else None,
             judge_backend=judge_backend,
             judge_score=judge_score,
         )
@@ -582,6 +611,9 @@ def _emit_trace(
             rec["judge_status"] = judge_status
         if injected is not None:
             rec["injected"] = injected
+        # Only on prompts the #166 pre-gate skipped; absent on every other record.
+        if skip is not None:
+            rec["skip"] = skip
         append_trace(search_cfg.get("project_name", ""), rec)
     except Exception:
         pass
@@ -707,6 +739,35 @@ def _resolve_judge_backend(cfg: dict) -> str:
     return backend
 
 
+# The cross-encoder judge_threshold ships calibrated (#118) for this model only.
+_THRESHOLD_CALIBRATED_FOR = "Xenova/ms-marco-MiniLM-L-6-v2"
+
+
+def crossenc_threshold_problem(pr: dict) -> str | None:
+    """Why the cross-encoder judge's threshold cannot be trusted, or None when it can.
+
+    `judge_threshold` is a raw logit calibrated for MiniLM, and load_config merges that
+    default in whether or not the user wrote the key — so a config that swaps in another
+    `judge_model` (e.g. an ettin reranker, #158) but leaves the threshold alone would
+    silently judge with a number that means nothing on the new model's scale. Such a
+    config is refused: the MiniLM value with any other model counts as "not set". The
+    judge then errors, which the hook already turns into silence (fail-open, exit 0).
+    """
+    from carta.config import DEFAULTS
+
+    model = pr.get("judge_model", _THRESHOLD_CALIBRATED_FOR)
+    default = DEFAULTS["proactive_recall"]["judge_threshold"]
+    threshold = pr.get("judge_threshold", default)
+    if str(model).lower() == _THRESHOLD_CALIBRATED_FOR.lower():
+        return None
+    if threshold is None or threshold == default:
+        return (f"proactive_recall.judge_threshold {threshold!r} is calibrated for "
+                f"{_THRESHOLD_CALIBRATED_FOR}, not judge_model {model!r}; set a threshold "
+                "calibrated for that model (python -m carta.hook.eval.calibrate judge "
+                "... --model <it>) — the judge stays silent until then")
+    return None
+
+
 def _call_crossenc_judge(prompt: str, hits: list[dict], cfg: dict) -> bool:
     """True when the best candidate clears `judge_threshold` on a local cross-encoder.
 
@@ -725,9 +786,14 @@ def _call_crossenc_judge(prompt: str, hits: list[dict], cfg: dict) -> bool:
         return False
     pr = cfg.get("proactive_recall", {})
     model = pr.get("judge_model", "Xenova/ms-marco-MiniLM-L-6-v2")
+    problem = crossenc_threshold_problem(pr)
+    if problem:
+        # Raised, not returned False: _judge_with_timeout records it as status "error"
+        # (with this message) instead of a "no" that would hide the misconfiguration.
+        raise ValueError(problem)
     threshold = pr.get("judge_threshold", -10.4)
     texts = [(h.get("excerpt") or "")[:_CROSSENC_EXCERPT_CHARS] for h in hits]
-    scores = score_pairs(prompt[:300], texts, model)
+    scores = score_pairs(prompt[:300], texts, model, model_file=pr.get("judge_model_file"))
     best = max(scores) if scores else None
     _judge_score_out["score"] = best
     return best is not None and best >= threshold

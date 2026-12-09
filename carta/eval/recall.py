@@ -17,6 +17,7 @@ A query file is YAML::
             contains: "460800"                # optional: must appear in the chunk
           - docs/overview.md                  # bare string = source only
         notes: "answer is in the wiring table"  # optional, free text, not scored
+        slice: table-cell                     # optional name or list; scored per slice
 
 Matching
     ``docs``: a result matches an expectation when its source path equals
@@ -50,6 +51,8 @@ from typing import Callable, Optional
 
 import yaml
 
+from carta.eval.compare import parse_slices
+
 COLLECTIONS = ("docs", "sessions")
 _GLOB_CHARS = set("*?[")
 _WS = re.compile(r"\s+")
@@ -71,6 +74,7 @@ class RecallQuery:
     expect: list[Expectation]
     collection: str = "docs"
     notes: str = ""
+    slices: list[str] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -135,7 +139,8 @@ def load_recall_queries(path: Path) -> list[RecallQuery]:
         if coll not in COLLECTIONS:
             raise ValueError(f"{where}: collection must be one of {COLLECTIONS}, got {coll!r}")
         out.append(RecallQuery(id=qid, query=text, expect=_expectations(row.get("expect"), where),
-                               collection=coll, notes=str(row.get("notes") or "").strip()))
+                               collection=coll, notes=str(row.get("notes") or "").strip(),
+                               slices=parse_slices(row.get("slice"), where)))
     if not out:
         raise ValueError(f"{path}: no queries")
     return out
@@ -203,6 +208,7 @@ def score_query(rq: RecallQuery, hits: list[dict], k: int) -> dict:
     rank = min(ranks) if ranks else None
     return {
         "id": rq.id, "query": rq.query, "collection": rq.collection, "notes": rq.notes,
+        "slices": list(rq.slices),
         "rank": rank,
         "hit_at_1": rank is not None and rank <= 1,
         "hit_at_5": rank is not None and rank <= 5,
@@ -262,6 +268,8 @@ def run_recall_eval(queries: list[RecallQuery], search_fns: dict[str, SearchFn],
         "n_errors": sum(r["error"] is not None for r in rows),
         "by_collection": {c: _aggregate([r for r in rows if r["collection"] == c], k)
                           for c in COLLECTIONS if any(r["collection"] == c for r in rows)},
+        "by_slice": {s: _aggregate([r for r in rows if s in r["slices"]], k)
+                     for s in sorted({s for r in rows for s in r["slices"]})},
         "queries": rows,
     }
 
@@ -326,6 +334,9 @@ def format_report(metrics: dict, *, mode: str = "carta search", shown: int = 3) 
         for c, a in metrics["by_collection"].items():
             lines.append(f"  {c:<9} n={a['n']:<3} hit@1={a['hit_at_1']:.3f}  "
                          f"hit@5={a['hit_at_5']:.3f}  MRR={a['mrr']:.3f}")
+    for s, a in metrics.get("by_slice", {}).items():
+        lines.append(f"  slice {s}: n={a['n']:<3} hit@1={a['hit_at_1']:.3f}  "
+                     f"hit@5={a['hit_at_5']:.3f}  MRR={a['mrr']:.3f}")
     width = max((len(r["id"]) for r in metrics["queries"]), default=0)
     for row in metrics["queries"]:
         mark = f"[{row['rank']}]" if row["rank"] else "[MISS]"

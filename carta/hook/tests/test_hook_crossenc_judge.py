@@ -167,3 +167,57 @@ def test_config_defaults_name_the_judge_backend_model_and_threshold():
     assert pr["judge_backend"] == "auto"
     assert pr["judge_model"] == "Xenova/ms-marco-MiniLM-L-6-v2"
     assert pr["judge_threshold"] == -10.4
+
+
+# ---------------------------------------------------------------------------
+# Swapping the judge model (#158: ettin rerankers). judge_threshold is a raw logit
+# calibrated for MiniLM, so another model must bring its own.
+# ---------------------------------------------------------------------------
+
+_ETTIN = "cross-encoder/ettin-reranker-17m-v1"
+
+
+def test_default_judge_passes_no_model_file():
+    with patch("carta.search.rerank.score_pairs", return_value=[-1.0]) as sp:
+        hook._call_crossenc_judge("p", _hits("x"), _cfg())
+    assert sp.call_args.kwargs.get("model_file") is None
+    assert hook.crossenc_threshold_problem(_cfg()["proactive_recall"]) is None
+
+
+def test_other_judge_model_with_minilm_threshold_is_refused_without_scoring():
+    """Left at -10.4 (what an unset key merges to), the threshold means nothing on the new
+    model's scale: raise before loading anything, so the hook records an error."""
+    with patch("carta.search.rerank.score_pairs", return_value=[5.0]) as sp:
+        try:
+            hook._call_crossenc_judge("p", _hits("x"), _cfg(judge_model=_ETTIN))
+        except ValueError as e:
+            assert "judge_threshold" in str(e) and _ETTIN in str(e)
+        else:
+            raise AssertionError("expected the MiniLM threshold to be refused")
+    sp.assert_not_called()
+
+
+def test_refused_threshold_fails_open_silent_and_says_why(capsys):
+    out = {}
+    with patch("carta.search.rerank.score_pairs", return_value=[5.0]):
+        verdict = hook._judge_with_timeout(
+            "p", _hits("x"), _cfg(judge_backend="crossenc", judge_model=_ETTIN), 3, out=out)
+    assert verdict is False                      # silent, never an unvetted inject
+    assert out["status"] == "error" and "judge_threshold" in out["error"]
+    assert "judge_threshold" in capsys.readouterr().err
+
+
+def test_other_judge_model_with_its_own_threshold_scores_with_it():
+    cfg = _cfg(judge_model=_ETTIN, judge_threshold=0.25,
+               judge_model_file="onnx/model_quantized.onnx")
+    with patch("carta.search.rerank.score_pairs", return_value=[0.3]) as sp:
+        assert hook._call_crossenc_judge("p", _hits("x"), cfg) is True
+    assert sp.call_args[0][2] == _ETTIN
+    assert sp.call_args.kwargs["model_file"] == "onnx/model_quantized.onnx"
+    with patch("carta.search.rerank.score_pairs", return_value=[0.2]):
+        assert hook._call_crossenc_judge("p", _hits("x"), cfg) is False
+
+
+def test_threshold_check_is_case_insensitive_on_the_default_model():
+    pr = {"judge_model": "xenova/ms-marco-minilm-l-6-v2", "judge_threshold": -10.4}
+    assert hook.crossenc_threshold_problem(pr) is None

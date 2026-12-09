@@ -17,7 +17,7 @@ from qdrant_client import models as qmodels
 from qdrant_client.models import Filter
 
 from carta import __version__ as _CARTA_VERSION
-from carta.config import collection_name, collection_for_doc_type, find_config, query_ollama_url
+from carta.config import collection_name, collection_for_doc_type, find_config, fusion_settings, query_ollama_url
 from carta.embed.parse import extract_pdf_text, extract_pdf_text_and_classify, extract_markdown_text, chunk_text, _estimate_tokens, resolve_doc_title, apply_contextual_headers
 from carta.embed.embed import (
     UNEMBEDDABLE_KEY,
@@ -32,7 +32,7 @@ from carta.embed.embed import (
     SPARSE_VECTOR_NAME,
     UPSERT_CLIENT_TIMEOUT_S,
 )
-from carta.embed.sparse import embed_sparse_query
+from carta.embed.sparse import embed_sparse_query, query_kwargs as sparse_query_kwargs
 from carta.embed.filetypes import EMBEDDABLE_SUFFIXES, EMBEDDABLE_SUFFIXES_ORDERED
 from carta.embed.induct import generate_sidecar_stub, read_sidecar, write_sidecar, sidecar_path, iter_canonical_sidecars, SPREADSHEET_SUFFIXES
 from carta.embed.tabular import (
@@ -2037,9 +2037,23 @@ QDRANT_RRF_K = 2
 
 def _lane_queries(client: QdrantClient, coll_name: str, query: str, dense_vec: list[float],
                   prefetch_limit: int, bm25_model: str,
-                  query_filter: Filter | None = None) -> tuple[list, list]:
-    """Query the dense and sparse lanes separately and return both point lists."""
-    sv = embed_sparse_query(query, model_name=bm25_model)
+                  query_filter: Filter | None = None,
+                  whole_identifiers: bool = False,
+                  sparse_hyde: tuple[str, int] | None = None) -> tuple[list, list]:
+    """Query the dense and sparse lanes separately and return both point lists.
+
+    `sparse_hyde` — `(hypothetical, query_repeat)`, set only when `search.hyde.sparse`
+    is on and there is a hypothetical — adds the hypothetical to the BM25 query vector
+    (query x repeat + hypothetical; carta/search/hyde.py::sparse_blend, #162). None
+    leaves the sparse query exactly the raw query.
+    """
+    extra = {"whole_identifiers": True} if whole_identifiers else {}  # #159, opt-in
+    sv = embed_sparse_query(query, model_name=bm25_model, **extra)
+    if sparse_hyde is not None:
+        from carta.search import hyde
+        hypothetical, repeat = sparse_hyde
+        sv = hyde.sparse_blend(sv, embed_sparse_query(hypothetical, model_name=bm25_model,
+                                                      **extra), repeat)
     dense_resp = client.query_points(
         collection_name=coll_name, query=dense_vec, using=DENSE_VECTOR_NAME,
         limit=prefetch_limit, query_filter=query_filter, with_payload=True,
@@ -2053,44 +2067,124 @@ def _lane_queries(client: QdrantClient, coll_name: str, query: str, dense_vec: l
     return dense_resp.points, sparse_resp.points
 
 
-def _fuse_lanes(dense_points, sparse_points, top_n: int,
-                k: int = QDRANT_RRF_K) -> list[dict]:
-    """Reciprocal Rank Fusion over two lanes, returning ranks alongside scores.
+def _lane_norm_dbsf(scores: list[float]) -> list[float]:
+    """Distribution-based score normalisation for one lane (DBSF).
 
-    Mirrors Qdrant's server-side RRF at k=2. A point present in only one lane is
-    admitted with the other lane recorded as None — dropping it would be a silent
-    recall bug.
+    Maps each score onto [mean - 3σ, mean + 3σ] (population σ) and clips to [0, 1].
+    A lane whose scores are all equal (one hit, or identical scores) has a
+    zero-width interval; every hit sits at its centre, so it scores 0.5.
+    """
+    n = len(scores)
+    mean = sum(scores) / n
+    std = (sum((s - mean) ** 2 for s in scores) / n) ** 0.5
+    lo, hi = mean - 3 * std, mean + 3 * std
+    if hi - lo <= 0:
+        return [0.5] * n
+    return [min(1.0, max(0.0, (s - lo) / (hi - lo))) for s in scores]
+
+
+def _lane_norm_minmax(scores: list[float]) -> list[float]:
+    """Per-query min-max normalisation for one lane. All-equal scores (including a
+    single hit) are all tied for the lane's best, so each scores 1.0."""
+    lo, hi = min(scores), max(scores)
+    if hi - lo <= 0:
+        return [1.0] * len(scores)
+    return [(s - lo) / (hi - lo) for s in scores]
+
+
+def _fuse_lanes(dense_points, sparse_points, top_n: int,
+                k: int = QDRANT_RRF_K, fusion: dict | None = None) -> list[dict]:
+    """Fuse the dense and sparse lanes, returning per-lane ranks alongside scores.
+
+    `fusion` is `carta.config.fusion_settings(...)` (`{method, weights, alpha}`);
+    None means plain RRF. Methods (#160):
+
+      rrf           sum of 1/(k + rank). Mirrors Qdrant's server-side RRF at k=2;
+                    the default, and byte-for-byte the pre-#160 behaviour.
+      weighted_rrf  sum of w_lane/(k + rank). Equal weights of 1.0 == rrf.
+      dbsf          per lane, (s - (mean-3σ)) / ((mean+3σ) - (mean-3σ)) clipped to
+                    [0, 1], then summed.
+      convex        alpha * minmax(dense) + (1 - alpha) * minmax(sparse), min-max
+                    taken per query, per lane.
+
+    The score-based methods normalise each lane before combining, so raw cosine
+    and raw BM25 scales are never compared. A lane that did not return a point
+    contributes 0 for it. Ties: rrf/weighted_rrf break on point id (as before);
+    dbsf/convex break on rank in the heavier lane (dense unless alpha < 0.5),
+    then the other lane, then point id — so convex at alpha=1 reproduces the
+    dense lane's order and at alpha=0 the sparse lane's.
+
+    A point present in only one lane is admitted with the other lane recorded as
+    None — dropping it would be a silent recall bug.
 
     Each entry also carries `dense_score`: the dense lane's RAW cosine for that
-    point, or None when the dense lane never returned it. The fused score is a
-    rank artifact whose scale depends on k and lane count and says nothing about
-    whether a result matches the query; the dense cosine is the one absolute
-    relevance measure on this path, and the recall hook's gate needs it (a rank
-    is relative to the result set, so it cannot express "all of these are bad").
-    Recording it does not affect ordering.
+    point, or None when the dense lane never returned it. The fused score is an
+    artifact of the fusion method (its scale depends on k, lane count, or the
+    normalisation) and says nothing about whether a result matches the query;
+    the dense cosine is the one absolute relevance measure on this path, and the
+    recall hook's gate needs it (a rank is relative to the result set, so it
+    cannot express "all of these are bad"). `ranks` and `dense_score` are filled
+    the same way for every method, so the hook's gate works whatever the fusion.
+    Recording them does not affect ordering.
     """
+    method = (fusion or {}).get("method", "rrf")
+    lanes = (("dense", dense_points), ("sparse", sparse_points))
     acc: dict = {}
-    for lane, points in (("dense", dense_points), ("sparse", sparse_points)):
+    for lane, points in lanes:
         for rank, p in enumerate(points):
             entry = acc.setdefault(
                 p.id, {"point": p, "score": 0.0, "dense_score": None,
                        "ranks": {"dense": None, "sparse": None}})
-            entry["score"] += 1.0 / (k + rank)
             entry["ranks"][lane] = rank
             if lane == "dense":
                 entry["dense_score"] = p.score
-    fused = sorted(acc.values(), key=lambda e: (-e["score"], str(e["point"].id)))
-    return fused[:top_n]
+            if method == "rrf":
+                entry["score"] += 1.0 / (k + rank)
+            elif method == "weighted_rrf":
+                entry["score"] += fusion["weights"][lane] / (k + rank)
+
+    if method in ("rrf", "weighted_rrf"):
+        fused = sorted(acc.values(), key=lambda e: (-e["score"], str(e["point"].id)))
+        return fused[:top_n]
+
+    if method == "dbsf":
+        norm, lane_w, primary = _lane_norm_dbsf, {"dense": 1.0, "sparse": 1.0}, "dense"
+    elif method == "convex":
+        alpha = fusion["alpha"]
+        norm, lane_w = _lane_norm_minmax, {"dense": alpha, "sparse": 1.0 - alpha}
+        primary = "dense" if alpha >= 0.5 else "sparse"
+    else:
+        raise ValueError(f"unknown fusion method: {method!r}")
+    for lane, points in lanes:
+        if not points:
+            continue
+        for p, s in zip(points, norm([float(p.score) for p in points])):
+            acc[p.id]["score"] += lane_w[lane] * s
+    secondary = "sparse" if primary == "dense" else "dense"
+    inf = float("inf")
+
+    def _key(e):
+        r = e["ranks"]
+        return (-e["score"],
+                r[primary] if r[primary] is not None else inf,
+                r[secondary] if r[secondary] is not None else inf,
+                str(e["point"].id))
+
+    return sorted(acc.values(), key=_key)[:top_n]
 
 
 def _hybrid_query_collection(client, coll_name, query, dense_vec, top_n,
                               prefetch_limit, bm25_model, query_filter=None,
-                              rrf_k: int = QDRANT_RRF_K):
+                              rrf_k: int = QDRANT_RRF_K, whole_identifiers: bool = False,
+                              fusion: dict | None = None,
+                              sparse_hyde: tuple[str, int] | None = None):
     """Run a hybrid BM25+dense query, fused client-side so per-lane ranks are available.
 
     Fetches `prefetch_limit` candidates from each of the dense and sparse
-    indexes, then fuses them with Reciprocal Rank Fusion (matching Qdrant's
-    server-side RRF at k=2) and returns the top `top_n` results.
+    indexes, then fuses them with `_fuse_lanes` — Reciprocal Rank Fusion
+    (matching Qdrant's server-side RRF at k=2) unless `fusion` (from
+    `carta.config.fusion_settings`) selects another method — and returns the
+    top `top_n` results.
 
     `top_n` controls how many fused results are returned. When reranking is
     enabled, callers should pass `fetch_limit` (= candidate_pool) here so that
@@ -2100,14 +2194,21 @@ def _hybrid_query_collection(client, coll_name, query, dense_vec, top_n,
     `query_filter` (optional) is applied to BOTH lanes so the filter takes
     effect before fusion (used by run_focus to scope to one file).
 
+    `whole_identifiers` mirrors `search.hybrid.bm25_whole_identifiers` (#159): the
+    query must carry the same whole-identifier tokens the documents were indexed with.
+
+    `sparse_hyde` (optional) is passed to `_lane_queries`; see there.
+
     Returns a list of dicts: `{"point": <qdrant point>, "score": float,
     "ranks": {"dense": int | None, "sparse": int | None},
     "dense_score": float | None}`.
     """
     dense_points, sparse_points = _lane_queries(
         client, coll_name, query, dense_vec, prefetch_limit, bm25_model, query_filter,
+        whole_identifiers=whole_identifiers,
+        sparse_hyde=sparse_hyde,
     )
-    return _fuse_lanes(dense_points, sparse_points, top_n, rrf_k)
+    return _fuse_lanes(dense_points, sparse_points, top_n, rrf_k, fusion)
 
 
 def _visual_collection_ready(client, coll_name: str) -> bool:
@@ -2427,7 +2528,9 @@ def _focus_deep(client, collections: list[str], ff: Filter, query: str,
                         prefetch_limit=hybrid_cfg.get("prefetch_limit", 40),
                         bm25_model=hybrid_cfg.get("bm25_model", "Qdrant/bm25"),
                         query_filter=ff,
-                        rrf_k=hybrid_cfg.get("rrf_k", 2))
+                        rrf_k=hybrid_cfg.get("rrf_k", 2),
+                        fusion=fusion_settings(hybrid_cfg),
+                        **sparse_query_kwargs(hybrid_cfg))
                     for entry in fused:
                         payload = entry["point"].payload or {}
                         coll_results.append(_text_hit(payload, entry["score"], entry["ranks"],
@@ -2612,7 +2715,8 @@ def _apply_graph_expansion(results: list[dict], cfg: dict, repo_root) -> list[di
 def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None = None,
                timeout_s: float | None = None, *,
                trace_stages: dict | None = None,
-               hypothetical: str | None = None) -> list[dict]:
+               hypothetical: str | None = None,
+               hyde_sparse: bool | None = None) -> list[dict]:
     """Search both text and visual collections for results matching query.
 
     Args:
@@ -2639,8 +2743,12 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
             with no deadline checks.
         hypothetical: optional caller-written passage phrased the way the docs would
             state the answer (HyDE; it need not be correct). Blended into the DENSE
-            query vector only — BM25 and ColPali keep the raw query. None or blank
-            leaves behaviour unchanged. See carta/search/hyde.py.
+            query vector; ColPali keeps the raw query, and so does BM25 unless
+            `search.hyde.sparse` is on. None or blank leaves behaviour unchanged.
+            See carta/search/hyde.py.
+        hyde_sparse: overrides `search.hyde.sparse` when not None: also add the
+            hypothetical to the BM25 query (query x `search.hyde.sparse_query_repeat`
+            + hypothetical, #162). No effect without a usable hypothetical.
 
     Returns:
         List of dicts: {"score": float, "source": str, "excerpt": str}
@@ -2711,7 +2819,8 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
     text_query_vec = _embed_query_or_raise(query, cfg, collections, timeout=_remaining())
     from carta.search import hyde
     if text_query_vec is not None and hyde.usable(hypothetical):
-        # Dense lane only: BM25 and ColPali below still receive the raw `query`.
+        # Dense vector here. ColPali keeps the raw `query`; BM25 does too unless
+        # search.hyde.sparse is on (sparse_kw below).
         try:
             hyp_vec = hyde.embed_hypothetical(
                 hypothetical, query_ollama_url(cfg), cfg["embed"]["ollama_model"],
@@ -2722,6 +2831,10 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
                 f"(Detail: {e})"
             ) from e
         text_query_vec = hyde.blend(text_query_vec, hyp_vec)
+    # Opt-in BM25 HyDE (#162). Passed to the hybrid lane only when on, so the default
+    # call — and the sparse query it sends — is exactly what it was.
+    sparse_repeat = hyde.sparse_settings(cfg, hyde_sparse) if hyde.usable(hypothetical) else None
+    sparse_kw = {} if sparse_repeat is None else {"sparse_hyde": (hypothetical, sparse_repeat)}
 
     # Constructed AFTER the embed so a budgeted caller's client reflects the time
     # already spent rather than getting a fresh full budget. Safe to reorder:
@@ -2816,6 +2929,9 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
                         prefetch_limit=hybrid_cfg.get("prefetch_limit", 40),
                         bm25_model=hybrid_cfg.get("bm25_model", "Qdrant/bm25"),
                         rrf_k=hybrid_cfg.get("rrf_k", 2),
+                        fusion=fusion_settings(hybrid_cfg),
+                        **sparse_query_kwargs(hybrid_cfg),
+                        **sparse_kw,
                     )
                     for entry in fused:
                         payload = entry["point"].payload or {}

@@ -20,11 +20,12 @@ def explain(prompt: str, cfg: dict, repo_root: Path, *, as_json: bool = False,
             health_probe: bool = False) -> int:
     """Print the explanation; return the exit code (1 when any health check fails)."""
     from carta.hook import health
-    from carta.hook.hook import decide
+    from carta.hook.hook import _prefilter_skip, decide
 
     items = health.check_recall_hook(cfg, repo_root, probe=health_probe)
     enabled = bool(cfg.get("modules", {}).get("proactive_recall", False))
     decision = decide(prompt, cfg)
+    skip = _prefilter_skip(prompt, cfg)   # #166: the hook would stop here, before decide()
     failed = any(i.status == "fail" for i in items)
     # Failures that stop the hook before it ever reaches decide().
     blocked = any(i.status == "fail" and i.name in _BLOCKING for i in items)
@@ -38,9 +39,10 @@ def explain(prompt: str, cfg: dict, repo_root: Path, *, as_json: bool = False,
                 for i in items
             ],
             "decision": decision.to_dict(),
+            "skip": skip,
             # What a real prompt would get: the decision only reaches Claude when
             # the hook is enabled and its wrapper can actually run.
-            "would_inject": enabled and not blocked and decision.inject,
+            "would_inject": enabled and not blocked and not skip and decision.inject,
         }
         print(json.dumps(doc, indent=2))
         return 1 if failed else 0
@@ -90,6 +92,8 @@ def explain(prompt: str, cfg: dict, repo_root: Path, *, as_json: bool = False,
         verdict += " (but proactive_recall is disabled, so nothing is injected)"
     elif blocked:
         verdict += " (but the hook never gets this far: see the errors above)"
+    elif skip:
+        verdict = f"no injection (skip_non_questions pre-gate: {skip}; nothing is searched)"
     print(f"\nResult: {verdict}")
     return 1 if failed else 0
 

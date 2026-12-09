@@ -52,11 +52,29 @@ DEFAULTS = {
             # fusion is behaviour-identical. Flath's course and most literature use
             # 60. Changing it shifts ordering — do it against an eval, not by feel.
             "rrf_k": 2,
+            # Opt-in BM25 knobs (#159), deliberately not defaults so a generated
+            # config stays unchanged; either one needs a sparse re-index (re-embed):
+            #   bm25_avg_len: <float>  corpus mean chunk length in BM25 tokens
+            #     (fastembed assumes 256; `python -m carta.embed.sparse avg-len`)
+            #   bm25_whole_identifiers: true  also index part numbers, hex, paths
+            #     as whole tokens (carta/embed/sparse.py)
+            # How the dense and BM25 lanes are combined inside one collection (#160):
+            # rrf (default, unchanged) | weighted_rrf | dbsf | convex. Every
+            # alternative normalises per lane before combining, so raw score scales
+            # are never compared. Tune weights/alpha with k-fold CV on an eval set,
+            # not by feel. See fusion_settings() below.
+            "fusion": "rrf",
+            "fusion_weights": {"dense": 1.0, "sparse": 1.0},   # weighted_rrf
+            "fusion_alpha": 0.5,   # convex: weight on the dense lane (1-alpha on BM25)
         },
         "rerank": {
             "enabled": False,
             "backend": "cross-encoder",   # cross-encoder | llm
             "model": "BAAI/bge-reranker-base",   # used when backend=cross-encoder
+            # A model fastembed does not ship is registered on load (#158), e.g.
+            # cross-encoder/ettin-reranker-32m-v1 or -68m-v1 (fastembed >= 0.7). Optional
+            # `model_file` overrides the ONNX path inside its HF repo (default
+            # onnx/model.onnx); with it, any HF cross-encoder repo can be named here.
             "llm_model": "qwen3.5:0.8b",  # used when backend=llm (local Ollama)
             "llm_timeout_s": 20,
             "candidate_pool": 30,
@@ -70,6 +88,14 @@ DEFAULTS = {
             "hops": 1,              # related: traversal depth
             "seed_count": 10,       # how many top fused hits seed the walk
             "candidate_depth": 50,  # deep-fetch size when graph expansion is enabled
+        },
+        "hyde": {
+            # Opt-in (#162): also add the caller's hypothetical to the BM25 query,
+            # query2doc-style — the query weighted `sparse_query_repeat` times plus the
+            # hypothetical once. Off = BM25 sees the raw query (the measured default).
+            # Turn on per project only against an eval.
+            "sparse": False,
+            "sparse_query_repeat": 5,
         },
         "fusion": {
             # Ceiling on the visual (_visual/ColPali) collection's share of the fused
@@ -188,7 +214,10 @@ DEFAULTS = {
         "judge_model": "Xenova/ms-marco-MiniLM-L-6-v2",
         # Raw cross-encoder logit, model-specific and NOT a probability. Calibrated with
         # carta/hook/eval/calibrate_gate.py: the point where ~5% of random chunks pass
-        # while 80% of true passages do. Re-derive it if judge_model changes.
+        # while 80% of true passages do. Re-derive it if judge_model changes: with any
+        # other judge_model (e.g. cross-encoder/ettin-reranker-17m-v1, #158; optional
+        # `judge_model_file` = its ONNX path in the HF repo) this MiniLM value is treated
+        # as unset and the judge stays silent until a threshold for that model is set.
         "judge_threshold": -10.4,
         # Measurably-low dense cosine (< low_threshold) -> silent; else top-N in
         # BOTH lanes -> inject; otherwise -> judge.
@@ -205,6 +234,12 @@ DEFAULTS = {
         # The record holds the derived query, which for prompts <=500 chars is
         # the prompt verbatim — set false to switch that off.
         "trace": True,
+        # Rule-based pre-gate (#166, carta/hook/prefilter.py): skip recall before any
+        # embedding for prompts that ask nothing — confirmations ("yes", "go ahead",
+        # "commit this"), slash commands, and mostly-pasted logs/diffs/stack traces.
+        # Any "?" or wh-word keeps the prompt. Skips are traced with `"skip": <reason>`.
+        # Off by default; set true to opt in.
+        "skip_non_questions": False,
     },
     "hooks": {
         "stale_scan": {
@@ -381,7 +416,47 @@ def load_config(path: Path) -> dict:
             f"Field 'embed.ingest_ollama_url' must be a URL string, got {type(ingest).__name__}"
         )
     merged = _deep_merge(DEFAULTS, raw)
+    fusion_settings(merged.get("search", {}).get("hybrid") or {})   # fail at load, not mid-query
     return merged
+
+
+FUSION_METHODS = ("rrf", "weighted_rrf", "dbsf", "convex")
+
+
+def fusion_settings(hybrid_cfg: dict) -> dict:
+    """Resolve and validate `search.hybrid.fusion*` into `{method, weights, alpha}` (#160).
+
+    Unset keys fall back to DEFAULTS, so a cfg built in code (tests, MCP) without
+    them resolves to plain RRF. Raises ConfigError on an unknown method, a
+    negative or non-numeric weight, or an alpha outside [0, 1].
+    """
+    d = DEFAULTS["search"]["hybrid"]
+    method = hybrid_cfg.get("fusion", d["fusion"])
+    if method not in FUSION_METHODS:
+        raise ConfigError(
+            f"Field 'search.hybrid.fusion' must be one of {', '.join(FUSION_METHODS)}; "
+            f"got {method!r}"
+        )
+    raw_w = hybrid_cfg.get("fusion_weights")
+    if raw_w is None:
+        raw_w = {}
+    if not isinstance(raw_w, dict):
+        raise ConfigError("Field 'search.hybrid.fusion_weights' must be a mapping "
+                          "with 'dense' and/or 'sparse'")
+    weights = {}
+    for lane in ("dense", "sparse"):
+        w = raw_w.get(lane, d["fusion_weights"][lane])
+        if isinstance(w, bool) or not isinstance(w, (int, float)) or w < 0:
+            raise ConfigError(
+                f"Field 'search.hybrid.fusion_weights.{lane}' must be a number >= 0; got {w!r}"
+            )
+        weights[lane] = float(w)
+    alpha = hybrid_cfg.get("fusion_alpha", d["fusion_alpha"])
+    if isinstance(alpha, bool) or not isinstance(alpha, (int, float)) or not 0 <= alpha <= 1:
+        raise ConfigError(
+            f"Field 'search.hybrid.fusion_alpha' must be a number in [0, 1]; got {alpha!r}"
+        )
+    return {"method": method, "weights": weights, "alpha": float(alpha)}
 
 
 # ---------------------------------------------------------------------------

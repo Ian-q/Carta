@@ -179,11 +179,11 @@ keeping the board honest.
 | `init` | Bootstrap Carta in a repo (config, collections, skills, hook) |
 | `scan` | Structural doc scan → `.carta/scan-results.json` (no LLM) |
 | `embed` | Extract/chunk/embed pending docs → Qdrant. `--visual` drains image-heavy pages (two-pass); `--repair` re-embeds damaged points. `.xlsx`/`.csv` sources embed text-bearing cells only (frame names + notes; numerics stay out), mirrored to `.carta/companions/` |
-| `search` | Hybrid (BM25 + dense, RRF) semantic search. `--hypothetical TEXT` blends a caller-written hypothetical answer into the dense lane only (HyDE; `carta/search/hyde.py`). `--trace <substring>` reports per-stage ranks and scores (bm25 rank / dense rank + raw cosine / intra-RRF / fused / final) for matching paths, and for a document that is *not* in the results names the narrowing that dropped it — fusion, dedup, rerank, the visual cap, or falling below `top_n` — distinguishing a ranking loss from one never retrieved at all |
+| `search` | Hybrid (BM25 + dense, RRF) semantic search. `--hypothetical TEXT` blends a caller-written hypothetical answer into the dense lane (HyDE; `carta/search/hyde.py`); `--hyde-sparse` / `search.hyde.sparse: true` (off by default) also adds it to the BM25 query with the query weighted `search.hyde.sparse_query_repeat` (5) times. `--trace <substring>` reports per-stage ranks and scores (bm25 rank / dense rank + raw cosine / intra-RRF / fused / final) for matching paths, and for a document that is *not* in the results names the narrowing that dropped it — fusion, dedup, rerank, the visual cap, or falling below `top_n` — distinguishing a ranking loss from one never retrieved at all |
 | `focus` | Deep retrieval scoped to **one file**: page-anchored passages, an outline (omit query), and table/figure pages as images. Two-step partner to `search` (locate → go deep) |
 | `audit` | Embed-pipeline **data integrity** check → JSON |
 | `doctor` | Diagnose environment (Qdrant/Ollama/models); `--fix` auto-installs |
-| `eval` | Score retrieval quality against an eval set |
+| `eval` | Score retrieval quality against an eval set; `slice:` on a query adds per-slice metrics, `--compare BASELINE.json` adds paired-bootstrap CIs vs a saved `--json` run |
 | `remember` | Capture a curated note (quirk / bug-note / helpful-note); `--about <file>` associates it with a source file |
 | `status` | System-wide status across registered projects (`~/.carta/registry.json`) |
 | `statusline` | Status-line widget output (embed progress) |
@@ -232,6 +232,13 @@ probability): it scores query-vs-passage directly, needs no Ollama, and costs ~1
 ~0.5 s cold in the fresh process the hook is. `judge_backend: ollama` keeps the yes/no LLM
 judge. Thresholds are derived with `carta/hook/eval/calibrate.py`, not by feel; fastembed
 models cache in `~/.carta/models/fastembed` (never `$TMPDIR`, which the OS reaps).
+Cross-encoders fastembed does not ship (the ettin rerankers, #158: `judge_model`
+`cross-encoder/ettin-reranker-17m-v1`, `search.rerank.model` `-32m-v1`/`-68m-v1`) are
+registered on load from `KNOWN_CUSTOM_CROSS_ENCODERS` in `carta/search/rerank.py`;
+`judge_model_file` / `search.rerank.model_file` override the ONNX path. A non-MiniLM judge left
+at −10.4 is refused (judge error → silent; `carta doctor` fails it) until it has its own
+calibrated threshold. Unmeasured: re-run latency, `calibrate judge` and `calibrate gate` against
+the private eval before changing any default.
 
 `low_threshold` (**0.65**) and `agree_rank` (**1**) are calibrated (#118) with
 `calibrate gate`, which sweeps them through this gate over an eval corpus plus off-corpus
@@ -248,6 +255,11 @@ Each invocation appends one JSONL calibration record to
 `~/.carta/traces/<project_name>/hook-YYYY-MM.jsonl` — machine-level state
 outside every repo, because the record holds the derived query (the prompt
 verbatim for prompts ≤500 chars). Disable with `proactive_recall.trace: false`.
+
+Opt-in pre-gate (#166, `proactive_recall.skip_non_questions`, default **false**):
+`carta/hook/prefilter.py` skips recall before any embedding for confirmations, slash commands
+and mostly-pasted logs/diffs/tracebacks, never for a prompt with a `?` or wh-word; the trace
+record gains `"skip": <reason>`. Rule errors fail open into normal recall.
 
 A second, opt-in hook — `carta hook` — installs a managed git `pre-push` (or
 `pre-commit`) shim that scans changed docs and warns when a section has been

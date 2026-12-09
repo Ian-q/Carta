@@ -313,13 +313,14 @@ def cmd_search(args):
     trace_stages = {} if getattr(args, "trace", None) else None
     try:
         results = run_search(query, cfg, verbose=True, trace_stages=trace_stages,
-                             hypothetical=getattr(args, "hypothetical", None))
+                             hypothetical=getattr(args, "hypothetical", None),
+                             hyde_sparse=getattr(args, "hyde_sparse", None))
     except RuntimeError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
     if getattr(args, "trace", None):
-        from carta.search.trace import format_trace
+        from carta.search.trace import format_trace, fusion_label
         from carta.search.scoped import get_search_collections
         # Prefer the collections that actually answered over the ones config says
         # would be searched — a 404 or a not-ready visual collection is skipped.
@@ -327,7 +328,8 @@ def cmd_search(args):
         if collections is None:
             collections = get_search_collections(cfg, "repo")
         print(format_trace(results, args.trace, query, collections,
-                           stages=trace_stages))
+                           stages=trace_stages,
+                           intra_label=fusion_label(cfg.get("search", {}).get("hybrid", {}))))
         print()
 
     if not results:
@@ -790,6 +792,32 @@ def cmd_audit(args):
 EVAL_GATE_EXIT = 3  # `carta eval recall --min-hit5`: hit@5 below the floor
 
 
+def _eval_baseline(args):
+    """`--compare PATH`: the saved `--json` result to pair against (exit 2 if unreadable)."""
+    path = getattr(args, "compare", None)
+    if not path:
+        return None
+    from carta.eval.compare import load_baseline
+    try:
+        return load_baseline(Path(path))
+    except ValueError as e:
+        print(f"Error: --compare: {e}", file=sys.stderr)
+        sys.exit(2)
+
+
+def _eval_attach_compare(args, baseline, metrics):
+    """Add `compare` (paired bootstrap CIs, #157) to ``metrics``; return its text block."""
+    if baseline is None:
+        return None
+    from carta.eval.compare import compare_runs, format_compare
+    try:
+        metrics["compare"] = {"baseline_path": args.compare, **compare_runs(baseline, metrics)}
+    except ValueError as e:
+        print(f"Error: --compare: {e}", file=sys.stderr)
+        sys.exit(2)
+    return format_compare(metrics["compare"], args.compare)
+
+
 def cmd_eval_recall(args):
     """`carta eval recall <queries.yaml>`: hit@1, hit@5, MRR and per-source ranks.
 
@@ -809,6 +837,7 @@ def cmd_eval_recall(args):
         print("Error: --min-hit5 is a fraction between 0 and 1", file=sys.stderr)
         sys.exit(2)
     queries = load_recall_queries(Path(args.recall_path))
+    baseline = _eval_baseline(args)
 
     cfg = load_config(find_config())
     use_hook = bool(getattr(args, "hook", False))
@@ -828,6 +857,7 @@ def cmd_eval_recall(args):
                          "queries": stats.get("queries", 0)}
     metrics["min_hit5"] = min_hit5
     metrics["passed"] = min_hit5 is None or metrics["hit_at_5"] >= min_hit5
+    compare_text = _eval_attach_compare(args, baseline, metrics)
 
     json_dest = getattr(args, "json", None)
     if json_dest == "-":
@@ -840,6 +870,8 @@ def cmd_eval_recall(args):
         if min_hit5 is not None:
             verdict = "PASS" if metrics["passed"] else "FAIL"
             print(f"gate: hit@5 {metrics['hit_at_5']:.3f} vs --min-hit5 {min_hit5:.3f}: {verdict}")
+        if compare_text:
+            print(compare_text)
         if json_dest:
             Path(json_dest).write_text(json.dumps(metrics, indent=2))
             print(f"metrics written to {json_dest}")
@@ -890,7 +922,7 @@ def _cmd_eval_substring(args, json_stream=None):
     import copy
     import json
     from carta.config import load_config
-    from carta.eval.harness import run_eval
+    from carta.eval.harness import format_slices, run_eval
     from carta.embed.pipeline import run_search
 
     cfg_path = find_config()
@@ -900,10 +932,17 @@ def _cmd_eval_substring(args, json_stream=None):
     # redirected the text report to stderr); otherwise the JSON goes to args.json.
     json_path = None if json_stream is not None else getattr(args, "json", None)
 
+    baseline = _eval_baseline(args)
     from carta.eval.harness import load_eval_target
     if getattr(args, "sessions", False) or load_eval_target(Path(args.eval_path)) == "sessions":
         from carta.sessions.recall import run_sessions_eval
-        metrics = run_sessions_eval(Path(args.eval_path), cfg, k=k, json_path=json_path)
+        metrics = run_sessions_eval(Path(args.eval_path), cfg, k=k,
+                                    json_path=None if baseline is not None else json_path)
+        if baseline is not None:
+            print(_eval_attach_compare(args, baseline, metrics))
+            if json_path:
+                Path(json_path).write_text(json.dumps(metrics, indent=2))
+                print(f"metrics written to {json_path}")
         if json_stream is not None:
             json_stream.write(json.dumps(metrics, indent=2) + "\n")
         return
@@ -939,6 +978,8 @@ def _cmd_eval_substring(args, json_stream=None):
         print("by tag:")
         for tag, t in metrics["by_tag"].items():
             print(f"  {tag:<16} n={t['n']:<3}  recall@{k}={t['recall_at_k']:.3f}  MRR={t['mrr']:.3f}")
+    for line in format_slices(metrics):
+        print(line)
     if rerank_requested:
         print(f"rerank: applied on {rerank_applied_count}/{query_count} queries")
         # Partial fail-open: a 0.8B reranker degrading on N/Q queries still prints a
@@ -958,6 +999,9 @@ def _cmd_eval_substring(args, json_stream=None):
         mark = row["first_hit_rank"] if row["first_hit_rank"] is not None else "MISS"
         flag = f"  (reject@{row['first_reject_rank']})" if row["reject_violation"] else ""
         print(f"  [{mark}] {row['q']}{flag}")
+    compare_text = _eval_attach_compare(args, baseline, metrics)
+    if compare_text:
+        print(compare_text)
 
     # A reranker that failed open on EVERY query is indistinguishable from a
     # working one in rank metrics alone — that's how 0.8.0 shipped broken.
@@ -1611,7 +1655,13 @@ def main():
         help="A short passage phrased the way the docs would state the answer (your best "
              "guess; it need not be correct). Blended into the semantic match (HyDE) to "
              "find documents worded differently from the question; keywords still match "
-             "on the query.",
+             "on the query unless --hyde-sparse.",
+    )
+    search_p.add_argument(
+        "--hyde-sparse", action=argparse.BooleanOptionalAction, default=None,
+        help="Also add the --hypothetical to the keyword (BM25) query, with the query "
+             "weighted search.hyde.sparse_query_repeat times (default 5). Overrides "
+             "search.hyde.sparse (default off). No effect without --hypothetical.",
     )
     search_p.add_argument(
         "--trace", metavar="SUBSTRING",
@@ -1660,6 +1710,10 @@ def main():
     eval_p.add_argument("--min-hit5", type=float, default=None, metavar="FRACTION",
                         help="`eval recall` only: exit 3 when overall hit@5 is below this "
                              "(0-1), to gate CI or a scheduled run")
+    eval_p.add_argument("--compare", metavar="BASELINE_JSON", default=None,
+                        help="pair this run with a saved `--json` result of the same eval set "
+                             "and report each metric's paired-bootstrap 95%% CI on the "
+                             "per-query difference, overall and per `slice:` (seed 0)")
     eval_p.add_argument("--hook", action="store_true",
                         help="`eval recall` only: search docs with the proactive-recall "
                              "hook's config (no reranker, no ColPali) instead of "

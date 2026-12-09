@@ -340,8 +340,8 @@ def upsert_chunks(chunks: list[dict], cfg: dict, client: QdrantClient = None,
         point_id = _point_id_versioned(id_key, chunk["chunk_index"], generation)
 
         if is_hybrid:
-            from carta.embed.sparse import embed_sparse_document
-            sv = embed_sparse_document(_embed_input(chunk))
+            from carta.embed.sparse import document_kwargs, embed_sparse_document
+            sv = embed_sparse_document(_embed_input(chunk), **document_kwargs(cfg))
             vector: dict | list = {
                 DENSE_VECTOR_NAME: vec,
                 SPARSE_VECTOR_NAME: SparseVector(indices=sv.indices, values=sv.values),

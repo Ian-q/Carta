@@ -113,12 +113,16 @@ def _search_points(client: QdrantClient, coll: str, query: str, qvec: list[float
     hybrid = collection_is_hybrid(client, coll)
     hcfg = (cfg.get("search") or {}).get("hybrid") or {}
     if hybrid and hcfg.get("enabled", False):
+        from carta.config import fusion_settings
         from carta.embed.pipeline import _hybrid_query_collection
+        from carta.embed.sparse import query_kwargs
         fused = _hybrid_query_collection(
             client, coll, query, qvec, fetch,
             prefetch_limit=max(int(hcfg.get("prefetch_limit", 40)), fetch),
             bm25_model=hcfg.get("bm25_model", "Qdrant/bm25"),
-            query_filter=flt, rrf_k=hcfg.get("rrf_k", 2))
+            query_filter=flt, rrf_k=hcfg.get("rrf_k", 2),
+            fusion=fusion_settings(hcfg),
+            **query_kwargs(hcfg))
         return [(e["point"], e["score"]) for e in fused]
     kwargs = {"using": DENSE_VECTOR_NAME} if hybrid else {}
     resp = client.query_points(collection_name=coll, query=qvec, limit=fetch,
@@ -342,6 +346,9 @@ def run_sessions_eval(eval_path: Path, cfg: dict, *, k: int = 5,
     for tag, t in metrics["by_tag"].items():
         print(f"  {tag:<16} n={t['n']:<3}  recall@{k}={t['recall_at_k']:.3f}  "
               f"MRR={t['mrr']:.3f}")
+    from carta.eval.harness import format_slices
+    for line in format_slices(metrics):
+        print(line)
     for row in metrics["per_query"]:
         mark = row["first_hit_rank"] if row["first_hit_rank"] is not None else "MISS"
         flag = f"  (reject@{row['first_reject_rank']})" if row["reject_violation"] else ""
