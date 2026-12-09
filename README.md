@@ -298,6 +298,28 @@ embed:
   ollama_model: nomic-embed-text:latest
 ```
 
+### BM25 lane tuning
+
+Two opt-in settings for the sparse (BM25) lane; with neither set, sparse vectors are exactly
+what they were before:
+
+```yaml
+search:
+  hybrid:
+    bm25_avg_len: 430             # corpus mean chunk length in BM25 tokens (fastembed assumes 256)
+    bm25_whole_identifiers: true  # also index XY1234-Q1, 0x1A2B3C4D, src/a/b.py as whole tokens
+```
+
+- **`bm25_avg_len`** sets BM25's length normalization. Measure it with
+  `python -m carta.embed.sparse avg-len [collection]` (reads chunk text from Qdrant; it runs a
+  little low because payloads omit the contextual header, so round up).
+- **`bm25_whole_identifiers`** keeps the usual stemmed fragments and adds each part number, hex
+  value, dotted version or file path (plus a path's filename) as one lowercased token, matched
+  the same way at query time.
+
+**Changing either one requires a sparse re-index** (re-embed the collections); check the effect
+with `carta eval` before keeping it.
+
 ### Search reranking
 
 Hybrid retrieval (dense + BM25, RRF-fused) is the default. An optional second-stage **reranker**

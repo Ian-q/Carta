@@ -32,7 +32,7 @@ from carta.embed.embed import (
     SPARSE_VECTOR_NAME,
     UPSERT_CLIENT_TIMEOUT_S,
 )
-from carta.embed.sparse import embed_sparse_query
+from carta.embed.sparse import embed_sparse_query, query_kwargs as sparse_query_kwargs
 from carta.embed.filetypes import EMBEDDABLE_SUFFIXES, EMBEDDABLE_SUFFIXES_ORDERED
 from carta.embed.induct import generate_sidecar_stub, read_sidecar, write_sidecar, sidecar_path, iter_canonical_sidecars, SPREADSHEET_SUFFIXES
 from carta.embed.tabular import (
@@ -2037,9 +2037,11 @@ QDRANT_RRF_K = 2
 
 def _lane_queries(client: QdrantClient, coll_name: str, query: str, dense_vec: list[float],
                   prefetch_limit: int, bm25_model: str,
-                  query_filter: Filter | None = None) -> tuple[list, list]:
+                  query_filter: Filter | None = None,
+                  whole_identifiers: bool = False) -> tuple[list, list]:
     """Query the dense and sparse lanes separately and return both point lists."""
-    sv = embed_sparse_query(query, model_name=bm25_model)
+    extra = {"whole_identifiers": True} if whole_identifiers else {}  # #159, opt-in
+    sv = embed_sparse_query(query, model_name=bm25_model, **extra)
     dense_resp = client.query_points(
         collection_name=coll_name, query=dense_vec, using=DENSE_VECTOR_NAME,
         limit=prefetch_limit, query_filter=query_filter, with_payload=True,
@@ -2085,7 +2087,7 @@ def _fuse_lanes(dense_points, sparse_points, top_n: int,
 
 def _hybrid_query_collection(client, coll_name, query, dense_vec, top_n,
                               prefetch_limit, bm25_model, query_filter=None,
-                              rrf_k: int = QDRANT_RRF_K):
+                              rrf_k: int = QDRANT_RRF_K, whole_identifiers: bool = False):
     """Run a hybrid BM25+dense query, fused client-side so per-lane ranks are available.
 
     Fetches `prefetch_limit` candidates from each of the dense and sparse
@@ -2100,12 +2102,16 @@ def _hybrid_query_collection(client, coll_name, query, dense_vec, top_n,
     `query_filter` (optional) is applied to BOTH lanes so the filter takes
     effect before fusion (used by run_focus to scope to one file).
 
+    `whole_identifiers` mirrors `search.hybrid.bm25_whole_identifiers` (#159): the
+    query must carry the same whole-identifier tokens the documents were indexed with.
+
     Returns a list of dicts: `{"point": <qdrant point>, "score": float,
     "ranks": {"dense": int | None, "sparse": int | None},
     "dense_score": float | None}`.
     """
     dense_points, sparse_points = _lane_queries(
         client, coll_name, query, dense_vec, prefetch_limit, bm25_model, query_filter,
+        whole_identifiers=whole_identifiers,
     )
     return _fuse_lanes(dense_points, sparse_points, top_n, rrf_k)
 
@@ -2427,7 +2433,8 @@ def _focus_deep(client, collections: list[str], ff: Filter, query: str,
                         prefetch_limit=hybrid_cfg.get("prefetch_limit", 40),
                         bm25_model=hybrid_cfg.get("bm25_model", "Qdrant/bm25"),
                         query_filter=ff,
-                        rrf_k=hybrid_cfg.get("rrf_k", 2))
+                        rrf_k=hybrid_cfg.get("rrf_k", 2),
+                        **sparse_query_kwargs(hybrid_cfg))
                     for entry in fused:
                         payload = entry["point"].payload or {}
                         coll_results.append(_text_hit(payload, entry["score"], entry["ranks"],
@@ -2816,6 +2823,7 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
                         prefetch_limit=hybrid_cfg.get("prefetch_limit", 40),
                         bm25_model=hybrid_cfg.get("bm25_model", "Qdrant/bm25"),
                         rrf_k=hybrid_cfg.get("rrf_k", 2),
+                        **sparse_query_kwargs(hybrid_cfg),
                     )
                     for entry in fused:
                         payload = entry["point"].payload or {}
