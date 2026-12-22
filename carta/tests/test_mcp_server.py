@@ -101,7 +101,7 @@ class TestDiscoverStaleFilesIntegration:
 
             assert discover_stale_files(repo_root) == []
 
-    def test_skips_sidecar_without_recorded_hash(self):
+    def test_sidecar_without_hash_or_timestamps_is_stale(self):
         import tempfile
         from carta.embed.pipeline import discover_stale_files
 
@@ -112,7 +112,8 @@ class TestDiscoverStaleFilesIntegration:
             f.write_text("# content")
             self._sidecar(repo_root, "docs/nohash.md", None)
 
-            assert discover_stale_files(repo_root) == []
+            # #152: unknown (no hash, no timestamps) -> re-embed once.
+            assert discover_stale_files(repo_root) == [f]
 
 
 def test_remember_returns_ok_shape(tmp_path):

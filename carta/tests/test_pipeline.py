@@ -440,14 +440,17 @@ class TestDiscoverStaleFiles:
 
         assert discover_stale_files(repo_root) == []
 
-    def test_skips_sidecar_without_recorded_hash(self, temp_repo):
+    def test_sidecar_without_hash_or_timestamps_is_unknown_so_stale(self, temp_repo):
+        """#152: a sidecar with no file_hash used to be invisible. With no
+        file_mtime / indexed_at either, nothing says it is current, so it is
+        treated as unknown and re-embedded once (which stamps the hash)."""
         repo_root, cfg = temp_repo
         (repo_root / "docs").mkdir()
         f = repo_root / "docs" / "nohash.md"
         f.write_text("# content")
         self._sidecar(repo_root, "docs/nohash.md", None)
 
-        assert discover_stale_files(repo_root) == []
+        assert discover_stale_files(repo_root) == [f]
 
     def test_skips_when_source_missing(self, temp_repo):
         repo_root, cfg = temp_repo
