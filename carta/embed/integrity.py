@@ -15,6 +15,9 @@ from carta.config import collection_name, collection_for_doc_type
 from carta.embed.lifecycle import compute_file_hash
 from carta.embed.induct import iter_canonical_sidecars
 from carta.embed.enrichment import enrichment_is_stale
+from carta.embed.staleness import (
+    REEMBED_KINDS, UNHASHED_CHANGED, UNHASHED_UNCHANGED, scan_staleness,
+)
 from carta.embed.visual_queue import VISUAL_FAILED_KEY, VISUAL_TEXT_CHUNKS_KEY
 
 # Payload `source` of the points the `--visual` drain writes (pipeline.VISUAL_DRAIN_SOURCE;
@@ -74,6 +77,13 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
         stale_enrichments:    [file_path] — source files whose enrichment_source_hash
                               no longer matches their current file_hash (source
                               still exists — a missing source is orphaned instead)
+        changed_since_embed:  [rel_path] — sources whose indexed content may not
+                              match the file: hash differs from the sidecar's
+                              file_hash, or no file_hash and touched since
+                              embed (#152). Plain `carta embed` re-embeds them.
+        unhashed_sidecars:    [rel_path] — sidecars with no file_hash (written
+                              before #152). `carta embed` backfills the hash
+                              (untouched) or re-embeds once (touched/unknown).
         orphaned_enrichments: [{"current_path", "enrichment_path"}] — sidecars
                               carrying enrichment_path whose SOURCE is missing/
                               renamed. Not repairable by re-embedding; the
@@ -253,6 +263,12 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
     # (stuck_stale also excluded — repair marks them pending without full re-embed.)
     affected: set[str] = set(empty_files) | set(partial_empty_files) | set(count_mismatches)
 
+    # Changed-since-embed (#152): the same classifier `carta embed` acts on.
+    staleness = scan_staleness(repo_root)
+    changed_since_embed = sorted(e.rel for e in staleness if e.kind in REEMBED_KINDS)
+    unhashed_sidecars = sorted(
+        e.rel for e in staleness if e.kind in (UNHASHED_CHANGED, UNHASHED_UNCHANGED))
+
     return {
         "slug_collisions": slug_collisions,
         "empty_files": empty_files,
@@ -265,5 +281,7 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
         "visual_text_untracked": visual_text_untracked,
         "visual_failed_pages": visual_failed_pages,
         "stale_enrichments": sorted(stale_enrichments),
+        "changed_since_embed": changed_since_embed,
+        "unhashed_sidecars": unhashed_sidecars,
         "orphaned_enrichments": sorted(orphaned_enrichments, key=lambda d: d["current_path"]),
     }
