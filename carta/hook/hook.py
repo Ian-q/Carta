@@ -68,7 +68,10 @@ def main() -> None:
 
 
 def hook_search_cfg(cfg: dict) -> dict:
-    """The cfg the hook passes to `run_search`: ColPali and the reranker forced off.
+    """The cfg the hook passes to `run_search`: ColPali, the reranker and passages off.
+
+    The hook injects one excerpt per hit, so runner-up `passages` (#153) would only
+    cost time and, under `eval recall --hook`, credit text the hook never shows.
 
     Shared with `carta eval recall --hook`, so the eval measures exactly what the
     hook retrieves rather than a copy of this override that can drift.
@@ -79,6 +82,7 @@ def hook_search_cfg(cfg: dict) -> dict:
         "search": {
             **cfg.get("search", {}),
             "rerank": {**cfg.get("search", {}).get("rerank", {}), "enabled": False},
+            "passages_per_result": 1,
         },
     }
 

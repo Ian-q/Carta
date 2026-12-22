@@ -128,7 +128,8 @@ and `source_rank` — where the file came back regardless of `contains`. A file 
 `contains` unmet means the right document surfaced but not the passage that answers. `contains`
 is case-insensitive with whitespace collapsed; it is checked against chunk text, so a visual
 (page-image) hit can satisfy only a source-only expectation, and with `search.dedupe_results`
-on, only each file's best-ranked chunk is seen. A search error counts as a miss and exits 1, so an
+on it is checked against each file's best-ranked chunk plus the runner-up `passages` that result
+carries (`search.passages_per_result`, below) — the text `carta search` shows. A search error counts as a miss and exits 1, so an
 unreachable backend can't pass a gate. Exit codes: 0 pass, 1 search error or a fail-open
 reranker, 2 usage, 3 below `--min-hit5`. Example: `carta/eval/datasets/recall-example.yaml`.
 
@@ -303,8 +304,21 @@ search:
     model: BAAI/bge-reranker-base   # backend=cross-encoder (fastembed, local ONNX)
     llm_model: qwen3.5:0.8b         # backend=llm: one listwise Ollama call per search
     llm_timeout_s: 20
-    candidate_pool: 40      # docs fetched before reranking (default 30; ~40 suits the llm backend)
+    candidate_pool: 40      # chunks sent to the reranker (default 30; grown until it holds top_n files)
+    before_dedupe: true     # rerank chunks, then keep one result per file (default true)
 ```
+
+**One result per file, more than one passage.** `search.dedupe_results` (default on) keeps one
+result per file so the top-k covers distinct documents. The chunk that ranked best in a file is
+often a loose match while another chunk holds the answer, so each result also carries up to
+`search.passages_per_result - 1` more chunks of the same file as `passages` (default **3** chunks
+in all; `1` = the best chunk only). The files and their order are unchanged — only the text shown
+per result grows. With a reranker on, `before_dedupe` has it score chunks before they are
+collapsed, so each file is represented by the chunk the reranker likes best. `candidate_pool`
+then counts chunks, not files. The ~40 once suggested for the `llm` backend was tuned when the pool
+counted files; rerank-first has been measured with the cross-encoder only, so with `backend: llm`
+measure before relying on it, or set `before_dedupe: false`. On a private 20-query
+passage-level set: passages lift hit@5 0.40 → 0.55 at unchanged hit@1 and doc-level recall.
 
 - **`cross-encoder`** — fastembed `bge-reranker-base`, no Ollama, fast.
 - **`llm`** — sends the query + candidate excerpts to a local Ollama model in a **single** call and

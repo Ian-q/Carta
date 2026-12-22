@@ -44,6 +44,9 @@ DEFAULTS = {
     "search": {
         "top_n": 5,
         "dedupe_results": True,
+        # Chunks of one file a result may show: the best as `excerpt`, the next ones
+        # as `passages` on the same result (#153). 1 = the best chunk only.
+        "passages_per_result": 3,
         "hybrid": {
             "enabled": True,
             "bm25_model": "Qdrant/bm25",
@@ -60,6 +63,10 @@ DEFAULTS = {
             "llm_model": "qwen3.5:0.8b",  # used when backend=llm (local Ollama)
             "llm_timeout_s": 20,
             "candidate_pool": 30,
+            # Rerank chunks, then collapse to one result per file (#153). False =
+            # collapse first, so the reranker sees each file's fusion-best chunk only.
+            # With this on, candidate_pool counts chunks, not files.
+            "before_dedupe": True,
         },
         "graph": {
             # Opt-in: undirected 1-hop related: expansion that promotes graph-adjacent

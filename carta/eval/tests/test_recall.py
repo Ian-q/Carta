@@ -304,3 +304,20 @@ def test_legacy_eval_json_to_stdout(tmp_path, monkeypatch, capsys):
     captured = capsys.readouterr()
     assert json.loads(captured.out)["recall_at_k"] == 1.0
     assert "queries=1" in captured.err
+
+
+def test_docs_search_fn_checks_contains_against_passages_too():
+    """#153: an answer carried in a runner-up passage counts — the user is shown it."""
+    from carta.eval.recall import docs_search_fn
+    hits = [{"source": "docs/spec.md", "excerpt": "loose match", "score": 0.5,
+             "passages": [{"excerpt": "cutoff at 98 C", "page": 4, "section_heading": ""}]}]
+    with patch("carta.embed.pipeline.run_search", return_value=hits):
+        out = docs_search_fn({"search": {}})("q", 10)
+    assert "loose match" in out[0]["text"] and "cutoff at 98 C" in out[0]["text"]
+
+
+def test_hook_search_cfg_turns_passages_off():
+    """The hook shows one excerpt per hit, so `eval recall --hook` must not credit passages."""
+    from carta.hook.hook import hook_search_cfg
+    cfg = {"search": {"passages_per_result": 3}, "embed": {}}
+    assert hook_search_cfg(cfg)["search"]["passages_per_result"] == 1

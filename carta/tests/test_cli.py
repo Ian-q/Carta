@@ -1221,6 +1221,29 @@ class TestCmdSearchAnchors:
         assert "p.47" in lines[0] and "6.3 Gyro" in lines[0]
         assert "p." not in lines[1]   # no page -> no "p.N" noise on broad results
 
+    def test_search_prints_runner_up_passages_under_their_result(self, tmp_path, capsys):
+        """#153: the extra chunks of a file are shown, indented, below its result line."""
+        import argparse
+        from unittest.mock import patch
+        from carta import cli
+        results = [
+            {"score": 0.8, "source": "docs/spec.md", "excerpt": "loose match", "doc_type": "",
+             "type": "text", "page": None, "section_heading": "",
+             "passages": [{"excerpt": "the answer", "page": 4, "section_heading": "Cutoff"}]},
+            {"score": 0.7, "source": "docs/other.md", "excerpt": "o", "doc_type": "",
+             "type": "text", "page": None, "section_heading": ""},
+        ]
+        args = argparse.Namespace(query=["x"], hops=0)
+        with patch("carta.cli.find_config", return_value=tmp_path / ".carta" / "config.yaml"), \
+             patch("carta.config.load_config", return_value={"modules": {"doc_search": True}}), \
+             patch("carta.embed.pipeline.run_search", return_value=results):
+            cli.cmd_search(args)
+        lines = capsys.readouterr().out.splitlines()
+        i = next(n for n, l in enumerate(lines) if "docs/spec.md" in l)
+        assert lines[i + 1].startswith("    ") and "the answer" in lines[i + 1]
+        assert "p.4" in lines[i + 1] and "Cutoff" in lines[i + 1]
+        assert "docs/other.md" in lines[i + 2]
+
     def test_search_marks_ocr_visual_hits_with_caveat(self, tmp_path, capsys):
         import argparse
         from unittest.mock import patch
