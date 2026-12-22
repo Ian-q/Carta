@@ -566,19 +566,26 @@ def run_import(cfg: dict, repo_root: Path, *, db_path: str | Path | None = None,
                transcripts_dir: str | Path | None = None,
                projects: list[str] | None = None, dry_run: bool = False,
                include_sensitive: bool = False, with_narratives: bool = False,
+               include_other_checkouts: bool = False,
                client: QdrantClient | None = None, verbose: bool = True) -> dict:
     """Import this project's claude-mem history. Returns a summary of counts.
 
     In a dry run Qdrant is only read (to tell which sessions are already indexed
     from a transcript or already imported); when it is unreachable those counts are
     ``None`` and the run still reports what is in the store.
+
+    Sessions are selected by project *name*, which another checkout can share. A
+    session whose recorded cwd lies outside this repo and its worktrees is therefore
+    skipped (``skipped_other_checkout``) unless ``include_other_checkouts`` is set,
+    e.g. for a repo that has moved on disk. A session with no cwd is placed by name.
     """
     summary: dict = {
         "db": str(Path(os.path.expanduser(str(db_path or DEFAULT_DB)))),
         "projects": [], "dry_run": dry_run, "disabled": False,
         "sessions": 0, "imported": 0, "would_import": 0, "unchanged": 0,
         "skipped_transcript_indexed": 0, "skipped_transcript_on_disk": 0,
-        "no_timestamp": 0, "with_claude_session_id": 0, "chunks": 0,
+        "no_timestamp": 0, "skipped_other_checkout": 0,
+        "with_claude_session_id": 0, "chunks": 0,
         "qdrant": "ok", "by_month": {},
     }
     if not (cfg.get("modules") or {}).get("session_memory", True):
@@ -622,6 +629,10 @@ def run_import(cfg: dict, repo_root: Path, *, db_path: str | Path | None = None,
         ensure_sessions_collection(client, coll)
 
     for cms in sessions:
+        if (cms.cwd and not include_other_checkouts
+                and locate(cms.cwd, repo_root, worktrees) is None):
+            summary["skipped_other_checkout"] += 1
+            continue
         cid = cms.content_session_id
         if cid:
             summary["with_claude_session_id"] += 1
@@ -696,7 +707,9 @@ def _print_summary(s: dict) -> None:
     chunks = "" if s["dry_run"] else f", {s['chunks']} chunk(s)"
     print(f"{verb} {n} session(s){chunks}; unchanged {s['unchanged']}; skipped: transcript already indexed "
           f"{s['skipped_transcript_indexed']}, transcript on disk (index it with "
-          f"`carta sessions index --backfill`) {s['skipped_transcript_on_disk']}.")
+          f"`carta sessions index --backfill`) {s['skipped_transcript_on_disk']}, "
+          f"recorded in another checkout (--include-other-checkouts) "
+          f"{s['skipped_other_checkout']}.")
 
 
 def run_cli(args) -> None:
@@ -741,4 +754,6 @@ def _run_from_args(args, cfg: dict, repo_root: Path) -> dict:
     return run_import(cfg, repo_root, db_path=args.db, transcripts_dir=args.transcripts_dir,
                       projects=args.project, dry_run=args.dry_run,
                       include_sensitive=args.include_sensitive,
-                      with_narratives=args.with_narratives, verbose=not args.json)
+                      with_narratives=args.with_narratives,
+                      include_other_checkouts=getattr(args, "include_other_checkouts", False),
+                      verbose=not args.json)
