@@ -289,7 +289,11 @@ def docs_search_fn(cfg: dict, stats_sink: Optional[dict] = None) -> SearchFn:
             stats_sink["queries"] = stats_sink.get("queries", 0) + 1
             stats_sink["rerank_applied"] = (stats_sink.get("rerank_applied", 0)
                                             + bool(stats.get("rerank_applied")))
-        return [{**h, "text": h.get("excerpt", "")} for h in hits]
+        # `contains` is checked against everything the result shows: the excerpt and
+        # the file's runner-up passages (#153).
+        return [{**h, "text": "\n\n".join(
+                    [h.get("excerpt", "")] + [p.get("excerpt", "") for p in h.get("passages") or []])}
+                for h in hits]
     return _search
 
 
