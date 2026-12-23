@@ -182,7 +182,7 @@ keeping the board honest.
 | `search` | Hybrid (BM25 + dense, RRF) semantic search, one result per file; each result also carries up to `search.passages_per_result - 1` (default 2) runner-up chunks of that file as `passages` (#153; the hook turns them off). `--hypothetical TEXT` blends a caller-written hypothetical answer into the dense lane only (HyDE; `carta/search/hyde.py`). `--trace <substring>` reports per-stage ranks and scores (bm25 rank / dense rank + raw cosine / intra-RRF / fused / final) for matching paths, and for a document that is *not* in the results names the narrowing that dropped it — fusion, dedup, rerank, the visual cap, or falling below `top_n` — distinguishing a ranking loss from one never retrieved at all |
 | `focus` | Deep retrieval scoped to **one file**: page-anchored passages, an outline (omit query), and table/figure pages as images. Two-step partner to `search` (locate → go deep) |
 | `audit` | Embed-pipeline **data integrity** check → JSON |
-| `doctor` | Diagnose environment (Qdrant/Ollama/models); `--fix` auto-installs |
+| `doctor` | Diagnose environment (Qdrant/Ollama/models); `--fix` auto-installs. Also counts nested/junk sidecars (`sidecar_hygiene` in `--json`); `--fix` moves them to `.carta/quarantine/<ts>/` (never deletes) |
 | `eval` | Score retrieval quality against an eval set |
 | `remember` | Capture a curated note (quirk / bug-note / helpful-note); `--about <file>` associates it with a source file |
 | `status` | System-wide status across registered projects (`~/.carta/registry.json`) |
@@ -270,6 +270,16 @@ Embedding state lives at `.carta/sidecars/<source-path-relative-to-repo>.embed-m
 Spreadsheet sources (`.csv`/`.xlsx`) use extension-preserving sidecar names
 (`data.csv.embed-meta.yaml`) so same-stem files never collide; `.md`/`.pdf`
 keep the legacy extension-stripped names.
+
+Walk sidecars only through `carta/embed/sidecar_walk.py::iter_sidecar_files` — never
+`rglob` `.carta/sidecars/`. It skips **nested junk** (any `.carta` segment below
+`sidecars/`, e.g. a git worktree's tracked sidecar tree swept in by the old unfenced
+legacy migration) and **junk-name** sidecars (`~$*`, `.~lock*`, `._*`, `.DS_Store`,
+`Thumbs.db`). The legacy co-located migration (`migrate_sidecars`) is fenced: it never
+enters `.carta`/`.claude`/`.worktrees`/`.git`/`node_modules`, nested repos or
+`excluded_paths`, needs the source beside the sidecar, and never deletes. Exclusion is
+one rule, `carta/graph/paths.py::is_excluded_rel` (the scanner and embed induction
+delegate to it); junk names and `.worktrees/` apply whatever the config says.
 
 ### Module map (`carta/`)
 

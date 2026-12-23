@@ -621,6 +621,61 @@ def cmd_statusline(args):
     sys.exit(0)
 
 
+def _doctor_sidecar_hygiene(repo_root: Path, fix: bool, quiet: bool) -> dict:
+    """Report (and with ``fix``, quarantine) nested/junk sidecars under .carta/sidecars/.
+
+    Nested junk is a sidecar whose path under ``.carta/sidecars/`` has a
+    ``.carta`` segment (a git worktree's sidecar tree swept in by the old
+    migration); junk-name sidecars belong to ``~$*`` / ``._*`` style files.
+    Every reader already ignores both. Dry unless ``fix``: then they are MOVED to
+    ``.carta/quarantine/<timestamp>/`` keeping their paths, never deleted.
+    Returns the ``sidecar_hygiene`` JSON field.
+    """
+    from carta.embed.sidecar_walk import find_junk_sidecars, quarantine_sidecars
+
+    out = {"nested_junk": 0, "junk_name": 0, "samples": [],
+           "quarantine_dir": None, "quarantined": []}
+    try:
+        junk = find_junk_sidecars(repo_root)
+        paths = junk["nested"] + junk["junk_name"]
+        out["nested_junk"] = len(junk["nested"])
+        out["junk_name"] = len(junk["junk_name"])
+        out["samples"] = [p.relative_to(repo_root).as_posix() for p in paths[:5]]
+        if not quiet:
+            print("\n🧹 Sidecar hygiene")
+            if not paths:
+                print("  ✅ no nested or junk sidecars")
+        if paths and not quiet:
+            if junk["nested"]:
+                print(f"  ⚠️  {len(junk['nested'])} nested junk sidecar(s) — copies of "
+                      f"another checkout's .carta/sidecars/ (ignored by every reader)")
+            if junk["junk_name"]:
+                print(f"  ⚠️  {len(junk['junk_name'])} junk-name sidecar(s) for lock/"
+                      f"metadata files such as ~$*.xlsx (ignored by every reader)")
+            for s in out["samples"]:
+                print(f"       {s}")
+            if len(paths) > len(out["samples"]):
+                print(f"       … and {len(paths) - len(out['samples'])} more")
+        if paths and fix:
+            dest, moved = quarantine_sidecars(repo_root, paths)
+            out["quarantine_dir"] = dest.relative_to(repo_root).as_posix()
+            out["quarantined"] = [new.relative_to(repo_root).as_posix() for _old, new in moved]
+            if not quiet:
+                print(f"  → moved {len(moved)} sidecar(s) to {out['quarantine_dir']}/:")
+                for old, _new in moved[:20]:
+                    print(f"       {old.relative_to(repo_root).as_posix()}")
+                if len(moved) > 20:
+                    print(f"       … and {len(moved) - 20} more")
+        elif paths and not quiet:
+            print("  → run `carta doctor --fix` to move them to .carta/quarantine/ "
+                  "(nothing is deleted)")
+    except OSError as e:
+        out["error"] = str(e)
+        if not quiet:
+            print(f"\n🧹 Sidecar hygiene: check skipped ({e})")
+    return out
+
+
 def cmd_doctor(args):
     """Run diagnostic checks and optionally auto-fix issues."""
     from carta.install.preflight import PreflightChecker, PreflightResult
@@ -661,6 +716,9 @@ def cmd_doctor(args):
         cfg_path = None
     if cfg_path is not None:
         import json as _json
+        # Sidecar hygiene: filesystem only, so it runs even when Qdrant is down.
+        hygiene = _doctor_sidecar_hygiene(cfg_path.parent.parent, fix=bool(args.fix),
+                                          quiet=bool(args.json))
         try:
             from carta.config import load_config
             from carta.embed.integrity import scan_corpus_integrity
@@ -670,6 +728,7 @@ def cmd_doctor(args):
             if args.json:
                 doc = result.to_dict()
                 doc["corpus_integrity"] = report
+                doc["sidecar_hygiene"] = hygiene
                 print(_json.dumps(doc, indent=2))
             else:
                 print("\n📦 Corpus integrity")
@@ -756,6 +815,7 @@ def cmd_doctor(args):
                 # instead of leaving consumers with empty stdout.
                 doc = result.to_dict()
                 doc["corpus_integrity"] = {"skipped": str(e)}
+                doc["sidecar_hygiene"] = hygiene
                 print(_json.dumps(doc, indent=2))
             else:
                 print(f"\n📦 Corpus integrity: check skipped ({e})")
