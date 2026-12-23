@@ -151,12 +151,12 @@ run_embed pops _vision_events before sidecar write
 
 During processing:
 ```
-⠹  2/9  EN_DS_N32WB03x.pdf  ▸ vision: page 37/246 → GLM-OCR → 412 chars  12s
+⠹  2/9  EN_DS_MCU-X100.pdf  ▸ vision: page 37/246 → GLM-OCR → 412 chars  12s
 ```
 
 After file completes:
 ```
-✓  2/9  EN_DS_N32WB03x.pdf  80 chunks  47.3s
+✓  2/9  EN_DS_MCU-X100.pdf  80 chunks  47.3s
   pure-text: 180 pages — 1-36, 38-246
   structured: 1 page — 37  (GLM-OCR)
 ```

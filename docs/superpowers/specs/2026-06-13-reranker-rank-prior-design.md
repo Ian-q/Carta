@@ -21,13 +21,13 @@ Diagnostic on the 62-query proj-a eval (2026-06-13, post-#36, reranked pool 40):
 
 | reranked miss | first-stage fused rank | cause |
 |---|---|---|
-| RJ45-CTS pinout | **#7** | in-pool; reranker **demotes** it → this design fixes it |
-| SAFETY-MCU messages | **#44** | just *outside* the 40-pool — reranker never sees it → pool bump |
+| RJ45-ACME pinout | **#7** | in-pool; reranker **demotes** it → this design fixes it |
+| SENSOR-HUB messages | **#44** | just *outside* the 40-pool — reranker never sees it → pool bump |
 | telemetry timing | not in top 50 | first-stage recall ceiling → **out of scope** |
-| kingpin prior-art | not in top 50 | first-stage recall ceiling → **out of scope** |
+| latch prior-art | not in top 50 | first-stage recall ceiling → **out of scope** |
 
 First-stage recall@50 is 0.968 (2/62 unreachable). This design targets the **demotion** of
-in-pool hits (RJ45-CTS) plus a pool-depth bump (SAFETY-MCU). The two recall-ceiling misses are
+in-pool hits (RJ45-ACME) plus a pool-depth bump (SENSOR-HUB). The two recall-ceiling misses are
 a separate embeddings/chunking problem, explicitly out of scope.
 
 ## Goals / Non-goals
@@ -40,7 +40,7 @@ a separate embeddings/chunking problem, explicitly out of scope.
 - **One tunable knob, eval-swept:** `search.rerank.first_stage_weight`, shipped at the swept
   optimum; `1.0` degenerates to pure first-stage (no rerank).
 - **Deeper rerank pool:** `search.rerank.candidate_pool` 30 → 50, to bring boundary docs
-  (SAFETY-MCU at #44) into the pool — *validated*, since a longer listwise prompt can degrade a
+  (SENSOR-HUB at #44) into the pool — *validated*, since a longer listwise prompt can degrade a
   small model's ranking.
 - **On by default** when reranking is enabled (reranking itself stays opt-in). Preserve the
   reranker's net win (the #36-measured reranked recall 0.935) while eliminating the demotion.
@@ -49,7 +49,7 @@ a separate embeddings/chunking problem, explicitly out of scope.
 **Non-goals**
 - Prompt rewrites (force-rank-all / anti-demotion instructions) — held as a follow-up if the
   sweep shows the model omits too aggressively for the blend to compensate.
-- First-stage recall work for telemetry / kingpin (not retrievable in top-50) — a separate issue.
+- First-stage recall work for telemetry / latch (not retrievable in top-50) — a separate issue.
 - The cross-encoder backend path (`rerank_hits`) — unchanged; this design touches only the LLM
   backend.
 
@@ -87,7 +87,7 @@ Properties (all unit-tested):
 - `first_stage_weight == 0.0` with a full permutation `order` → the model's order exactly.
 - An **omitted** passage's score is `fs_rr` regardless of weight, so it holds its first-stage
   position; raising `first_stage_weight` drags down *listed* passages with weak first-stage rank,
-  letting an omitted strong-first-stage hit (RJ45-CTS at #7) climb back above mis-promoted junk.
+  letting an omitted strong-first-stage hit (RJ45-ACME at #7) climb back above mis-promoted junk.
 
 ### Wiring — `llm_rerank_hits`
 
@@ -142,10 +142,10 @@ checkout (`PYTHONPATH=<worktree> ~/.local/pipx/venvs/carta-cc/bin/python -m cart
 `OMP_NUM_THREADS=1`, rerank block enabled).
 
 1. **Weight sweep at `candidate_pool=40`:** `first_stage_weight ∈ {0.0, 0.2, 0.3, 0.4, 0.5}`.
-   Success = RJ45-CTS recovered (in top-5) while reranked recall@5 ≥ 0.935 (the #36 baseline) and
+   Success = RJ45-ACME recovered (in top-5) while reranked recall@5 ≥ 0.935 (the #36 baseline) and
    no previously-hit query regresses. Pick the lowest weight that achieves it (least disturbance
    to the reranker's promotions).
-2. **Pool check at the winning weight:** re-run at `candidate_pool=50`; confirm SAFETY-MCU (#44)
+2. **Pool check at the winning weight:** re-run at `candidate_pool=50`; confirm SENSOR-HUB (#44)
    enters and is surfaced, recall holds or improves, and per-query latency stays acceptable
    (record s/query at 40 vs 50).
 3. Ship the chosen `first_stage_weight` + `candidate_pool` as `config.py` defaults (update the
@@ -153,8 +153,8 @@ checkout (`PYTHONPATH=<worktree> ~/.local/pipx/venvs/carta-cc/bin/python -m cart
    `proj-a-eval-workflow` project memory.
 
 Baseline reference (post-#36, this corpus): reranked recall@5 **0.935** / 4 misses
-(RJ45-CTS, SAFETY-MCU, telemetry, kingpin). Target after this change: RJ45-CTS + SAFETY-MCU
-recovered → **~0.968**, telemetry/kingpin still missing (out of scope).
+(RJ45-ACME, SENSOR-HUB, telemetry, latch). Target after this change: RJ45-ACME + SENSOR-HUB
+recovered → **~0.968**, telemetry/latch still missing (out of scope).
 
 ## Rollout / risk
 
@@ -163,7 +163,7 @@ recovered → **~0.968**, telemetry/kingpin still missing (out of scope).
   backend is untouched.
 - **Pool bump cost:** 50 vs 40 candidates lengthens the single listwise prompt; the sweep
   validates that ranking quality and latency remain acceptable, otherwise the pool default stays
-  lower and SAFETY-MCU is left to first-stage work.
+  lower and SENSOR-HUB is left to first-stage work.
 - **No new failure modes:** `_blend_order` is a pure list operation; all existing fail-open paths
   (timeout, empty parse) are preserved and still return the fused order.
 
@@ -176,7 +176,7 @@ merge it. The implementation is complete and tested (4 commits, 866 tests green)
 disproved the premise.
 
 **What the eval showed** (proj-a 62q, reranked qwen3.5:9b, pool 40, 0 fail-opens):
-- Rank-prior blend swept `first_stage_weight ∈ {0,0.2,0.3,0.4,0.5}`: RJ45-CTS **and** SAFETY-MCU
+- Rank-prior blend swept `first_stage_weight ∈ {0,0.2,0.3,0.4,0.5}`: RJ45-ACME **and** SENSOR-HUB
   miss at **every** weight; reranked recall@5 never beats 0.903 (≤ baseline) and trends down.
 - Pivot — tighter/absolute visual cap: tightening the #36 cap lifts RJ45's *fused* rank
   (7→6→4 as cap goes 8→2→0), but only cap 0 (no visual — globally unacceptable) reaches fused
@@ -185,10 +185,10 @@ disproved the premise.
   reranker — net-negative.
 
 **Why (corrected root cause):** the residual reranked misses are **not reranker demotions** —
-they are **first-stage retrieval quality**. RJ45-CTS's gold doc sits at text-fused ~#4–5 and the
-reranker doesn't value it; SAFETY-MCU is at fused #44; telemetry / kingpin aren't in the top 50
+they are **first-stage retrieval quality**. RJ45-ACME's gold doc sits at text-fused ~#4–5 and the
+reranker doesn't value it; SENSOR-HUB is at fused #44; telemetry / latch aren't in the top 50
 at all (first-stage recall@50 = 0.968). No reranking-pool change recovers them. The original
-demotion #37 was filed for (US10245972) was already resolved by the v0.11.0 repair + #36.
+demotion #37 was filed for (US00000002) was already resolved by the v0.11.0 repair + #36.
 
 **Real lever (future work):** first-stage recall — embeddings / chunking / query expansion
 (issue #19), a separate and larger investigation.

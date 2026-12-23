@@ -34,10 +34,10 @@ Measured on the proj-a corpus:
 ```
 gate thresholds: low=0.6  high=0.85
 
-0.5769231   trailer axle load rating
-0.64285713  brake controller wiring
-0.5833333   suspension mount
-1.0         torsion axle specifications
+0.5769231   pump housing load rating
+0.64285713  relay controller wiring
+0.5833333   sensor bracket mount
+1.0         gear shaft specifications
 0.5909091   wire gauge for lights
 ```
 

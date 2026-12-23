@@ -58,8 +58,8 @@ But `~/.local/bin/carta` IS the correct carta-cc binary (installed via pipx). Th
 **Description:** `run_embed` (and `cmd_embed` in cli.py) prints nothing until the entire pipeline completes — then prints one line. For large repos with many PDFs, the user sees a blank terminal for potentially many minutes with no way to tell if the command is working or hung. This also made it impossible to diagnose BUG-005 (the hang), since there was no output to indicate which stage was blocking.
 **Fix:** Add per-file progress lines to `run_embed` and per-chunk progress (or at least per-file chunk count) to `upsert_chunks`. E.g.:
 ```
-Embedding docs/reference/datasheets/EN_DS_N32WB03x.pdf (72 chunks)...
-  ✓ EN_DS_N32WB03x.pdf — 72 chunks embedded in 34s
+Embedding docs/reference/datasheets/EN_DS_MCU-X100.pdf (72 chunks)...
+  ✓ EN_DS_MCU-X100.pdf — 72 chunks embedded in 34s
 ```
 
 ---
@@ -72,7 +72,7 @@ Embedding docs/reference/datasheets/EN_DS_N32WB03x.pdf (72 chunks)...
 **Description:** The `⚠️ AGENT PAUSE` at the end of Step 2 says "Do not continue with Steps 3–8 in this session." But Steps 3 (config review) and 4 (`carta scan`) require no skills and work fine in the same session. Only Steps 5–8 need the newly registered skills.
 **Fix:** Change pause scope to "Do not continue with Steps 5–8 in this session."
 
-### ISSUE-002 — PDF datasheet filename is a hash (C5848F1CE024F49390770C487A10F08A.pdf)
+### ISSUE-002 — PDF datasheet filename is a hash (0F1E2D3C4B5A69788796A5B4C3D2E1F0.pdf)
 **Severity:** Low
 **Step:** 7 (doc-embed)
 **Description:** One of the datasheets is named with an opaque MD5 hash. Not a carta bug, but worth noting as a UX finding: the `embed_induction_needed` scan warning showed this hash filename, making it unclear what component it covers. Added a note in the sidecar that it's likely the SHT40 datasheet.

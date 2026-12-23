@@ -23,12 +23,12 @@ chunk-size problem. Root causes, with evidence:
 | Miss | Evidence | Root cause |
 |---|---|---|
 | ci/README | Only chunks 8–9 of 10 survive in Qdrant; chunks 0–7 overwritten | **A: point-ID collision** |
-| US-11965795 patent | 32 points, all `text: ""`, byte-identical vectors | **B: empty-chunk fail-open** |
-| SAFETY-MCU-MESSAGES | Text-only fused #34; merged pool absent | C: visual pool dilution (v0.12.0) |
+| US-00000001 patent | 32 points, all `text: ""`, byte-identical vectors | **B: empty-chunk fail-open** |
+| SENSOR-HUB-MESSAGES | Text-only fused #34; merged pool absent | C: visual pool dilution (v0.12.0) |
 | TIMING_ARCHITECTURE | Deep fused #34, outside 40-pool | C + weak first-stage rank (v0.12.0) |
 | connector-map | Merged pool #35/40; reranker doesn't promote | C + D (v0.12.0) |
-| US10245972 | First-stage #2–3; reranker demotes out of top-5 | D: reranker demotion (v0.12.0) |
-| cts-control | Pool #4–7, not promoted | D (v0.12.0) |
+| US00000002 | First-stage #2–3; reranker demotes out of top-5 | D: reranker demotion (v0.12.0) |
+| acme-control | Pool #4–7, not promoted | D (v0.12.0) |
 | pcb/DESIGN_CHECKLIST | Retrieval ranks `vcu/pcb-design-checklist.md` #1 — the file that actually contains the 120Ω/PESD2CAN content | **Eval expect points at wrong file** |
 
 **Bug A (data loss).** `_point_id()` / `_point_id_versioned()`
@@ -175,7 +175,7 @@ Runs the same detection, then per affected file:
 - Eval set: change the termination query's `expect` to
   `["vcu/pcb-design-checklist"]`.
 - Re-run the 62-query eval (hybrid-only and reranked), update `RESULTS.md`.
-  Expected: ci/README and the pcb query recover (+2 hits); US-11965795 remains
+  Expected: ci/README and the pcb query recover (+2 hits); US-00000001 remains
   an honest, flagged miss pending OCR work; possible incidental gains from
   removing ~1,500 garbage vectors from dense space.
 

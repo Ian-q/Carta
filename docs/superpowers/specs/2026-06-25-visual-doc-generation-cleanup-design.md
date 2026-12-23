@@ -24,7 +24,7 @@ with `doc_type` but no `doc_generation`/lifecycle fields, and the visual lane ne
 of being replaced**, and `carta doctor`'s sidecar-vs-qdrant visual count drifts.
 
 Observed on projb after a full `carta embed` + `carta embed --visual` sweep
-(2026-06-20): `EN_UM_N32WB03x.pdf` had **491 visual points across 475 pages** (mostly
+(2026-06-20): `EN_UM_MCU-X100.pdf` had **491 visual points across 475 pages** (mostly
 prior-run residue), and every sampled visual point carried `doc_generation: None`.
 
 Two contributing code facts:

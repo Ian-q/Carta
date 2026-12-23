@@ -361,7 +361,7 @@ Choose the lowest-dilution ratio that **maximizes 62-query text recall@5/MRR (hy
 reranked) while holding the 14-query visual eval flat**. If that ratio is not `0.34`, update
 `carta/config.py` `DEFAULTS["search"]["fusion"]["visual_max_ratio"]` to the chosen value and
 update `carta/tests/test_config.py::test_fusion_defaults_present` to match. Confirm the three
-dilution misses (SAFETY-MCU-MESSAGES, TIMING_ARCHITECTURE, connector-map) now land in top-5.
+dilution misses (SENSOR-HUB-MESSAGES, TIMING_ARCHITECTURE, connector-map) now land in top-5.
 
 - [ ] **Step 4: Restore the proj-a config**
 
@@ -404,7 +404,7 @@ from Task 4 in the prose:
   candidate pool was visual — including pure-text questions — halving effective text depth.
   A new `search.fusion.visual_max_ratio` knob caps the visual lane's share of the fused pool
   (default `<chosen>`; `1.0` restores the old behaviour); freed slots backfill with deeper
-  text. No effect on pure-text corpora. Recovers the SAFETY-MCU-MESSAGES, TIMING_ARCHITECTURE,
+  text. No effect on pure-text corpora. Recovers the SENSOR-HUB-MESSAGES, TIMING_ARCHITECTURE,
   and connector-map misses on the proj-a eval.
 ```
 

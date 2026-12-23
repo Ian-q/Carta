@@ -81,7 +81,7 @@ existing `.carta/` directory, so it is naturally per-repo / per-worktree.
   "finished_at": null,
   "total": 47,
   "current_idx": 24,
-  "current_file": "EN_UM_N32WB03x.pdf",
+  "current_file": "EN_UM_MCU-X100.pdf",
   "current_file_started_at": 1749250000.0,
   "embedded": 23,
   "skipped": 1,
@@ -157,7 +157,7 @@ Staleness / state resolution:
 
 Rendered output (ANSI; colors chosen to match the existing dim p10k style):
 ```
-running:   ⠹ carta 24/47  EN_UM_N32WB03x.pdf  19m
+running:   ⠹ carta 24/47  EN_UM_MCU-X100.pdf  19m
 finished:  ✓ carta 46 files · 2.3k chunks
 failed:    ✗ carta 12/47 · 3 errors
 idle/dead: (prints nothing — empty string)

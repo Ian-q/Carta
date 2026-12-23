@@ -194,7 +194,7 @@ def test_format_trace_dense_cosine_zero_renders_as_zero_not_placeholder():
 
 
 def test_format_trace_says_not_retrieved_when_absent():
-    out = trace.format_trace([], "US-11965795", "kingpin", ["proj-a_doc"])
+    out = trace.format_trace([], "US-00000001", "latch", ["proj-a_doc"])
     assert "not retrieved" in out.lower()
 
 
@@ -285,13 +285,13 @@ def test_retrieved_but_truncated_doc_is_not_blamed_on_ingestion():
 def test_doc_absent_from_every_stage_still_reports_never_retrieved():
     """The genuine ingestion case must keep its clear diagnosis."""
     stages = {"retrieved": [], "fused": [], "post_dedupe": [], "final": []}
-    out = trace.format_trace([], "US-11965795", "kingpin", ["c"], stages=stages)
+    out = trace.format_trace([], "US-00000001", "latch", ["c"], stages=stages)
     assert "never entered retrieval" in out
 
 
 def test_without_stage_data_the_trace_does_not_assert_an_ingestion_cause():
     """With no stages passed, format_trace cannot distinguish "never retrieved"
     from "retrieved then dropped" — so it must not claim it can."""
-    out = trace.format_trace([], "US-11965795", "kingpin", ["c"])
+    out = trace.format_trace([], "US-00000001", "latch", ["c"])
     assert "never entered retrieval: check ingestion, not ranking." not in out
     assert "not retrieved" in out.lower()

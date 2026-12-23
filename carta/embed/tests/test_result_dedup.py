@@ -56,13 +56,13 @@ def test_run_search_dedupes_results_by_source(monkeypatch, tmp_path):
         {"source": "design.md", "type": "text", "excerpt": "1"},
         {"source": "design.md", "type": "text", "excerpt": "2"},
         {"source": "design.md", "type": "text", "excerpt": "3"},
-        {"source": "cts-control.md", "type": "text", "excerpt": "4"},
+        {"source": "acme-control.md", "type": "text", "excerpt": "4"},
         {"source": "other.md", "type": "text", "excerpt": "5"},
     ]
     cfg = {**_BASE_CFG, "search": {"top_n": 5, "dedupe_results": True,
                                    "fusion": {"visual_max_ratio": 0.2}}}
     out = _run_search_with_merge(monkeypatch, tmp_path, merged, cfg)
-    assert [h["source"] for h in out] == ["design.md", "cts-control.md", "other.md"]
+    assert [h["source"] for h in out] == ["design.md", "acme-control.md", "other.md"]
 
 
 def test_run_search_dedupe_off_preserves_duplicates(monkeypatch, tmp_path):

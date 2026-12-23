@@ -57,9 +57,9 @@ def _make_repo(tmp_path: Path) -> Path:
         "---\nid: vcu-power-architecture\nrelated:\n  - connector-map\n---\nbody\n")
     # MESSAGE_FLOW links to SAFETY by canonical path
     (tmp_path / "docs" / "CAN" / "MESSAGE_FLOW.md").write_text(
-        "---\nid: can-message-flow\nrelated:\n  - docs/CAN/SAFETY-MCU-MESSAGES.md\n---\nbody\n")
-    (tmp_path / "docs" / "CAN" / "SAFETY-MCU-MESSAGES.md").write_text(
-        "---\nid: can-safety-mcu-messages\nrelated: []\n---\nbody\n")
+        "---\nid: can-message-flow\nrelated:\n  - docs/CAN/SENSOR-HUB-MESSAGES.md\n---\nbody\n")
+    (tmp_path / "docs" / "CAN" / "SENSOR-HUB-MESSAGES.md").write_text(
+        "---\nid: can-sensor-hub-messages\nrelated: []\n---\nbody\n")
     # root file, referenced missing-prefix-style elsewhere
     (tmp_path / "CLAUDE.md").write_text("---\nid: claude\nrelated: []\n---\nroot\n")
     return tmp_path
@@ -80,14 +80,14 @@ def test_doc_index_maps_id_and_stem_to_canonical_path(tmp_path):
 def test_resolve_entry_tier1_exact_path(tmp_path):
     repo = _make_repo(tmp_path)
     idx = g.build_doc_index(repo)
-    assert g.resolve_entry("docs/CAN/SAFETY-MCU-MESSAGES.md", idx, repo) == "docs/CAN/SAFETY-MCU-MESSAGES.md"
+    assert g.resolve_entry("docs/CAN/SENSOR-HUB-MESSAGES.md", idx, repo) == "docs/CAN/SENSOR-HUB-MESSAGES.md"
 
 
 def test_resolve_entry_tier2_missing_docs_prefix(tmp_path):
     repo = _make_repo(tmp_path)
     idx = g.build_doc_index(repo)
     # entry omits the docs/ prefix
-    assert g.resolve_entry("CAN/SAFETY-MCU-MESSAGES.md", idx, repo) == "docs/CAN/SAFETY-MCU-MESSAGES.md"
+    assert g.resolve_entry("CAN/SENSOR-HUB-MESSAGES.md", idx, repo) == "docs/CAN/SENSOR-HUB-MESSAGES.md"
 
 
 def test_resolve_entry_tier3_bare_id(tmp_path):
@@ -223,7 +223,7 @@ def test_graph_resolves_canonical_path_edge(tmp_path):
     g._GRAPH_CACHE.clear()
     adj = g.build_related_graph(repo)
     mf = "docs/CAN/MESSAGE_FLOW.md"
-    safety = "docs/CAN/SAFETY-MCU-MESSAGES.md"
+    safety = "docs/CAN/SENSOR-HUB-MESSAGES.md"
     assert safety in adj[mf]
     assert mf in adj[safety]   # mirrored
 
@@ -794,7 +794,7 @@ cd ~/work/proj-a
 carta eval .carta/eval/proj-a.yaml -k 5
 ```
 
-Expected: `recall@5 > 0.750` and the previously-missed `SAFETY-MCU-MESSAGES` (was rank 33) and telemetry doc (was rank 43) now appear in the top-5. Record the numbers; if recall did **not** improve, STOP and report (do not proceed to release) — the graph step or resolver needs debugging via systematic-debugging.
+Expected: `recall@5 > 0.750` and the previously-missed `SENSOR-HUB-MESSAGES` (was rank 33) and telemetry doc (was rank 43) now appear in the top-5. Record the numbers; if recall did **not** improve, STOP and report (do not proceed to release) — the graph step or resolver needs debugging via systematic-debugging.
 
 - [ ] **Step 3: Bump the version to 0.9.0**
 

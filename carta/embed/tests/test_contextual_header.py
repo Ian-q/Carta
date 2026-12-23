@@ -97,15 +97,15 @@ from carta.embed.parse import apply_contextual_headers
 
 def test_apply_sets_embed_text_keeps_text():
     chunks = [{"text": "body one", "section_heading": "## Pinout", "chunk_index": 0}]
-    apply_contextual_headers(chunks, "CTS Control Harness")
+    apply_contextual_headers(chunks, "Acme Control Harness")
     assert chunks[0]["text"] == "body one"  # unchanged
-    assert chunks[0]["embed_text"] == "CTS Control Harness > Pinout\n\nbody one"
+    assert chunks[0]["embed_text"] == "Acme Control Harness > Pinout\n\nbody one"
 
 
 def test_apply_title_only_when_no_heading():
     chunks = [{"text": "cont chunk", "section_heading": "", "chunk_index": 1}]
-    apply_contextual_headers(chunks, "CTS Control Harness")
-    assert chunks[0]["embed_text"] == "CTS Control Harness\n\ncont chunk"
+    apply_contextual_headers(chunks, "Acme Control Harness")
+    assert chunks[0]["embed_text"] == "Acme Control Harness\n\ncont chunk"
 
 
 def test_apply_no_embed_text_when_header_empty():
@@ -116,8 +116,8 @@ def test_apply_no_embed_text_when_header_empty():
 
 def test_apply_title_only_when_section_excluded():
     chunks = [{"text": "body", "section_heading": "## Pinout", "chunk_index": 0}]
-    apply_contextual_headers(chunks, "CTS Control Harness", include_section=False)
-    assert chunks[0]["embed_text"] == "CTS Control Harness\n\nbody"
+    apply_contextual_headers(chunks, "Acme Control Harness", include_section=False)
+    assert chunks[0]["embed_text"] == "Acme Control Harness\n\nbody"
 
 
 # ---------------------------------------------------------------------------

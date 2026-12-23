@@ -15,9 +15,9 @@ three unrelated causes, only one of which is a retrieval bug:
 
 | Miss | Real cause | Disposition |
 |------|------------|-------------|
-| `cts-control` (RJ45 pinout) | Duplicate chunks + duplicate visual pages crowd the returned top-5 | **This spec** |
+| `acme-control` (RJ45 pinout) | Duplicate chunks + duplicate visual pages crowd the returned top-5 | **This spec** |
 | `FSM_DESIGN` | Relevant design/plan docs surface but cannot match the `expect` string (underscore vs hyphen); the matching firmware doc is outranked | Eval-correctness debt — out of scope |
-| `US-11965795` (kingpin patent) | Patent PDF has 0 chunks (never OCR'd) | #38 data gap — out of scope |
+| `US-00000001` (latch patent) | Patent PDF has 0 chunks (never OCR'd) | #38 data gap — out of scope |
 
 ### The bug
 
@@ -25,15 +25,15 @@ three unrelated causes, only one of which is a retrieval bug:
 returns `all_results[:top_n]` **with no de-duplication**. When `rerank` and `graph`
 are disabled (the default, and what the proactive-recall hook uses), the per-collection
 fetch depth is `fetch_limit = top_n`, so the fused pool is shallow. Observed top-8 for
-the cts-control query:
+the acme-control query:
 
 ```
-1,3,5,7. .../specs/2026-04-16-cts-subsystem-vcu-interface-design.md   ← same doc ×4
+1,3,5,7. .../specs/2026-04-16-acme-subsystem-vcu-interface-design.md   ← same doc ×4
 2,4.     .../Yuchai ... Electric Drive Unit ... .pdf (page 20)         ← same visual page ×2
 6,8.     docs/reference/datasheets/tcan1044-q1.pdf (page 26)           ← same visual page ×2
 ```
 
-Three of the top-5 slots are the same `.md`; the genuinely-relevant `cts-control.md`
+Three of the top-5 slots are the same `.md`; the genuinely-relevant `acme-control.md`
 is pushed below the cut. This wastes the slot budget on **every** query — the returned
 "5 results" routinely cover only 2–3 distinct documents — and it is what buries the
 RJ45 gold.
@@ -41,14 +41,14 @@ RJ45 gold.
 ## Goal
 
 Return `top_n` **distinct, non-redundant** documents from `run_search`, recovering the
-cts-control/RJ45 miss and improving result quality on every query.
+acme-control/RJ45 miss and improving result quality on every query.
 
 ### Non-goals
 
 - First-stage recall / chunking / embedding changes (the investigation showed these are
   already healthy — no re-embed).
 - The FSM eval-expectation artifact (separate eval-correctness work).
-- Patent OCR coverage / `US-11965795` (#38).
+- Patent OCR coverage / `US-00000001` (#38).
 - De-duplicating the underlying corpus or the `_visual` collection's duplicate points
   (a real but separate data-hygiene item — noted under Follow-ups).
 
@@ -57,7 +57,7 @@ cts-control/RJ45 miss and improving result quality on every query.
 On the proj-a 62-query eval (`carta eval .carta/eval/proj-a.yaml -k 5`, the default
 rerank-off configuration):
 
-- recall@5 **recovers `cts-control`** (the RJ45 query), and
+- recall@5 **recovers `acme-control`** (the RJ45 query), and
 - **zero regressions** — every query that passes today still passes, and
 - recall@5 **≥ 0.952** (current), targeting **0.968** (60/62; the FSM artifact and the
   #38 scanned PDF remain out of scope and will still "miss").
@@ -172,7 +172,7 @@ path (opt-in, hook-disabled) changes — for the better, feeding the reranker di
 3. `run_search` — integration (mocked Qdrant): a dup-heavy fused list yields `top_n`
    **distinct** sources; visual stays ≤ `round(ratio*top_n)`; flag off reproduces current
    output.
-4. Acceptance — proj-a eval A/B: recovers `cts-control`, recall@5 ≥ 0.952 → ~0.968,
+4. Acceptance — proj-a eval A/B: recovers `acme-control`, recall@5 ≥ 0.952 → ~0.968,
    **zero regressions**.
 
 ## Risk & rollback
@@ -188,6 +188,6 @@ path (opt-in, hook-disabled) changes — for the better, feeding the reranker di
 
 - **Eval-correctness pass** — FSM underscore/hyphen expectation; patent-only golds where
   relevant markdown exists; re-verify the other 59. Makes the metric trustworthy.
-- **#38** — OCR-drain scanned patents so `US-11965795` enters the index.
+- **#38** — OCR-drain scanned patents so `US-00000001` enters the index.
 - **Duplicate `_visual` points** — the same page appearing twice (`(page 20) ×2`) hints
   at stale visual points from re-drains; a `_visual` data-hygiene/repair item.

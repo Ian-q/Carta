@@ -44,7 +44,7 @@ def test_queueing_ignores_colpali_scope():
                      "colpali_scoped_paths": ["docs/components/"]}}
     updates = _mark_or_collect_visual_pages(
         [PageClass.FLATTENED, PageClass.PURE_TEXT], cfg,
-        rel_path="docs/reference/suppliers/CTS/schematic.pdf")  # OUT of scope
+        rel_path="docs/reference/suppliers/AcmeCells/schematic.pdf")  # OUT of scope
     assert updates.get("visual_pending") == [1]
 ```
 
@@ -135,10 +135,10 @@ def repo(tmp_path):
 
 
 def test_flag_sets_fields_and_stub_for_unembedded(repo):
-    sc = flag_file(repo, CFG, Path("docs/reference/note.md"), "MSD miss 2026-07-29")
+    sc = flag_file(repo, CFG, Path("docs/reference/note.md"), "topology miss 2026-07-29")
     assert sc["priority"] == "high"
     assert sc["deep_scan"] == "requested"
-    assert sc["deep_scan_reason"] == "MSD miss 2026-07-29"
+    assert sc["deep_scan_reason"] == "topology miss 2026-07-29"
     assert sc["deep_scan_requested_at"]
     on_disk = read_sidecar(sidecar_path(repo / "docs/reference/note.md", repo))
     assert on_disk["priority"] == "high"
@@ -368,7 +368,7 @@ def test_drain_sort_key_orders_flagged_then_triage_then_fifo():
     triage = ["docs/reference/suppliers/"]
     flagged = ("p1", {"current_path": "docs/z.pdf", "priority": "high",
                       "deep_scan_requested_at": "2026-07-29T00:00:00+00:00"})
-    supplier = ("p2", {"current_path": "docs/reference/suppliers/CTS/a.pdf"})
+    supplier = ("p2", {"current_path": "docs/reference/suppliers/AcmeCells/a.pdf"})
     other = ("p3", {"current_path": "docs/a.pdf"})
     items = [other, supplier, flagged]
     items.sort(key=lambda it: _drain_sort_key(it, triage))
@@ -453,17 +453,17 @@ from carta.embed.enrichment import (
 
 REPO_VISIBLE = {"embed": {"enrichment": {"repo_visible": True, "suffix": ".extraction.md"}}}
 INTERNAL = {"embed": {"enrichment": {"repo_visible": False, "suffix": ".extraction.md"}}}
-SRC = Path("docs/reference/suppliers/CTS/schematic.pdf")
+SRC = Path("docs/reference/suppliers/AcmeCells/schematic.pdf")
 
 
 def test_repo_visible_path_is_sibling():
     assert enrichment_rel_path(SRC, REPO_VISIBLE) == Path(
-        "docs/reference/suppliers/CTS/schematic.pdf.extraction.md")
+        "docs/reference/suppliers/AcmeCells/schematic.pdf.extraction.md")
 
 
 def test_internal_path_mirrors_companions():
     assert enrichment_rel_path(SRC, INTERNAL) == Path(
-        ".carta/companions/docs/reference/suppliers/CTS/schematic.pdf.extraction.md")
+        ".carta/companions/docs/reference/suppliers/AcmeCells/schematic.pdf.extraction.md")
 
 
 def test_inverse_mapping_both_branches():
@@ -807,7 +807,7 @@ git commit -m "feat(vision): deep tiled two-prompt extraction for flagged/vector
 
 **Files (proj-a repo, `~/work/proj-a`):**
 - Modify: `.carta/config.yaml` (add under `embed:`: `visual_triage_paths: ["docs/reference/suppliers/"]` and `enrichment: {repo_visible: true, suffix: ".extraction.md"}`)
-- Create: `docs/reference/suppliers/CTS/H-FL-400150-1_电气原理图V1.3_20260105 2.pdf.extraction.md` (Claude-authored; content per spec Component 4: title block, element inventory with verbatim + translated labels, topology statements incl. **MSD 300A mid-string between the two battery module groups**, relay/precharge/fuse elements, BMS sense taps, page anchors), `.carta/eval.yaml`
+- Create: `docs/reference/suppliers/AcmeCells/wiring-schematic-v1.3.pdf.extraction.md` (Claude-authored; content per spec Component 4: title block, element inventory with verbatim + translated labels, topology statements incl. **the inline 30A fuse between the two sensor branches**, relay/connector elements, sense taps, page anchors), `.carta/eval.yaml`
 - proj-a lands repo files via branch + PR (repo convention).
 
 - [ ] **Step 1:** `pipx upgrade carta-cc` (or install from the feature branch) so the new CLI is live; `carta doctor` clean.
@@ -815,29 +815,29 @@ git commit -m "feat(vision): deep tiled two-prompt extraction for flagged/vector
 - [ ] **Step 3:** Flag the five dark drawings (reasons matter — they're the audit trail):
 
 ```bash
-carta flag "docs/reference/suppliers/CTS/H-FL-400150-1_电气原理图V1.3_20260105 2.pdf" --reason "MSD topology question missed 2026-07-29"
-carta flag "docs/reference/suppliers/CTS/CTS-battery-20260107/H-FL-400150-1-总成V1.1-26.1.7.PDF" --reason "M8 ground nut + MSD location callouts, vector CAD"
-carta flag "docs/reference/suppliers/SupplierA/E-axle and Motor controller/E-Axle/1693505 A1(2).pdf" --reason "6x190 BCD geometry, scanned drawing"
-carta flag "docs/reference/suppliers/SupplierA/OBC/TCKH-1684A 外形图 PB1D-21-70C (4).pdf" --reason "PCU mounting outline, image-only scan"
-carta flag "docs/reference/suppliers/SupplierA/E-axle and Motor controller/Motor Controller/TZ220XS710A1丰川 380V 50 100 kW 电机 用户手册V1.pdf" --reason "torque specs live here, scanned manual"
+carta flag "docs/reference/suppliers/AcmeCells/wiring-schematic-v1.3.pdf" --reason "fuse topology question missed 2026-07-29"
+carta flag "docs/reference/suppliers/AcmeCells/assembly-v1.1.pdf" --reason "ground stud + fuse location callouts, vector CAD"
+carta flag "docs/reference/suppliers/SupplierA/drive-unit/outline-drawing-a1.pdf" --reason "bolt circle geometry, scanned drawing"
+carta flag "docs/reference/suppliers/SupplierA/charger/outline-drawing.pdf" --reason "mounting outline, image-only scan"
+carta flag "docs/reference/suppliers/SupplierA/controller/user-manual-v1.pdf" --reason "torque specs live here, scanned manual"
 ```
 
-(Verify each path with `ls` first; the TCKH filename above must be corrected to the actual on-disk name.)
-- [ ] **Step 4:** Author the CTS-schematic extraction doc; `carta embed "docs/reference/suppliers/CTS/H-FL-400150-1_电气原理图V1.3_20260105 2.pdf.extraction.md"`; confirm the source sidecar gained `enrichment_path`/`enrichment_source_hash` and `deep_scan: done`.
+(Verify each path with `ls` first; the file names above are placeholders for the actual on-disk names.)
+- [ ] **Step 4:** Author the wiring-schematic extraction doc; `carta embed "docs/reference/suppliers/AcmeCells/wiring-schematic-v1.3.pdf.extraction.md"`; confirm the source sidecar gained `enrichment_path`/`enrichment_source_hash` and `deep_scan: done`.
 - [ ] **Step 5:** Create `.carta/eval.yaml`:
 
 ```yaml
 # Regression guard for the 2026-07-29 dark-schematic incident.
 queries:
-  - q: "does the MSD split the battery pack mid-string"
-    expect: ["电气原理图", "extraction"]
-  - q: "e-axle wheel hub bolt circle diameter 6x190"
-    expect: ["1693505", "eaxle"]
+  - q: "which element sits between the two sensor branches"
+    expect: ["wiring-schematic", "extraction"]
+  - q: "drive unit mounting bolt circle diameter"
+    expect: ["outline-drawing-a1", "drive-unit"]
 ```
 
-Run `carta eval .carta/eval.yaml` — the MSD query must hit.
+Run `carta eval .carta/eval.yaml` — the fuse query must hit.
 - [ ] **Step 6:** Overnight drain: `carta embed --visual` (repeat nightly; resumable per-page). Flagged five drain first, then `docs/reference/suppliers/**`.
-- [ ] **Step 7:** `carta search "MSD manual service disconnect mid-string"` — the extraction/schematic must rank top-3. Then amend proj-a issue #276's comment (the "mid-string is a repo inference" caveat → confirmed, with the extraction doc as citation) and commit the proj-a files via branch + PR.
+- [ ] **Step 7:** `carta search "inline fuse between sensor branches"` — the extraction/schematic must rank top-3. Then amend the proj-a issue comment that asked (the "fuse placement is a repo inference" caveat → confirmed, with the extraction doc as citation) and commit the proj-a files via branch + PR.
 
 ---
 

@@ -149,5 +149,5 @@ def test_queueing_ignores_colpali_scope():
                      "colpali_scoped_paths": ["docs/components/"]}}
     updates = _mark_or_collect_visual_pages(
         [PageClass.FLATTENED, PageClass.PURE_TEXT], cfg,
-        rel_path="docs/reference/suppliers/CTS/schematic.pdf")  # OUT of scope
+        rel_path="docs/reference/suppliers/AcmeCells/schematic.pdf")  # OUT of scope
     assert updates.get("visual_pending") == [1]

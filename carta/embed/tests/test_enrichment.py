@@ -16,17 +16,17 @@ from carta.embed.induct import read_sidecar, sidecar_path, write_sidecar
 
 REPO_VISIBLE = {"embed": {"enrichment": {"repo_visible": True, "suffix": ".extraction.md"}}}
 INTERNAL = {"embed": {"enrichment": {"repo_visible": False, "suffix": ".extraction.md"}}}
-SRC = Path("docs/reference/suppliers/CTS/schematic.pdf")
+SRC = Path("docs/reference/suppliers/AcmeCells/schematic.pdf")
 
 
 def test_repo_visible_path_is_sibling():
     assert enrichment_rel_path(SRC, REPO_VISIBLE) == Path(
-        "docs/reference/suppliers/CTS/schematic.pdf.extraction.md")
+        "docs/reference/suppliers/AcmeCells/schematic.pdf.extraction.md")
 
 
 def test_internal_path_mirrors_companions():
     assert enrichment_rel_path(SRC, INTERNAL) == Path(
-        ".carta/companions/docs/reference/suppliers/CTS/schematic.pdf.extraction.md")
+        ".carta/companions/docs/reference/suppliers/AcmeCells/schematic.pdf.extraction.md")
 
 
 def test_inverse_mapping_both_branches():
@@ -44,7 +44,7 @@ def test_staleness_by_source_hash():
 class TestRecordEnrichmentRoundTrip:
     def test_stamps_source_sidecar_and_promotes_deep_scan(self, tmp_path):
         repo_root = tmp_path
-        src_rel = Path("docs/reference/suppliers/CTS/schematic.pdf")
+        src_rel = Path("docs/reference/suppliers/AcmeCells/schematic.pdf")
         src = repo_root / src_rel
         src.parent.mkdir(parents=True, exist_ok=True)
         src.write_bytes(b"%PDF-1.4 fake")
@@ -206,7 +206,7 @@ class TestPipelineAttributionHook:
         repo_root = tmp_path
         cfg = self._cfg(tmp_path)
 
-        src_rel = Path("docs/reference/suppliers/CTS/schematic.pdf")
+        src_rel = Path("docs/reference/suppliers/AcmeCells/schematic.pdf")
         src = repo_root / src_rel
         src.parent.mkdir(parents=True, exist_ok=True)
         src.write_bytes(b"%PDF-1.4 fake")
@@ -249,7 +249,7 @@ class TestPipelineAttributionHook:
         repo_root = tmp_path
         cfg = self._cfg(tmp_path)
 
-        src_rel = Path("docs/reference/suppliers/CTS/schematic.pdf")
+        src_rel = Path("docs/reference/suppliers/AcmeCells/schematic.pdf")
         src = repo_root / src_rel
         src.parent.mkdir(parents=True, exist_ok=True)
         src.write_bytes(b"%PDF-1.4 fake")
@@ -334,7 +334,7 @@ class TestCompanionInternalIngestion:
         with open(carta_dir / "config.yaml", "w") as f:
             yaml.dump(cfg, f)
 
-        src_rel = Path("docs/reference/suppliers/CTS/schematic.pdf")
+        src_rel = Path("docs/reference/suppliers/AcmeCells/schematic.pdf")
         src = repo_root / src_rel
         src.parent.mkdir(parents=True, exist_ok=True)
         src.write_bytes(b"%PDF-1.4 fake")

@@ -530,7 +530,7 @@ from qdrant_client import QdrantClient
 c = QdrantClient(url='http://localhost:6333')
 paths = set()
 for coll in [x.name for x in c.get_collections().collections]:
-    if not coll.startswith('proj-a') and not coll.startswith('ET'):
+    if not coll.startswith('proj-a'):
         continue
     if coll.endswith('_visual'):
         continue

@@ -39,15 +39,15 @@ Two facts make the lever clear:
 
    | gold doc | title-stem present in | chunks |
    |---|---|---|
-   | SAFETY-MCU-MESSAGES | 0 / 12 | |
+   | SENSOR-HUB-MESSAGES | 0 / 12 | |
    | TIMING_ARCHITECTURE | 0 / 10 | |
    | connector-map | 1 / 36 | |
    | power-architecture | 1 / 16 | |
    | FSM_DESIGN | 0 / 19 (no H1) | |
 
-   A query like *"Safety MCU CAN message IDs"* must match a chunk literally about *"0x220 Safety Status Frame"* — which never says "Safety MCU". The dense vector encodes the frame, not the doc.
+   A query like *"Sensor hub CAN message IDs"* must match a chunk literally about *"0x220 Hub Status Frame"* — which never says "Sensor hub". The dense vector encodes the frame, not the doc.
 
-First-stage recall@50 is fused **0.952** / full **0.984**: every gold doc except the OCR-pending `kingpin` patent (US-11965795 → #38) **is in the corpus and retrievable deep**. This is a representation/ranking problem, not a "content missing" one — exactly what a contextual header addresses.
+First-stage recall@50 is fused **0.952** / full **0.984**: every gold doc except the OCR-pending `latch` patent (US-00000001 → #38) **is in the corpus and retrievable deep**. This is a representation/ranking problem, not a "content missing" one — exactly what a contextual header addresses.
 
 ## Goals / Non-goals
 

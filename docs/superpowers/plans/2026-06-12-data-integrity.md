@@ -1253,7 +1253,7 @@ to validate pre-release).
 - [ ] **Step 4: Re-run the 62-query eval** — hybrid-only and reranked
   (`OMP_NUM_THREADS=1`, rerank block per the config comment). Expect at
   minimum: ci/README and the pcb query flip to hits (reranked ≥ 56/62,
-  recall@5 ≥ 0.90). US-11965795 remains a miss (honest, flagged). Record both
+  recall@5 ≥ 0.90). US-00000001 remains a miss (honest, flagged). Record both
   runs in `.carta/eval/RESULTS.md` with a dated section attributing deltas to
   the v0.11.0 repair.
 - [ ] **Step 5: Issue bookkeeping** — comment on #19 with the investigation

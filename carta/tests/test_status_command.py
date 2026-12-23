@@ -287,9 +287,9 @@ def test_format_current_color_emits_ansi():
 
 def test_home_path_respects_directory_boundary(monkeypatch):
     import pathlib
-    monkeypatch.setattr(status.Path, "home", lambda: pathlib.Path("/home/ian"))
-    assert status._home_path("/home/ian/proj") == "~/proj"
-    assert status._home_path("/home/ian-backup/proj") == "/home/ian-backup/proj"
+    monkeypatch.setattr(status.Path, "home", lambda: pathlib.Path("/home/someone"))
+    assert status._home_path("/home/someone/proj") == "~/proj"
+    assert status._home_path("/home/someone-backup/proj") == "/home/someone-backup/proj"
 
 
 class TestNoTextContentBucket:

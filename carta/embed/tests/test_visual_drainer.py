@@ -515,7 +515,7 @@ def test_drain_sort_key_orders_flagged_then_triage_then_fifo():
     triage = ["docs/reference/suppliers/"]
     flagged = ("p1", {"current_path": "docs/z.pdf", "priority": "high",
                       "deep_scan_requested_at": "2026-07-29T00:00:00+00:00"})
-    supplier = ("p2", {"current_path": "docs/reference/suppliers/CTS/a.pdf"})
+    supplier = ("p2", {"current_path": "docs/reference/suppliers/AcmeCells/a.pdf"})
     other = ("p3", {"current_path": "docs/a.pdf"})
     items = [other, supplier, flagged]
     items.sort(key=lambda it: _drain_sort_key(it, triage))

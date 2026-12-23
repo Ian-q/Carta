@@ -579,7 +579,7 @@ def _plain(s):
 def _running_status(**over):
     base = {
         "schema": 1, "phase": "running", "host": "h", "pid": 123,
-        "total": 47, "current_idx": 24, "current_file": "EN_UM_N32WB03x.pdf",
+        "total": 47, "current_idx": 24, "current_file": "EN_UM_MCU-X100.pdf",
         "current_file_started_at": 1000.0, "updated_at": 1000.0,
         "started_at": 0.0, "finished_at": None,
         "embedded": 23, "skipped": 1, "errors": 0, "chunks": 2334,
@@ -636,10 +636,10 @@ def test_resolve_failed_flash():
 def test_format_running_plain():
     st = _running_status()
     out = sl.format_segment(st, "running", now=1000.0 + 19 * 60, color=False)
-    assert out == "⠋ carta 24/47  EN_UM_N32WB03x.pdf  19m" or out.startswith("⠋ carta 24/47")
+    assert out == "⠋ carta 24/47  EN_UM_MCU-X100.pdf  19m" or out.startswith("⠋ carta 24/47")
     # spinner frame varies with now; assert the stable parts:
     assert "carta 24/47" in out
-    assert "EN_UM_N32WB03x.pdf" in out
+    assert "EN_UM_MCU-X100.pdf" in out
     assert "19m" in out
 
 

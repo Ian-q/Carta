@@ -29,7 +29,7 @@ three misses are wholly or partly dilution —
 
 | Query | expected doc | note |
 |---|---|---|
-| SAFETY-MCU-MESSAGES | `docs/CAN/SAFETY-MCU-MESSAGES.md` | text-fused ~#34 → absent from the merged pool |
+| SENSOR-HUB-MESSAGES | `docs/CAN/SENSOR-HUB-MESSAGES.md` | text-fused ~#34 → absent from the merged pool |
 | TIMING_ARCHITECTURE | telemetry timing doc | text rank survives single-collection, lost after merge |
 | connector-map | `docs/hardware/vcu/connector-map.md` | text #18 → merged #35 |
 

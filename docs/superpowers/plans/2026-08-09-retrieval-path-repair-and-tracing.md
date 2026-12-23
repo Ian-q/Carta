@@ -411,8 +411,8 @@ from pathlib import Path
 from carta.config import load_config, find_config
 from carta.embed.pipeline import run_search
 cfg = load_config(find_config(Path.cwd()))
-for q in ["trailer axle load rating", "brake controller wiring", "suspension mount",
-          "torsion axle specifications", "wire gauge for lights"]:
+for q in ["pump housing load rating", "relay controller wiring", "sensor bracket mount",
+          "gear shaft specifications", "wire gauge for lights"]:
     print([h["source"] for h in run_search(q, cfg)], "|", q)
 PY
 ```
@@ -737,7 +737,7 @@ def test_format_trace_reports_stages_for_matching_doc():
 
 
 def test_format_trace_says_not_retrieved_when_absent():
-    out = trace.format_trace([], "US-11965795", "kingpin", ["proj-a_doc"])
+    out = trace.format_trace([], "US-00000001", "latch", ["proj-a_doc"])
     assert "not retrieved" in out.lower()
 ```
 
@@ -980,7 +980,7 @@ Expected: PASS, full suite.
 
 ```bash
 cd ~/work/proj-a && \
-  echo '{"prompt":"torsion axle specifications"}' | \
+  echo '{"prompt":"gear shaft specifications"}' | \
   PYTHONPATH=~/dev/carta python3 -m carta.hook.hook ; echo "exit=$?"
 cat .carta/traces/hook-*.jsonl | tail -1
 ```

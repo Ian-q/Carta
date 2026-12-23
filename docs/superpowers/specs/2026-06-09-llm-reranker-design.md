@@ -18,7 +18,7 @@ pool — `recall@50 = 1.000` — but several land too low for top-5:
 
 | Query | rank |
 |---|---:|
-| Safety MCU CAN message IDs and heartbeat frames | 33 |
+| Sensor hub CAN message IDs and heartbeat frames | 33 |
 | telemetry timing architecture and rates | 43 |
 | VCU connector pinout and connector map | 18 |
 | virtual load cell estimation | 8 |

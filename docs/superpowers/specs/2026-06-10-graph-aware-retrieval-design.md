@@ -19,7 +19,7 @@ The 5 residual misses all rank too deep to be *seen* by the reranker:
 
 | Query | expected doc | rank | reachable via `related:` |
 |---|---|---:|---|
-| Safety MCU CAN message IDs and heartbeat frames | `docs/CAN/SAFETY-MCU-MESSAGES.md` | 33 | `MESSAGE_FLOW.md` (top hit) → forward edge to it |
+| Sensor hub CAN message IDs and heartbeat frames | `docs/CAN/SENSOR-HUB-MESSAGES.md` | 33 | `MESSAGE_FLOW.md` (top hit) → forward edge to it |
 | telemetry timing architecture and rates | `docs/telemetry/*` | 43 | dense bidirectional telemetry cluster |
 | VCU connector pinout and connector map | `docs/hardware/vcu/connector-map.md` | 18 | **backlink only** — its own `related:` is empty |
 | virtual load cell estimation | (load-cell doc) | 8 | in-pool, below top-5 |
@@ -55,7 +55,7 @@ Two facts shape the design:
   frontmatter walk), so no separate interactive `carta init` prompt is added. Fail-open — any
   graph error returns today's behaviour unchanged.
 - **Measurable:** re-run `proj-a.yaml` with graph on + LLM rerank on; success = the rank-33
-  (Safety MCU) and rank-43 (telemetry) docs reaching top-5, `recall@5` > 0.750.
+  (Sensor hub) and rank-43 (telemetry) docs reaching top-5, `recall@5` > 0.750.
 
 **Non-goals**
 - Auto-rewriting `related:` frontmatter to canonical paths (the audit *reports*; the linking
@@ -169,7 +169,7 @@ Pure-function / mocked-Qdrant tests, no live model:
 - Cache: second call within the same mtime window does not re-parse (assert via a parse counter).
 
 Live eval (manual, not CI): `carta eval .carta/eval/proj-a.yaml -k 5` with `graph.enabled: true`
-+ `rerank.backend: llm` vs the 0.750 phase-1 baseline. Success = Safety-MCU (was rank 33) and the
++ `rerank.backend: llm` vs the 0.750 phase-1 baseline. Success = Sensor-hub (was rank 33) and the
 telemetry doc (was rank 43) in top-5; `recall@5` > 0.750.
 
 ## Open questions (resolve in plan)
