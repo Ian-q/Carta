@@ -68,6 +68,10 @@ def _add_import_claude_mem_parser(ssub) -> None:
                     help="Also embed each observation's narrative (larger index)")
     mp.add_argument("--include-sensitive", action="store_true",
                     help="Include observations claude-mem typed 'sensitive'")
+    mp.add_argument("--include-other-checkouts", action="store_true",
+                    help="Also import sessions whose recorded cwd is outside this repo "
+                         "and its worktrees (skipped by default: another checkout can "
+                         "share the project name; use for a repo that has moved)")
     mp.add_argument("--purge", action="store_true",
                     help="Delete every previously imported record instead of importing")
     mp.add_argument("--dry-run", action="store_true",

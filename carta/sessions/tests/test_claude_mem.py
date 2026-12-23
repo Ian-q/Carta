@@ -433,3 +433,45 @@ def test_cli_missing_db_exits_1(project, monkeypatch, capsys):
                "--dry-run"], monkeypatch)
     assert e.value.code == 1
     assert "not found" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Sessions recorded in another checkout are not imported (cross-project leak)
+# ---------------------------------------------------------------------------
+
+def _add_foreign_namesake(env):
+    """A different checkout that happens to share the project's name."""
+    other = env["tmp"] / "elsewhere" / "widgets"
+    other.mkdir(parents=True)
+    db = sqlite3.connect(env["db"])
+    t = ms(2026, 8, 5)
+    _session(db, "mem-namesake", "cc-namesake", "widgets", t, cwd=str(other))
+    _prompt(db, "cc-namesake", 1, "Secret plans of the unrelated namesake repo", t)
+    _obs(db, "mem-namesake", "widgets", t + 1000, "Namesake observation")
+    db.commit()
+    db.close()
+    return other
+
+
+def test_session_whose_cwd_is_outside_the_repo_is_not_imported(env):
+    _add_foreign_namesake(env)
+    s = _run(env, transcripts_dir=env["tdir"])
+    texts = " ".join(str(p.payload) for p in _points(env))
+    assert "namesake" not in texts.lower()
+    assert s["skipped_other_checkout"] == 1
+    # sessions with no cwd (placed by project name) and in-repo cwds still import
+    assert "Pump duty cycle" in texts and "Telemetry frame drops" in texts
+
+
+def test_include_other_checkouts_opts_back_in(env):
+    _add_foreign_namesake(env)
+    s = _run(env, transcripts_dir=env["tdir"], include_other_checkouts=True)
+    texts = " ".join(str(p.payload) for p in _points(env))
+    assert "namesake" in texts.lower()
+    assert s["skipped_other_checkout"] == 0
+
+
+def test_dry_run_counts_other_checkout_sessions(env):
+    _add_foreign_namesake(env)
+    s = _run(env, transcripts_dir=env["tdir"], dry_run=True)
+    assert s["skipped_other_checkout"] == 1
