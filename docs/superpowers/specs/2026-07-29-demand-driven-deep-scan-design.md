@@ -2,14 +2,14 @@
 
 **Date:** 2026-07-29
 **Status:** Approved (brainstormed with Ian, session "carta updates")
-**Motivating failure:** the fuse case study, below.
+**Motivating failure:** the dark-schematic case study, below.
 
 ## Case study — why this exists
 
-proj-a's supplier wiring schematic (`docs/reference/suppliers/AcmeCells/wiring-schematic-v1.3.pdf`) draws an inline `FUSE 30A` element between two sensor branches. On 2026-07-29 an agent needed exactly that fact, and every retrieval layer missed:
+A supplier wiring schematic in proj-a (`docs/reference/suppliers/AcmeCells/wiring-schematic-v1.3.pdf`) draws an inline `FUSE 30A` element between two sensor branches. On 2026-07-29 an agent needed exactly that fact, and every retrieval layer missed:
 
 - The PDF is vector line art with outline text — `page.get_text()` returns ~0 chars, so a text-layer grep concluded (wrongly) that no fuse element exists.
-- Carta had the file `status: embedded` but as **1 chunk** (the "AcmeCells" title block), `visual_pages: 0`, `spec_summary: null`.
+- Carta had the file `status: embedded` but as **1 chunk** (the supplier title block), `visual_pages: 0`, `spec_summary: null`.
 - Three stacked causes:
   1. The file's last two sidecar generations were written by **repair/restore** runs, which skip page classification and never write `visual_pending` (`carta/embed/pipeline.py:375-389` fail-closed path) — the file is invisible to the visual drain.
   2. The project-wide **visual queue backlog** (1,899 pages / 141 files at the 2026-07-11 full run) was drained once for a few minutes and never finished.
@@ -47,7 +47,7 @@ New sidecar fields (absent = defaults):
 ```yaml
 priority: high            # only ever "high"; absent means normal
 deep_scan: requested      # requested | done
-deep_scan_reason: "fuse topology question missed 2026-07-29"
+deep_scan_reason: "topology question missed 2026-07-29"
 deep_scan_requested_at: "2026-07-29T08:10:00+00:00"
 ```
 
@@ -112,11 +112,11 @@ Drain remains resumable via the existing checkpoint (`carta/vision/router.py:31-
 
 ### Component 6 — proj-a rollout (end-to-end validation)
 
-1. Flag the five known-dark supplier drawings: wiring schematic, assembly drawing, drive-unit outline drawing (`outline-drawing-a1.pdf`), PCU outline (`PN-000001`), PN-000003 MCU manual.
-2. Claude authors the wiring schematic extraction first (already read this session — inline 30A fuse between the two sensor branches, relay/connector elements, sense taps).
+1. Flag the five known-dark supplier drawings: two vendor schematics, an assembly drawing, a scanned outline drawing, and a scanned controller manual.
+2. Claude authors the wiring-schematic extraction first (already read this session — the inline fuse between the two sensor branches, relay and connector elements, sense taps).
 3. Set proj-a config: `enrichment.repo_visible: true`, `visual_triage_paths: ["docs/reference/suppliers/"]`.
 4. Embed; verify `carta search "fuse between sensor branches"` surfaces the schematic via its enrichment.
-5. Correct the wrong "fuse placement is unconfirmed" caveat on a proj-a issue.
+5. Correct the wrong "fuse placement is unconfirmed" caveat on the proj-a issue that asked.
 
 ## Error handling
 
@@ -129,7 +129,7 @@ Drain remains resumable via the existing checkpoint (`carta/vision/router.py:31-
 
 - **Unit:** repair-path re-queue writes `visual_pending`; `_mark_or_collect_visual_pages` ignores `colpali_scoped_paths`; flag CLI set/list/clear round-trip; drain ordering (flagged → triage → FIFO); vector-CAD signature classification; tiling geometry (coverage + overlap); enrichment staleness on source-hash change.
 - **Integration:** fixture vector-PDF (synthetic CAD sheet with an outline-text label) goes dark under the old path and retrievable under the new one.
-- **Eval:** add retrieval cases to `carta eval` — "fuse between sensor branches", "drive-unit bolt circle" — recall must hit the schematic/enrichment. Regression-guards this failure class.
+- **Eval:** add retrieval cases to `carta eval` — "fuse between sensor branches", "mounting bolt circle" — recall must hit the schematic/enrichment. Regression-guards this failure class.
 
 ## Implementation order
 

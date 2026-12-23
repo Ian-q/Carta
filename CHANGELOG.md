@@ -13,6 +13,10 @@ All notable changes to **carta-cc** are documented here. The format is loosely b
 - **Embed induction honours `excluded_paths`.** Auto-induction ignored the config's exclusions, so an excluded Office lock file (`~$book.xlsx`) was inducted and failed with "File is not a zip file". Induction now uses the scanner's exclusion rule, and junk names — `~$*`, `.~lock*`, `._*`, `.DS_Store`, `Thumbs.db` — plus `.worktrees/` are always excluded, even when a config's `excluded_paths` (which replaces the defaults) omits them. This applies to `carta scan` and the graph too.
 - **One exclusion rule.** `scanner.is_excluded` now delegates to `graph.paths.is_excluded_rel` instead of keeping a second copy with its own always-excluded list.
 
+### Changed
+
+- **Docs and tests: private examples replaced with fictional ones.** Some design notes, plans and test fixtures still used names from the private corpora Carta is tested on; they now use invented names. No behaviour change.
+
 ## [0.20.0] — 2026-12-22
 
 **`carta embed` keeps the index current, and search shows the passage that answers.** Plain `carta embed` now re-embeds files whose content changed since they were embedded; before, only the MCP tool did, and sidecars written by the batch path had no hash, so their changes were never seen. Search results now carry the runner-up chunks of each file as passages, which lifted hit@5 from 0.40 to 0.55 on a 20-query recall set with hit@1 unchanged. Session memory can import claude-mem history that predates the transcripts.

@@ -135,10 +135,10 @@ def repo(tmp_path):
 
 
 def test_flag_sets_fields_and_stub_for_unembedded(repo):
-    sc = flag_file(repo, CFG, Path("docs/reference/note.md"), "fuse miss 2026-07-29")
+    sc = flag_file(repo, CFG, Path("docs/reference/note.md"), "topology miss 2026-07-29")
     assert sc["priority"] == "high"
     assert sc["deep_scan"] == "requested"
-    assert sc["deep_scan_reason"] == "fuse miss 2026-07-29"
+    assert sc["deep_scan_reason"] == "topology miss 2026-07-29"
     assert sc["deep_scan_requested_at"]
     on_disk = read_sidecar(sidecar_path(repo / "docs/reference/note.md", repo))
     assert on_disk["priority"] == "high"
@@ -807,7 +807,7 @@ git commit -m "feat(vision): deep tiled two-prompt extraction for flagged/vector
 
 **Files (proj-a repo, `~/work/proj-a`):**
 - Modify: `.carta/config.yaml` (add under `embed:`: `visual_triage_paths: ["docs/reference/suppliers/"]` and `enrichment: {repo_visible: true, suffix: ".extraction.md"}`)
-- Create: `docs/reference/suppliers/AcmeCells/wiring-schematic-v1.3.pdf.extraction.md` (Claude-authored; content per spec Component 4: title block, element inventory with verbatim + translated labels, topology statements incl. **inline 30A fuse between the two sensor branches**, relay/connector elements, sense taps, page anchors), `.carta/eval.yaml`
+- Create: `docs/reference/suppliers/AcmeCells/wiring-schematic-v1.3.pdf.extraction.md` (Claude-authored; content per spec Component 4: title block, element inventory with verbatim + translated labels, topology statements incl. **the inline 30A fuse between the two sensor branches**, relay/connector elements, sense taps, page anchors), `.carta/eval.yaml`
 - proj-a lands repo files via branch + PR (repo convention).
 
 - [ ] **Step 1:** `pipx upgrade carta-cc` (or install from the feature branch) so the new CLI is live; `carta doctor` clean.
@@ -818,11 +818,11 @@ git commit -m "feat(vision): deep tiled two-prompt extraction for flagged/vector
 carta flag "docs/reference/suppliers/AcmeCells/wiring-schematic-v1.3.pdf" --reason "fuse topology question missed 2026-07-29"
 carta flag "docs/reference/suppliers/AcmeCells/assembly-v1.1.pdf" --reason "ground stud + fuse location callouts, vector CAD"
 carta flag "docs/reference/suppliers/SupplierA/drive-unit/outline-drawing-a1.pdf" --reason "bolt circle geometry, scanned drawing"
-carta flag "docs/reference/suppliers/SupplierA/charger/outline-drawing.pdf" --reason "PCU mounting outline, image-only scan"
+carta flag "docs/reference/suppliers/SupplierA/charger/outline-drawing.pdf" --reason "mounting outline, image-only scan"
 carta flag "docs/reference/suppliers/SupplierA/controller/user-manual-v1.pdf" --reason "torque specs live here, scanned manual"
 ```
 
-(Verify each path with `ls` first; the PN filename above must be corrected to the actual on-disk name.)
+(Verify each path with `ls` first; the file names above are placeholders for the actual on-disk names.)
 - [ ] **Step 4:** Author the wiring-schematic extraction doc; `carta embed "docs/reference/suppliers/AcmeCells/wiring-schematic-v1.3.pdf.extraction.md"`; confirm the source sidecar gained `enrichment_path`/`enrichment_source_hash` and `deep_scan: done`.
 - [ ] **Step 5:** Create `.carta/eval.yaml`:
 
@@ -832,12 +832,12 @@ queries:
   - q: "which element sits between the two sensor branches"
     expect: ["wiring-schematic", "extraction"]
   - q: "drive unit mounting bolt circle diameter"
-    expect: ["0000000", "drive-unit"]
+    expect: ["outline-drawing-a1", "drive-unit"]
 ```
 
 Run `carta eval .carta/eval.yaml` — the fuse query must hit.
 - [ ] **Step 6:** Overnight drain: `carta embed --visual` (repeat nightly; resumable per-page). Flagged five drain first, then `docs/reference/suppliers/**`.
-- [ ] **Step 7:** `carta search "inline fuse between sensor branches"` — the extraction/schematic must rank top-3. Then amend a proj-a issue's comment (the "fuse placement is a repo inference" caveat → confirmed, with the extraction doc as citation) and commit the proj-a files via branch + PR.
+- [ ] **Step 7:** `carta search "inline fuse between sensor branches"` — the extraction/schematic must rank top-3. Then amend the proj-a issue comment that asked (the "fuse placement is a repo inference" caveat → confirmed, with the extraction doc as citation) and commit the proj-a files via branch + PR.
 
 ---
 
