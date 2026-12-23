@@ -7,6 +7,18 @@ import os
 import yaml
 
 
+@pytest.fixture(autouse=True)
+def _isolate_home(tmp_path_factory, monkeypatch):
+    """Point HOME and Path.home() at a throwaway dir for every test here.
+
+    run_bootstrap removes plugin dirs under ~/.claude/plugins and installs
+    skills into ~/.claude/skills; no test may touch the developer's real ones.
+    """
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+
+
 def _mock_passing_preflight():
     """Return a context manager that mocks PreflightChecker with all passing results."""
     from carta.install.preflight import PreflightResult, PreflightCheck
@@ -268,22 +280,61 @@ def test_register_hooks_sets_executable_and_does_not_write_claude_settings(tmp_p
 # Plugin cache cleanup tests (MCP-07)
 # ---------------------------------------------------------------------------
 
-def test_remove_plugin_cache_removes_both_paths(tmp_path):
-    """_remove_plugin_cache() removes both known cache dirs and returns True."""
+@pytest.fixture
+def fake_home():
+    """The throwaway home that ``_isolate_home`` installed for this test."""
+    return Path.home()
+
+
+def test_remove_plugin_cache_removes_legacy_v01_path(fake_home):
+    """_remove_plugin_cache() removes the v0.1.x ~/.claude/plugins/carta dir."""
     from carta.install.bootstrap import _remove_plugin_cache
 
-    # Create both cache dirs
-    path_a = tmp_path / ".claude/plugins/carta"
-    path_b = tmp_path / ".claude/plugins/cache/carta-cc"
-    path_a.mkdir(parents=True)
-    path_b.mkdir(parents=True)
+    legacy = fake_home / ".claude/plugins/carta"
+    legacy.mkdir(parents=True)
 
-    with patch("carta.install.bootstrap.Path.home", return_value=tmp_path):
-        result = _remove_plugin_cache()
+    assert _remove_plugin_cache() is True
+    assert not legacy.exists()
 
-    assert result is True
-    assert not path_a.exists()
-    assert not path_b.exists()
+
+def test_remove_plugin_cache_keeps_installed_plugin(fake_home):
+    """The marketplace plugin's cache is the live plugin (hooks, skills, MCP): never delete it."""
+    import json
+    from carta.install.bootstrap import _remove_plugin_cache
+
+    install = fake_home / ".claude/plugins/cache/carta-cc/carta-cc/0.20.0"
+    (install / ".claude-plugin").mkdir(parents=True)
+    (install / ".claude-plugin/plugin.json").write_text('{"name": "carta-cc"}')
+    (install / "hooks").mkdir()
+    (install / "hooks/hooks.json").write_text("{}")
+    (fake_home / ".claude/plugins/installed_plugins.json").write_text(json.dumps({
+        "version": 2,
+        "plugins": {"carta-cc@carta-cc": [{"installPath": str(install), "version": "0.20.0"}]},
+    }))
+
+    assert _remove_plugin_cache() is True
+    assert (install / "hooks/hooks.json").is_file()
+    assert (install / ".claude-plugin/plugin.json").is_file()
+
+
+def test_run_bootstrap_keeps_installed_plugin(fake_home, tmp_path):
+    """End to end: `carta init` after installing the plugin leaves the plugin in place."""
+    from carta.install.bootstrap import run_bootstrap
+
+    install = fake_home / ".claude/plugins/cache/carta-cc/carta-cc/0.20.0"
+    install.mkdir(parents=True)
+    (install / "marker").write_text("live")
+    project = tmp_path / "proj"
+    project.mkdir()
+
+    with _mock_passing_preflight(), \
+         patch("carta.install.bootstrap._create_qdrant_collections", return_value=True):
+        try:
+            run_bootstrap(project, skip_skills=True)
+        except SystemExit as e:  # init must not abort over the live plugin
+            raise AssertionError(f"carta init aborted with {e.code}") from e
+
+    assert (install / "marker").read_text() == "live"
 
 
 def test_remove_plugin_cache_noop_when_absent(tmp_path):
@@ -300,7 +351,7 @@ def test_remove_plugin_cache_assertion_on_residue(tmp_path, capsys):
     """_remove_plugin_cache() returns False and prints error when residue remains."""
     from carta.install.bootstrap import _remove_plugin_cache
 
-    # Create one cache dir
+    # Create the legacy cache dir
     path_a = tmp_path / ".claude/plugins/carta"
     path_a.mkdir(parents=True)
 

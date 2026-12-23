@@ -4,6 +4,10 @@ All notable changes to **carta-cc** are documented here. The format is loosely b
 
 ## [Unreleased]
 
+### Fixed
+
+- **`carta init` no longer deletes the installed Carta plugin.** Init removed `~/.claude/plugins/cache/carta-cc/`, a cleanup meant for v0.1.x, which hand-wrote its skills there. That directory is now where Claude Code installs the `carta-cc` plugin, so installing the plugin and then running `/carta-init` deleted its hooks, skills and MCP config, and init aborted when it could not. Init now removes only the v0.1.x `~/.claude/plugins/carta/` and leaves the plugin cache to Claude Code. If init removed your plugin, reinstall it with `/plugin install carta-cc@carta-cc`.
+
 ## [0.20.0] — 2026-12-22
 
 **`carta embed` keeps the index current, and search shows the passage that answers.** Plain `carta embed` now re-embeds files whose content changed since they were embedded; before, only the MCP tool did, and sidecars written by the batch path had no hash, so their changes were never seen. Search results now carry the runner-up chunks of each file as passages, which lifted hit@5 from 0.40 to 0.55 on a 20-query recall set with hit@1 unchanged. Session memory can import claude-mem history that predates the transcripts.
