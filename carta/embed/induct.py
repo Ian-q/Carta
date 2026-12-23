@@ -9,6 +9,7 @@ import yaml
 
 from carta.config import collection_name, collection_for_doc_type
 from carta.embed.filetypes import MARKDOWN_SUFFIXES, SPREADSHEET_SUFFIXES
+from carta.embed.sidecar_walk import iter_sidecar_files
 
 
 # Map parent directory names to doc_type values
@@ -206,9 +207,7 @@ def iter_canonical_sidecars(repo_root: Path) -> Iterator[tuple[Path, dict]]:
     otherwise produce phantom duplicate entries in any sidecar scan.
     """
     sidecars_root = repo_root / ".carta" / "sidecars"
-    if not sidecars_root.exists():
-        return
-    for sc_path in sidecars_root.rglob("*.embed-meta.yaml"):
+    for sc_path in iter_sidecar_files(repo_root):
         data = read_sidecar(sc_path)
         if not isinstance(data, dict):
             continue

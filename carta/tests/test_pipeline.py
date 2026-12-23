@@ -920,6 +920,7 @@ class TestMigrateSidecars:
         repo_root, cfg = temp_repo
         docs = repo_root / "docs"
         docs.mkdir()
+        (docs / "chip.pdf").write_bytes(b"%PDF")
         old = docs / "chip.embed-meta.yaml"
         old.write_text("slug: chip\nstatus: pending\ncurrent_path: docs/chip.pdf\n")
 
@@ -943,8 +944,9 @@ class TestMigrateSidecars:
         repo_root, cfg = temp_repo
         docs = repo_root / "docs"
         docs.mkdir()
-        (docs / "a.embed-meta.yaml").write_text("slug: a\nstatus: pending\n")
-        (docs / "b.embed-meta.yaml").write_text("slug: b\nstatus: pending\n")
+        for stem in ("a", "b"):
+            (docs / f"{stem}.md").write_text(f"# {stem}\n")
+            (docs / f"{stem}.embed-meta.yaml").write_text(f"slug: {stem}\nstatus: pending\n")
 
         count = migrate_sidecars(repo_root)
 
@@ -954,6 +956,7 @@ class TestMigrateSidecars:
         repo_root, cfg = temp_repo
         nested = repo_root / "docs" / "manuals" / "sub"
         nested.mkdir(parents=True)
+        (nested / "spec.pdf").write_bytes(b"%PDF")
         old = nested / "spec.embed-meta.yaml"
         old.write_text("slug: spec\nstatus: pending\n")
 
@@ -974,17 +977,18 @@ class TestMigrateSidecars:
         canonical = canonical_dir / "chip.embed-meta.yaml"
         canonical.write_text("slug: chip\nstatus: embedded\ngeneration: 3\n")
 
-        # Stale co-located copy (old, pending)
+        # Stale co-located copy (old, pending) beside its source
+        (docs / "chip.pdf").write_bytes(b"%PDF")
         stale = docs / "chip.embed-meta.yaml"
         stale.write_text("slug: chip\nstatus: pending\ngeneration: 0\n")
 
-        migrate_sidecars(repo_root)
+        assert migrate_sidecars(repo_root) == 0
 
         # Canonical should be unchanged
         assert yaml.safe_load(canonical.read_text())["status"] == "embedded"
         assert yaml.safe_load(canonical.read_text())["generation"] == 3
-        # Stale co-located copy should be gone
-        assert not stale.exists()
+        # The migration never deletes: the co-located copy is left in place
+        assert stale.exists()
 
 
 class TestDetectOrphanedSidecars:

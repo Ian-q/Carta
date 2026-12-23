@@ -21,6 +21,7 @@ import yaml
 from carta.embed.filetypes import EMBEDDABLE_SUFFIXES
 from carta.embed.lifecycle import compute_file_hash
 from carta.scanner.scanner import is_excluded
+from carta.embed.sidecar_walk import iter_sidecar_files
 
 
 def _build_sidecar_registry(repo_root: Path, cfg: dict) -> dict:
@@ -39,7 +40,7 @@ def _build_sidecar_registry(repo_root: Path, cfg: dict) -> dict:
     if not sidecars_root.exists():
         return registry
 
-    for sidecar_path in sidecars_root.rglob("*.embed-meta.yaml"):
+    for sidecar_path in iter_sidecar_files(repo_root):
         try:
             sidecar_data = yaml.safe_load(sidecar_path.read_text())
             if not sidecar_data or "sidecar_id" not in sidecar_data:
@@ -412,7 +413,7 @@ def detect_missing_source_sidecars(repo_root: Path, cfg: dict, sidecar_registry:
     sidecars_root = repo_root / ".carta" / "sidecars"
     if not sidecars_root.exists():
         return issues
-    for sc_path in sidecars_root.rglob("*.embed-meta.yaml"):
+    for sc_path in iter_sidecar_files(repo_root):
         try:
             sidecar_data = yaml.safe_load(sc_path.read_text())
         except Exception:
