@@ -918,7 +918,17 @@ def test_suggest_related_degrades_gracefully_when_qdrant_unavailable(tmp_path):
     doc.write_text("# Arch — some content\n")
     fm = {"related": []}
 
-    results = suggest_related_for_doc(doc, fm, tmp_path, _make_cfg_with_qdrant("http://localhost:19999"))
+    import httpx
+    from qdrant_client.http.exceptions import ResponseHandlingException
+
+    # Mocked, never a real socket: tests must not reach a real Qdrant or Ollama.
+    with patch("carta.scanner.scanner.QdrantClient") as mock_qc, \
+         patch("carta.scanner.scanner.get_embedding", return_value=[0.1] * 768), \
+         patch("carta.scanner.scanner.collection_name", return_value="test_doc"):
+        down = ResponseHandlingException(httpx.ConnectError("Connection refused"))
+        mock_qc.return_value.get_collection.side_effect = down
+        mock_qc.return_value.query_points.side_effect = down
+        results = suggest_related_for_doc(doc, fm, tmp_path, _make_cfg_with_qdrant("http://localhost:19999"))
     assert results == []
 
 
@@ -947,6 +957,8 @@ def test_suggest_related_returns_suggestions_above_threshold(tmp_path):
          patch("carta.scanner.scanner.collection_name", return_value="test_doc"):
         mock_qc.return_value.query_points.return_value = mock_result
         results = suggest_related_for_doc(doc, {}, tmp_path, cfg)
+        # Legacy unnamed-dense collection: Qdrant rejects `using=`, so it is omitted.
+        assert "using" not in mock_qc.return_value.query_points.call_args.kwargs
 
     assert len(results) == 1
     assert results[0]["suggested"] == "docs/CAN/TOPOLOGY.md"
@@ -1027,8 +1039,12 @@ def test_run_scan_includes_related_suggestions_key(tmp_path):
     }
     output_path = tmp_path / "scan-results.json"
 
+    import requests
+
     with patch("carta.scanner.scanner.get_current_git_hash", return_value="abc123"), \
-         patch("carta.scanner.scanner.get_file_last_commit_date", return_value=None):
+         patch("carta.scanner.scanner.get_file_last_commit_date", return_value=None), \
+         patch("carta.scanner.scanner.get_embedding",
+               side_effect=requests.ConnectionError("refused")):
         result = run_scan(tmp_path, cfg, output_path, reference_date=date(2026, 3, 18))
 
     assert "related_suggestions" in result
@@ -1133,3 +1149,148 @@ class TestSpreadsheetInduction:
         docs = {i["doc"] for i in issues}
         assert "docs/reference/data.xlsx" in docs
         assert "docs/reference/data.csv" in docs
+
+
+# ---------------------------------------------------------------------------
+# related suggestions on hybrid collections; narrowed error handling (#178)
+# ---------------------------------------------------------------------------
+
+
+def _hybrid_collection_info():
+    """A get_collection() result shaped like a named dense+sparse (hybrid) collection."""
+    info = MagicMock()
+    info.config.params.vectors = {"dense": MagicMock()}
+    info.config.params.sparse_vectors = {"bm25": MagicMock()}
+    return info
+
+
+def _unexpected(status: int):
+    import httpx
+    from qdrant_client.http.exceptions import UnexpectedResponse
+    return UnexpectedResponse(status, "err", b"boom", httpx.Headers())
+
+
+def test_suggest_related_queries_dense_lane_on_hybrid_collection(tmp_path):
+    """Named-vector collections need using='dense'; Qdrant 400s without it (#178)."""
+    (tmp_path / "docs").mkdir()
+    doc = tmp_path / "docs" / "FLOW.md"
+    doc.write_text("# Widget flow\n")
+
+    hit = MagicMock()
+    hit.score = 0.93
+    hit.payload = {"file_path": "docs/TOPOLOGY.md"}
+
+    def query_points(**kwargs):
+        if kwargs.get("using") != "dense":
+            raise _unexpected(400)
+        result = MagicMock()
+        result.points = [hit]
+        return result
+
+    with patch("carta.scanner.scanner.QdrantClient") as mock_qc, \
+         patch("carta.scanner.scanner.get_embedding", return_value=[0.1] * 768), \
+         patch("carta.scanner.scanner.collection_name", return_value="test_doc"):
+        mock_qc.return_value.get_collection.return_value = _hybrid_collection_info()
+        mock_qc.return_value.query_points.side_effect = query_points
+        results = suggest_related_for_all([doc], {"docs/FLOW.md": {}}, tmp_path, _make_cfg_with_qdrant())
+
+    assert [r["suggested"] for r in results] == ["docs/TOPOLOGY.md"]
+
+
+def test_suggest_related_unavailable_when_ollama_down(tmp_path):
+    """An unreachable embedding backend is benign: no suggestions, no exception,
+    and the scan stops asking after the first doc instead of retrying per doc."""
+    import requests
+
+    (tmp_path / "docs").mkdir()
+    docs = []
+    for name in ("A.md", "B.md"):
+        p = tmp_path / "docs" / name
+        p.write_text(f"# {name}\n")
+        docs.append(p)
+
+    stats: dict = {}
+    with patch("carta.scanner.scanner.QdrantClient"), \
+         patch("carta.scanner.scanner.get_embedding",
+               side_effect=requests.ConnectionError("refused")) as mock_embed, \
+         patch("carta.scanner.scanner.collection_name", return_value="test_doc"):
+        assert suggest_related_for_doc(docs[0], {}, tmp_path, _make_cfg_with_qdrant()) == []
+        mock_embed.reset_mock()
+        results = suggest_related_for_all(docs, {}, tmp_path, _make_cfg_with_qdrant(), stats=stats)
+
+    assert results == []
+    assert stats["related_suggest_check"] == "unavailable"
+    assert mock_embed.call_count == 1
+
+
+def test_suggest_related_unavailable_when_qdrant_down_or_collection_missing(tmp_path):
+    import httpx
+    from qdrant_client.http.exceptions import ResponseHandlingException
+
+    (tmp_path / "docs").mkdir()
+    doc = tmp_path / "docs" / "A.md"
+    doc.write_text("# A\n")
+
+    for err in (ResponseHandlingException(httpx.ConnectError("refused")), _unexpected(404)):
+        stats: dict = {}
+        with patch("carta.scanner.scanner.QdrantClient") as mock_qc, \
+             patch("carta.scanner.scanner.get_embedding", return_value=[0.1] * 768), \
+             patch("carta.scanner.scanner.collection_name", return_value="test_doc"):
+            mock_qc.return_value.get_collection.side_effect = err
+            mock_qc.return_value.query_points.side_effect = err
+            results = suggest_related_for_all([doc], {}, tmp_path, _make_cfg_with_qdrant(), stats=stats)
+        assert results == []
+        assert stats["related_suggest_check"] == "unavailable", err
+
+
+def test_suggest_related_real_failure_is_raised(tmp_path):
+    """A failure that is not 'backend down' must surface, not read as 'no suggestions'."""
+    (tmp_path / "docs").mkdir()
+    doc = tmp_path / "docs" / "A.md"
+    doc.write_text("# A\n")
+
+    with patch("carta.scanner.scanner.QdrantClient") as mock_qc, \
+         patch("carta.scanner.scanner.get_embedding", return_value=[0.1] * 768), \
+         patch("carta.scanner.scanner.collection_name", return_value="test_doc"):
+        mock_qc.return_value.query_points.side_effect = _unexpected(400)
+        with pytest.raises(Exception):
+            suggest_related_for_doc(doc, {}, tmp_path, _make_cfg_with_qdrant())
+
+
+def test_run_scan_reports_failed_related_suggestions(tmp_path, capsys):
+    """run_scan must not crash on a real suggestion failure, and must say it failed."""
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "A.md").write_text("---\nlast_reviewed: 2026-03-18\n---\n# A\n")
+    cfg = {"docs_root": "docs/", "excluded_paths": [], "stale_threshold_days": 30}
+
+    with patch("carta.scanner.scanner.get_current_git_hash", return_value="abc123"), \
+         patch("carta.scanner.scanner.get_file_last_commit_date", return_value=None), \
+         patch("carta.scanner.scanner.QdrantClient") as mock_qc, \
+         patch("carta.scanner.scanner.get_embedding", return_value=[0.1] * 768), \
+         patch("carta.scanner.scanner.collection_name", return_value="test_doc"):
+        mock_qc.return_value.query_points.side_effect = _unexpected(400)
+        result = run_scan(tmp_path, cfg, tmp_path / "scan-results.json",
+                          reference_date=date(2026, 3, 18))
+
+    assert result["related_suggestions"] == []
+    assert result["stats"]["related_suggest_check"] == "failed"
+    assert "related" in capsys.readouterr().err.lower()
+
+
+def test_run_scan_related_check_unavailable_when_backend_down(tmp_path):
+    import requests
+
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "A.md").write_text("---\nlast_reviewed: 2026-03-18\n---\n# A\n")
+    cfg = {"docs_root": "docs/", "excluded_paths": [], "stale_threshold_days": 30}
+
+    with patch("carta.scanner.scanner.get_current_git_hash", return_value="abc123"), \
+         patch("carta.scanner.scanner.get_file_last_commit_date", return_value=None), \
+         patch("carta.scanner.scanner.QdrantClient"), \
+         patch("carta.scanner.scanner.get_embedding",
+               side_effect=requests.ConnectionError("refused")), \
+         patch("carta.scanner.scanner.collection_name", return_value="test_doc"):
+        result = run_scan(tmp_path, cfg, tmp_path / "scan-results.json",
+                          reference_date=date(2026, 3, 18))
+
+    assert result["stats"]["related_suggest_check"] == "unavailable"
