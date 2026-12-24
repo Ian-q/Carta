@@ -163,3 +163,55 @@ def test_worktrees_flag_in_help():
     result = run_carta(["status", "--help"])
     assert result.returncode == 0
     assert "--worktrees" in result.stdout
+
+
+def _bare_with_worktrees(base, names):
+    """A bare repo at base/alpha.git with one linked worktree per name, each with a config."""
+    seed = base / "seed"
+    seed.mkdir(parents=True)
+    _git(seed, "init", "-q")
+    _git(seed, "commit", "-q", "--allow-empty", "-m", "init")
+    bare = base / "alpha.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(bare)],
+                   check=True, capture_output=True)
+    wts = []
+    for n in names:
+        wt = base / n
+        _git(bare, "worktree", "add", "-q", "-b", f"br-{n}", str(wt))
+        _project(wt, n)
+        wts.append(wt)
+    return bare, wts
+
+
+def test_worktree_layout_bare_repo_has_no_main(tmp_path):
+    bare, (a, b) = _bare_with_worktrees(tmp_path, ["a", "b"])
+    main, linked = status.worktree_layout(a)
+    assert main is None
+    assert [p.resolve() for p in linked] == [a.resolve(), b.resolve()]
+
+
+def test_bare_repo_worktrees_are_still_discovered(home, capsys):
+    # #117 regression: a bare repo has no main checkout to collapse under, so its
+    # worktrees must still be listed as their own rows, not dropped.
+    bare, (a, b) = _bare_with_worktrees(home / "src", ["a", "b"])
+    register_project(a, "a", "http://qdrant.example:6333")
+    doc = _run_json(capsys)
+    paths = sorted(r["path"] for r in doc["others"])
+    assert paths == sorted([str(a.resolve()), str(b.resolve())])
+    for r in doc["others"]:
+        assert "worktree_of" not in r
+
+
+def test_bare_repo_worktrees_discovered_from_inside_one(home, capsys, monkeypatch):
+    bare, (a, b) = _bare_with_worktrees(home / "src", ["a", "b"])
+    monkeypatch.chdir(a)
+    doc = _run_json(capsys)
+    assert doc["current"]["path"] == str(a.resolve())
+    assert [r["path"] for r in doc["others"]] == [str(b.resolve())]
+
+
+def test_current_worktree_names_its_main(home, capsys, monkeypatch):
+    repo, (wt0, _wt1) = _repo_with_worktrees(home, "alpha", 2)
+    monkeypatch.chdir(wt0)
+    doc = _run_json(capsys)
+    assert doc["current"]["worktree_of"] == str(repo.resolve())

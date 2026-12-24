@@ -1209,13 +1209,22 @@ def cmd_status(args):
         candidates.append((Path(key), entry, source))
 
     def _layout(root):
-        """Record root's worktrees; queue its main checkout and linked worktrees."""
+        """Record root's worktrees; queue its main checkout and linked worktrees.
+
+        A bare repository has no main checkout (``main is None``): its linked
+        worktrees are still queued (#117), as uncollapsed rows of their own.
+        """
+        root_key = _key(root)
+        if root_key is not None and (root_key in laid_out or root_key in parent_of):
+            return  # already covered by an earlier layout; skip the git spawn
         main, linked = status_mod.worktree_layout(root)
         main_key = _key(main) if main is not None else None
-        if main_key is None or main_key in laid_out:
+        if main_key is not None and main_key in laid_out:
             return
-        laid_out.add(main_key)
-        main_has_cfg = status_mod.read_project_config(main_key) is not None
+        if main_key is not None:
+            laid_out.add(main_key)
+        main_has_cfg = (main_key is not None
+                        and status_mod.read_project_config(main_key) is not None)
         if main_has_cfg:
             _add(main_key, None, "unregistered")
         for wt in linked:
@@ -1242,6 +1251,8 @@ def cmd_status(args):
         worktree_count[parent] = worktree_count.get(parent, 0) + 1
     if current is not None:
         current["worktrees"] = worktree_count.get(current_path, 0)
+        if current_path in parent_of:
+            current["worktree_of"] = parent_of[current_path]
 
     # Display order: each project, then (with --worktrees) its linked worktrees.
     ordered = []

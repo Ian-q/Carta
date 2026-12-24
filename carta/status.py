@@ -256,6 +256,9 @@ def worktree_layout(repo_root) -> tuple:
 def list_worktrees(repo_root) -> list:
     """Other git worktrees of ``repo_root`` that carry a .carta/config.yaml.
 
+    ``carta status`` now uses :func:`worktree_layout` (it needs the main/linked
+    split to collapse worktrees, #175); this flat list is kept as public API.
+
     Uses ``git worktree list --porcelain``; a non-git directory, a missing git,
     or a slow git yields []. ``repo_root`` itself is excluded.
     """
