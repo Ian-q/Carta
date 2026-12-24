@@ -1,6 +1,71 @@
+import os
 import sys
+from pathlib import Path
 
 import pytest
+
+# ---------------------------------------------------------------------------
+# Suite isolation (#186): no real network, no real Qdrant/Ollama, no reads or
+# writes of the developer's HOME, git config or update cache.
+# ---------------------------------------------------------------------------
+
+_NETGUARD_DIR = Path(__file__).resolve().parent / "testsupport" / "netguard"
+
+
+def pytest_configure(config):
+    """Install the network guard for the whole session, here and in children.
+
+    Session-wide rather than per-test so network calls made at import or
+    collection time are caught too. ``CARTA_TEST_ALLOW_NETWORK=1`` opts out (for
+    a deliberate local experiment; never set it in CI).
+    """
+    if os.environ.get("CARTA_TEST_ALLOW_NETWORK") == "1":
+        return
+    sys.path.insert(0, str(_NETGUARD_DIR))
+    import carta_netguard
+
+    carta_netguard.install()
+    # Python subprocesses (``python -m carta.cli``, hook scripts that run carta)
+    # import sitecustomize.py from this directory and install the same guard.
+    os.environ["CARTA_TEST_NETGUARD"] = "1"
+    existing = os.environ.get("PYTHONPATH")
+    os.environ["PYTHONPATH"] = (str(_NETGUARD_DIR) if not existing
+                                else f"{_NETGUARD_DIR}{os.pathsep}{existing}")
+
+
+_GITCONFIG = """\
+[user]
+\tname = Carta Test
+\temail = test@example.invalid
+[commit]
+\tgpgsign = false
+[tag]
+\tgpgsign = false
+"""
+
+
+@pytest.fixture(autouse=True)
+def isolate_user_machine(tmp_path_factory, monkeypatch):
+    """Point HOME, the XDG dirs and git's global config at a throwaway dir.
+
+    Nothing a test does may read or write the developer's ``~/.claude``,
+    ``~/.carta``, ``~/.config`` or global git config. Git gets an identity and
+    signing switched off, so ``git commit`` in a test repo never prompts for a
+    key or fails for want of ``user.email``. The passive PyPI update notice is
+    off (``CARTA_UPDATE_CHECK=0``); tests of it re-enable it themselves.
+    """
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    for var, sub in (("XDG_CONFIG_HOME", ".config"), ("XDG_CACHE_HOME", ".cache"),
+                     ("XDG_DATA_HOME", ".local/share"), ("XDG_STATE_HOME", ".local/state")):
+        d = home / sub
+        d.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setenv(var, str(d))
+    gitconfig = home / ".gitconfig"
+    gitconfig.write_text(_GITCONFIG)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("CARTA_UPDATE_CHECK", "0")
 
 
 @pytest.fixture(autouse=True)
@@ -16,52 +81,45 @@ def isolate_carta_home(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("CARTA_HOME", str(tmp_path_factory.mktemp("carta-home")))
 
 
-# Module cache backup for MCP test isolation
-_mcp_module_backup = {}
+class _OfflineBM25:
+    """Stand-in for fastembed's ``SparseTextEmbedding``: bag-of-words term counts over
+    hashed tokens, no download. Same interface the encoder in carta/embed/sparse.py uses."""
 
-@pytest.fixture(scope="function")
-def isolate_mcp_server():
-    """Clear FastMCP global state before each MCP-related test.
-    
-    FastMCP maintains global state (registered tools, hooks, etc.) that can
-    cause test isolation issues. This fixture removes cached server modules
-    to force a fresh import for each test.
-    
-    Usage: Add this fixture to MCP tests that need fresh state:
-        def test_something(isolate_mcp_server):
-            from carta.mcp.server import carta_search
-            ...
+    def __init__(self, model_name: str = ""):
+        self.model_name = model_name
+
+    @staticmethod
+    def _vec(text: str):
+        import hashlib
+        from types import SimpleNamespace
+        counts: dict[int, float] = {}
+        for w in text.lower().split():
+            i = int(hashlib.md5(w.encode()).hexdigest()[:6], 16)
+            counts[i] = counts.get(i, 0.0) + 1.0
+        idx = sorted(counts)
+        return SimpleNamespace(indices=idx, values=[counts[i] for i in idx])
+
+    def embed(self, texts):
+        return (self._vec(t) for t in texts)
+
+    def query_embed(self, texts):
+        return (self._vec(t) for t in texts)
+
+
+@pytest.fixture(autouse=True)
+def offline_bm25(monkeypatch):
+    """Never load the real BM25 model in tests (#180).
+
+    fastembed is a core dependency, so every install — CI included — creates hybrid
+    collections and encodes BM25 vectors. The real ``Qdrant/bm25`` model downloads from
+    the Hugging Face hub on first use; tests must not touch the network. Opt back in for
+    the real-model tests with CARTA_REAL_MODEL_TESTS=1.
     """
-    # Remove ALL cached modules in the carta.mcp package to force reimport
-    modules_to_clear = [
-        "carta.mcp.server",
-        "carta.mcp",
-    ]
-    # Also clear any carta submodules that might import from mcp
-    for mod in list(sys.modules.keys()):
-        if mod.startswith("carta.mcp"):
-            modules_to_clear.append(mod)
-    
-    # Clear the mocked mcp modules that test_mcp_server.py creates
-    for mod in ['mcp', 'mcp.server', 'mcp.server.fastmcp']:
-        if mod in sys.modules:
-            modules_to_clear.append(mod)
-    
-    modules_to_clear = list(set(modules_to_clear))  # dedupe
-    
-    # Backup and clear
-    for mod in modules_to_clear:
-        if mod in sys.modules:
-            _mcp_module_backup[mod] = sys.modules[mod]
-            del sys.modules[mod]
-    
-    yield
-    
-    # Restore modules after test (cleanup)
-    for mod in modules_to_clear:
-        if mod in _mcp_module_backup:
-            sys.modules[mod] = _mcp_module_backup[mod]
-            del _mcp_module_backup[mod]
+    import os
+    if os.environ.get("CARTA_REAL_MODEL_TESTS"):
+        return
+    from carta.embed import sparse
+    monkeypatch.setattr(sparse, "_model", lambda model_name: _OfflineBM25(model_name))
 
 
 @pytest.fixture

@@ -48,7 +48,7 @@ class GitRepo:
         proc = subprocess.run(
             ["git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
              "-c", "core.autocrlf=false", *args],
-            cwd=str(self.root), env=env, capture_output=True, text=True,
+            cwd=str(self.root), env=env, capture_output=True, text=True, timeout=120,
         )
         if proc.returncode != 0:
             raise RuntimeError(f"git {' '.join(args)} failed: {proc.stderr}")

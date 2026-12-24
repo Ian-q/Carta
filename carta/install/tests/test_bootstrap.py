@@ -689,3 +689,19 @@ def test_removal_hint_only_names_packaged_skills_with_packaged_content(
     assert "rm -r" not in out.replace(f"rm -r {skills / 'doc-audit'}", "")
     assert "evil" not in out
     assert (skills / "doc-search" / "SKILL.md").read_text() == "my own doc-search"
+
+
+def test_create_qdrant_collections_refuses_dense_only_without_fastembed(capsys):
+    """Without fastembed, init must not build dense-only collections for good (#180):
+    it creates nothing, says why, and reports failure."""
+    from unittest.mock import MagicMock
+    from carta.install.bootstrap import _create_qdrant_collections
+    client = MagicMock()
+    client.collection_exists.return_value = False
+    with patch("qdrant_client.QdrantClient", return_value=client), \
+         patch("carta.embed.embed._fastembed_available", return_value=False):
+        ok = _create_qdrant_collections("p", "http://localhost:6333")
+    assert not ok
+    client.create_collection.assert_not_called()
+    out = capsys.readouterr().out
+    assert "fastembed" in out

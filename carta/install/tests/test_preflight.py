@@ -459,3 +459,40 @@ class TestJudgeModelCheck:
         c = self._checker()._check_judge_model("Xenova/ms-marco-MiniLM-L-6-v2")
         assert c.status == "skip"
         assert "judge_backend: ollama" in c.message
+
+
+# ---------------------------------------------------------------------------
+# fastembed: hybrid search's BM25 lane (#180)
+# ---------------------------------------------------------------------------
+
+class TestFastembedCheck:
+    """Without fastembed new collections cannot be hybrid and hybrid search loses its BM25
+    lane. That must show as a failure in doctor/init, not pass unnoticed."""
+
+    def _checker(self):
+        from carta.install.preflight import PreflightChecker
+        return PreflightChecker(Path("/fake/repo"))
+
+    def test_fails_loudly_when_fastembed_cannot_be_imported(self, monkeypatch):
+        monkeypatch.setattr("carta.embed.embed._fastembed_available", lambda: False)
+        c = self._checker()._check_fastembed()
+        assert c.name == "fastembed"
+        assert c.status == "fail"
+        assert "hybrid" in c.message.lower()
+        assert "fastembed" in (c.suggestion or "")
+
+    def test_passes_when_fastembed_imports(self, monkeypatch):
+        monkeypatch.setattr("carta.embed.embed._fastembed_available", lambda: True)
+        assert self._checker()._check_fastembed().status == "pass"
+
+    def test_runs_as_part_of_the_models_phase(self, monkeypatch):
+        from carta.install.preflight import PreflightChecker
+        checker = PreflightChecker(Path("/fake/repo"))
+        monkeypatch.setattr(checker, "_check_judge_model",
+                            lambda m: __import__("carta.install.preflight", fromlist=["x"])
+                            .PreflightCheck(name="judge_model", status="skip", message="",
+                                            category="models"))
+        monkeypatch.setattr("carta.embed.embed._fastembed_available", lambda: False)
+        checker.checks = []
+        checker._phase3_models()
+        assert any(c.name == "fastembed" and c.status == "fail" for c in checker.checks)

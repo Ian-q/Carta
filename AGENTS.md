@@ -32,7 +32,7 @@ pip install -e .
 
 ## Project Structure
 
-- Python 3.10+ semantic memory sidecar for Claude Code (Qdrant vectors, Ollama embeddings)
+- Python 3.11+ semantic memory sidecar for Claude Code (Qdrant vectors, Ollama embeddings)
 - **CLI** (`carta <cmd>`, or `python -m carta <cmd>`): `init`, `scan`, `embed` (`--visual` / `--repair`), `search` (`--trace`), `focus`, `audit`, `doctor`, `eval`, `remember`, `status`, `statusline`, `export`, `import`, `update`
 - **MCP** (`carta-mcp`, stdio): `carta_search`, `carta_focus`, `carta_embed`, `carta_scan`, `carta_remember`
 - **Hook** (`carta-hook` + `carta/hooks/*.sh`): pre-prompt proactive recall, three-zone gate on the top hit — dense cosine below `low_threshold`→silent, else both lanes within `agree_rank`→inject, else→Ollama judge (legacy cosine thresholds still apply to non-hybrid collections); fail-open. Traces to `~/.carta/traces/<project>/`
@@ -61,7 +61,7 @@ Use absolute imports from package root. Avoid relative imports.
 ### Formatting
 - 4-space indentation
 - Line length: ~100 chars (not strictly enforced)
-- Python 3.10+ syntax (walrus operator acceptable)
+- Python 3.11+ syntax (walrus operator acceptable)
 - Path objects for file paths, not strings
 
 ### Error Handling
@@ -109,6 +109,23 @@ def test_feature(tmp_path):
 with pytest.raises(ConfigError, match="field_name"):
     load_config(bad_path)
 ```
+
+### Isolation (root `conftest.py`, #186)
+
+Every test runs with:
+
+- **No network.** Connections to any non-loopback host, and to loopback on the
+  Qdrant (6333/6334) and Ollama (11434) ports, are refused at once with a
+  `ConnectionRefusedError` naming the "test netguard" — in the pytest process and in
+  Python subprocesses (`testsupport/netguard/sitecustomize.py` via `PYTHONPATH`).
+  Mock the client; a test that needs a socket binds its own loopback port.
+- **A throwaway HOME**: `HOME`, the `XDG_*` dirs and `CARTA_HOME` point under
+  `tmp`, and `GIT_CONFIG_GLOBAL` is a temp file with an identity and signing off.
+- **No update check**: `CARTA_UPDATE_CHECK=0`.
+- **A per-test timeout** (`pytest-timeout`, 300 s; `@pytest.mark.timeout(N)` to
+  tighten). Give every `subprocess.run` in a test a `timeout=`. Do not assert
+  wall-clock durations: block the slow side on an event, use a fake clock, or bound
+  the test with a timeout marker.
 
 ## Architecture Notes
 

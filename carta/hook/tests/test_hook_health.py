@@ -101,18 +101,24 @@ def test_real_no_is_status_no():
 
 
 def test_judge_with_timeout_reports_timeout_status():
-    import time as _t
+    import threading
     from carta.hook.hook import _judge_with_timeout
+    from carta.hook.tests.test_hook import ReleaseOnTimeoutNotice
 
-    def slow(*a, **k):
-        _t.sleep(1.5)
+    gate = threading.Event()
+
+    def blocked(*a, **k):
+        gate.wait(60)   # freed by the hook's own timeout notice, never before (#186)
         return True
 
     out = {}
-    with patch("carta.hook.hook._call_ollama_judge", side_effect=slow):
-        assert _judge_with_timeout("p", [], _cfg(), 1, out=out) is False
+    with patch("carta.hook.hook._call_ollama_judge", side_effect=blocked), \
+         patch("sys.stderr", ReleaseOnTimeoutNotice(gate)):
+        assert _judge_with_timeout("p", [], _cfg(), 0.3, out=out) is False
     assert out["status"] == "timeout"
-    assert out["elapsed_ms"] >= 900
+    # A lower bound only: the wait cannot end before the budget, and load can
+    # only lengthen it, so this never flakes.
+    assert out["elapsed_ms"] >= 250
 
 
 # ---------------------------------------------------------------------------
@@ -490,7 +496,7 @@ def _shim_env(tmp_path, python3_body):
 def test_wrapper_gate(tmp_path, python3_body, should_run):
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=120)
     (repo / ".carta").mkdir()
     (repo / ".carta" / "config.yaml").write_text("modules: {proactive_recall: true}\n")
     env = _shim_env(tmp_path, python3_body)
@@ -500,7 +506,7 @@ def test_wrapper_gate(tmp_path, python3_body, should_run):
             continue
         (tmp_path / "ran").unlink(missing_ok=True)
         r = subprocess.run(["bash", str(script)], cwd=repo, input='{"prompt": "x"}',
-                           text=True, capture_output=True, env=env)
+                           text=True, capture_output=True, env=env, timeout=120)
         assert r.returncode == 0, r.stderr
         assert (tmp_path / "ran").exists() is should_run, (script, r.stdout, r.stderr)
 
@@ -512,13 +518,13 @@ def test_wrapper_without_carta_hook_exits_zero(tmp_path):
     installed either, the wrapper must not turn that into a hook error per prompt."""
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=120)
     (repo / ".carta").mkdir()
     (repo / ".carta" / "config.yaml").write_text("modules: {proactive_recall: true}\n")
     env = _shim_env(tmp_path, 'echo "No module named yaml" >&2; exit 1')
     (tmp_path / "bin" / "carta-hook").unlink()
     r = subprocess.run(["bash", str(health.packaged_wrapper())], cwd=repo,
-                       input='{"prompt": "x"}', text=True, capture_output=True, env=env)
+                       input='{"prompt": "x"}', text=True, capture_output=True, env=env, timeout=120)
     assert r.returncode == 0, r.stderr
     assert r.stdout == ""
     assert "carta-hook not on PATH" in r.stderr

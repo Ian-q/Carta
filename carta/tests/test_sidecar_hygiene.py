@@ -387,6 +387,47 @@ class TestDoctorSidecarHygiene:
         out = self._run(repo, self._args(), capsys)
         assert "no nested or junk sidecars" in out
 
+    # -- #173: orphan sidecars (source file missing) --------------------------
+
+    def _plant_orphan(self, repo, name="gone"):
+        return _sidecar(repo / ".carta" / "sidecars" / "docs" / f"{name}{SC}",
+                        slug=name, sidecar_id=f"sid-{name}", status="embedded",
+                        current_path=f"docs/{name}.pdf", visual_pending=[1, 2])
+
+    def test_reports_orphan_sidecars_dry(self, repo, capsys):
+        orphan = self._plant_orphan(repo)
+        out = self._run(repo, self._args(), capsys)
+        assert "1 orphan sidecar" in out
+        assert "docs/gone.pdf" in out
+        assert orphan.exists()
+        assert not (repo / ".carta" / "quarantine").exists()
+
+    def test_orphan_json_field(self, repo, capsys):
+        for i in range(7):
+            self._plant_orphan(repo, name=f"gone{i}")
+        out = self._run(repo, self._args(json_flag=True), capsys)
+        hyg = json.loads(out)["sidecar_hygiene"]
+        assert hyg["orphaned"] == 7
+        assert len(hyg["orphan_samples"]) == 5
+        assert hyg["orphan_samples"][0] == {
+            "sidecar": f".carta/sidecars/docs/gone0{SC}", "source": "docs/gone0.pdf"}
+        assert hyg["quarantined"] == []
+
+    def test_fix_quarantines_orphans_never_deletes(self, repo, capsys):
+        orphan = self._plant_orphan(repo)
+        live = repo / ".carta" / "sidecars" / "docs" / f"a{SC}"
+        self._run(repo, self._args(fix=True), capsys)
+        assert not orphan.exists()
+        assert live.exists()  # its source docs/a.md exists
+        moved = list((repo / ".carta" / "quarantine").rglob(f"gone{SC}"))
+        assert len(moved) == 1
+        assert "docs/gone.pdf" in moved[0].read_text()
+
+    def test_clean_repo_reports_no_orphans(self, repo, capsys):
+        out = self._run(repo, self._args(), capsys)
+        assert "no orphan sidecars" in out
+
+
 
 # ---------------------------------------------------------------------------
 # `carta doctor`: the quarantine must be git-ignored (#174)

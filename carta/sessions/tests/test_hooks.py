@@ -64,8 +64,7 @@ def test_stop_spawns_index_of_the_transcript(project):
     # The child must not start inside the (untrusted) project: see index_command.
     assert cwd == project["state"]
     assert cwd != project["root"]
-    if sys.version_info >= (3, 11):
-        assert "-P" in cmd[:i]
+    assert "-P" in cmd[:i]
     assert log == project["state"] / "hook-index.log"
 
 
@@ -230,14 +229,21 @@ def test_old_stamps_are_pruned(project):
 # ---------------------------------------------------------------------------
 
 def test_spawn_detached_returns_before_the_child_finishes(tmp_path):
+    """The child cannot finish until the test lets it, so spawn_detached returning
+    at all proves it did not wait (no wall-clock bound to flake under load, #186)."""
     log = tmp_path / "d" / "log.txt"
+    go = tmp_path / "go"
     marker = tmp_path / "done"
-    code = f"import time, pathlib; time.sleep(1.5); pathlib.Path({str(marker)!r}).touch()"
-    t = time.monotonic()
+    code = ("import time, pathlib\n"
+            f"go, done = pathlib.Path({str(go)!r}), pathlib.Path({str(marker)!r})\n"
+            "for _ in range(1200):\n"
+            "    if go.exists(): break\n"
+            "    time.sleep(0.05)\n"
+            "done.touch()\n")
     hk.spawn_detached([sys.executable, "-c", code], tmp_path, log)
-    assert time.monotonic() - t < 1.0
     assert not marker.exists()
-    for _ in range(100):
+    go.touch()
+    for _ in range(1200):
         if marker.exists():
             break
         time.sleep(0.05)
@@ -253,10 +259,12 @@ def test_spawn_detached_truncates_a_huge_log(tmp_path):
 
 def test_stop_end_to_end_with_qdrant_down(project):
     """The real background index runs, fails against a dead backend, logs it, and
-    leaves no index state, so the transcript is retried next time."""
-    t = time.monotonic()
+    leaves no index state, so the transcript is retried next time.
+
+    That handle_stop does not wait for the child is proven deterministically by
+    test_spawn_detached_returns_before_the_child_finishes; no wall-clock bound
+    here (#186)."""
     assert hk.handle_stop(_payload(project, "SessionEnd")) == "spawned"
-    assert time.monotonic() - t < 2.0
     log = project["state"] / "hook-index.log"
     for _ in range(600):
         text = log.read_text() if log.exists() else ""

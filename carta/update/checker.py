@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import sys
 from datetime import datetime, timedelta, timezone
@@ -113,9 +114,13 @@ def check_for_update(carta_dir: Optional[Path]) -> Optional[str]:
 def maybe_notify(carta_dir: Optional[Path], cfg: dict) -> None:
     """Print an update notification if a newer version is available.
 
-    Respects update_check config key. Silently swallows all errors.
+    Respects the update_check config key, and ``CARTA_UPDATE_CHECK=0`` in the
+    environment (for CI and the test suite, where no project config says so).
+    Silently swallows all errors.
     """
     if not cfg.get("update_check", True):
+        return
+    if os.environ.get("CARTA_UPDATE_CHECK", "").strip().lower() in ("0", "false", "no", "off"):
         return
     try:
         msg = check_for_update(carta_dir)
