@@ -19,13 +19,10 @@ from carta.embed.induct import (
 )
 from carta.embed.embed import _point_id_versioned, ensure_collection, get_embedding, upsert_chunks
 from carta.embed.parse import extract_pdf_text
-from carta.embed.pipeline import (
-    discover_pending_files,
-    is_lfs_pointer,
-    run_embed,
-    run_search,
-    _heal_sidecar_current_paths,
-)
+from carta.embed.discovery import discover_pending_files, is_lfs_pointer
+from carta.embed.orchestrator import run_embed
+from carta.embed.sidecar_updates import _heal_sidecar_current_paths
+from carta.search.search import run_search
 
 
 # ---------------------------------------------------------------------------
@@ -364,7 +361,7 @@ def _make_chunks(n: int = 2) -> list[dict]:
     ]
 
 
-@patch("carta.embed.embed.QdrantClient")
+@patch("carta.embed.embed.make_client")
 @patch("carta.embed.embed.get_embedding")
 def test_upsert_chunks_calls_qdrant(mock_embed, mock_qdrant_cls):
     mock_embed.return_value = [0.1] * 768
@@ -382,7 +379,7 @@ def test_upsert_chunks_calls_qdrant(mock_embed, mock_qdrant_cls):
     assert call_kwargs.kwargs["collection_name"] == "test-proj_doc"
 
 
-@patch("carta.embed.embed.QdrantClient")
+@patch("carta.embed.embed.make_client")
 @patch("carta.embed.embed.get_embedding")
 def test_upsert_chunks_uses_cfg_collection(mock_embed, mock_qdrant_cls):
     mock_embed.return_value = [0.0] * 768
@@ -397,7 +394,7 @@ def test_upsert_chunks_uses_cfg_collection(mock_embed, mock_qdrant_cls):
     assert call_kwargs.kwargs["collection_name"] == "proj-b_doc"
 
 
-@patch("carta.embed.embed.QdrantClient")
+@patch("carta.embed.embed.make_client")
 @patch("carta.embed.embed.get_embedding")
 def test_upsert_chunks_bad_chunk_does_not_kill_good_chunks(mock_embed, mock_qdrant_cls):
     """A chunk that fails embedding should not prevent other chunks from being upserted."""
@@ -423,7 +420,7 @@ def test_upsert_chunks_bad_chunk_does_not_kill_good_chunks(mock_embed, mock_qdra
     assert mock_client.upsert.call_count == 1
 
 
-@patch("carta.embed.embed.QdrantClient")
+@patch("carta.embed.embed.make_client")
 @patch("carta.embed.embed.get_embedding")
 def test_upsert_chunks_empty_noop(mock_embed, mock_qdrant_cls):
     mock_client = MagicMock()
@@ -435,7 +432,7 @@ def test_upsert_chunks_empty_noop(mock_embed, mock_qdrant_cls):
     mock_client.upsert.assert_not_called()
 
 
-@patch("carta.embed.embed.QdrantClient")
+@patch("carta.embed.embed.make_client")
 @patch("carta.embed.embed.get_embedding")
 def test_upsert_chunks_uses_cfg_ollama_url(mock_embed, mock_qdrant_cls):
     mock_embed.return_value = [0.0] * 768
@@ -453,7 +450,7 @@ def test_upsert_chunks_uses_cfg_ollama_url(mock_embed, mock_qdrant_cls):
     assert kwargs.get("ollama_url") == "http://custom-ollama:11434"
 
 
-@patch("carta.embed.embed.QdrantClient")
+@patch("carta.embed.embed.make_client")
 @patch("carta.embed.embed.get_embedding")
 def test_upsert_chunks_serial_when_workers_is_1(mock_embed, mock_qdrant_cls):
     """embedding_workers=1 must use serial path and embed every chunk in order."""
@@ -475,7 +472,7 @@ def test_upsert_chunks_serial_when_workers_is_1(mock_embed, mock_qdrant_cls):
     assert seen_order == [0, 1, 2, 3, 4]  # serial path preserves submit order
 
 
-@patch("carta.embed.embed.QdrantClient")
+@patch("carta.embed.embed.make_client")
 @patch("carta.embed.embed.get_embedding")
 def test_upsert_chunks_parallel_embeds_all_chunks(mock_embed, mock_qdrant_cls):
     """embedding_workers>1 must call get_embedding for every chunk (any order)."""
@@ -564,9 +561,9 @@ def test_discover_pending_files_skips_embedded(tmp_path):
 # pipeline.py — run_embed (mocked Qdrant + Ollama)
 # ---------------------------------------------------------------------------
 
-@patch("carta.embed.pipeline.extract_pdf_text")
-@patch("carta.embed.pipeline.upsert_chunks")
-@patch("carta.embed.pipeline.QdrantClient")
+@patch("carta.embed.file_embed.extract_pdf_text")
+@patch("carta.embed.file_embed.upsert_chunks")
+@patch("carta.embed.orchestrator.make_client")
 def test_run_embed_returns_summary(mock_qdrant_cls, mock_upsert, mock_extract, tmp_path):
     import yaml as _yaml
 
@@ -590,7 +587,7 @@ def test_run_embed_returns_summary(mock_qdrant_cls, mock_upsert, mock_extract, t
     assert result["errors"] == []
 
 
-@patch("carta.embed.pipeline.QdrantClient")
+@patch("carta.embed.orchestrator.make_client")
 def test_run_embed_qdrant_unreachable(mock_qdrant_cls, tmp_path):
     mock_qdrant_cls.side_effect = Exception("connection refused")
     result = run_embed(tmp_path, MINIMAL_CFG)
@@ -605,7 +602,7 @@ def test_run_embed_qdrant_unreachable(mock_qdrant_cls, tmp_path):
 # "needs induction" but never embeddable without an explicit path).
 
 def test_iter_inductable_files_matches_extensions_case_insensitively(tmp_path):
-    from carta.embed.pipeline import _iter_inductable_files
+    from carta.embed.discovery import _iter_inductable_files
 
     docs = tmp_path / "docs"
     (docs / "sub").mkdir(parents=True)
@@ -672,10 +669,10 @@ _NO_HEADER_CFG = {
 }
 
 
-@patch("carta.embed.pipeline.QdrantClient")
-@patch("carta.embed.pipeline.upsert_chunks")
-@patch("carta.embed.pipeline.chunk_text")
-@patch("carta.embed.pipeline.extract_markdown_text")
+@patch("carta.embed.orchestrator.make_client")
+@patch("carta.embed.file_embed.upsert_chunks")
+@patch("carta.embed.file_embed.chunk_text")
+@patch("carta.embed.file_embed.extract_markdown_text")
 def test_run_embed_total_persist_failure_not_marked_embedded(
     mock_extract, mock_chunk, mock_upsert, mock_qdrant_cls, tmp_path
 ):
@@ -699,10 +696,10 @@ def test_run_embed_total_persist_failure_not_marked_embedded(
     assert updated["status"] == "embed_failed"
 
 
-@patch("carta.embed.pipeline.QdrantClient")
-@patch("carta.embed.pipeline.upsert_chunks")
-@patch("carta.embed.pipeline.chunk_text")
-@patch("carta.embed.pipeline.extract_markdown_text")
+@patch("carta.embed.orchestrator.make_client")
+@patch("carta.embed.file_embed.upsert_chunks")
+@patch("carta.embed.file_embed.chunk_text")
+@patch("carta.embed.file_embed.extract_markdown_text")
 def test_run_embed_partial_persist_not_marked_embedded(
     mock_extract, mock_chunk, mock_upsert, mock_qdrant_cls, tmp_path
 ):
@@ -725,10 +722,10 @@ def test_run_embed_partial_persist_not_marked_embedded(
     assert updated["status"] == "partial"
 
 
-@patch("carta.embed.pipeline.QdrantClient")
-@patch("carta.embed.pipeline.upsert_chunks")
-@patch("carta.embed.pipeline.chunk_text")
-@patch("carta.embed.pipeline.extract_markdown_text")
+@patch("carta.embed.orchestrator.make_client")
+@patch("carta.embed.file_embed.upsert_chunks")
+@patch("carta.embed.file_embed.chunk_text")
+@patch("carta.embed.file_embed.extract_markdown_text")
 def test_run_embed_renames_legacy_sidecar_and_keeps_its_state(
     mock_extract, mock_chunk, mock_upsert, mock_qdrant_cls, tmp_path
 ):
@@ -749,7 +746,7 @@ def test_run_embed_renames_legacy_sidecar_and_keeps_its_state(
     legacy.write_text(_yaml.dump({"slug": "spec", "doc_type": "spec", "status": "pending",
                                   "current_path": "docs/spec.md", "sidecar_id": "sid-legacy"}))
 
-    with patch("carta.embed.pipeline.extract_pdf_text", return_value=([], {})):
+    with patch("carta.embed.file_embed.extract_pdf_text", return_value=([], {})):
         run_embed(tmp_path, _NO_HEADER_CFG)
 
     assert not legacy.exists()
@@ -823,9 +820,9 @@ def test_upsert_chunks_retries_transient_batch_upsert_failure():
 # pipeline.py — run_search (mocked Qdrant + Ollama)
 # ---------------------------------------------------------------------------
 
-@patch("carta.embed.pipeline.find_config")
-@patch("carta.embed.pipeline.get_embedding")
-@patch("carta.embed.pipeline.QdrantClient")
+@patch("carta.search.search.find_config")
+@patch("carta.search.hybrid.get_embedding")
+@patch("carta.search.search.make_client")
 def test_run_search_returns_hits(mock_qdrant_cls, mock_embed, mock_find_config):
     mock_find_config.return_value = Path("/mock/.carta/config.yaml")
     mock_embed.return_value = [0.1] * 768
@@ -848,9 +845,9 @@ def test_run_search_returns_hits(mock_qdrant_cls, mock_embed, mock_find_config):
     assert results[0]["excerpt"] == "relevant excerpt"
 
 
-@patch("carta.embed.pipeline.find_config")
-@patch("carta.embed.pipeline.get_embedding")
-@patch("carta.embed.pipeline.QdrantClient")
+@patch("carta.search.search.find_config")
+@patch("carta.search.hybrid.get_embedding")
+@patch("carta.search.search.make_client")
 def test_run_search_uses_cfg_collection(mock_qdrant_cls, mock_embed, mock_find_config):
     mock_find_config.return_value = Path("/mock/.carta/config.yaml")
     mock_embed.return_value = [0.0] * 768
@@ -871,9 +868,9 @@ def test_run_search_uses_cfg_collection(mock_qdrant_cls, mock_embed, mock_find_c
     assert "proj-x_doc" in queried_collections
 
 
-@patch("carta.embed.pipeline.find_config")
-@patch("carta.embed.pipeline.get_embedding")
-@patch("carta.embed.pipeline.QdrantClient")
+@patch("carta.search.search.find_config")
+@patch("carta.search.hybrid.get_embedding")
+@patch("carta.search.search.make_client")
 def test_run_search_query_failure_raises(mock_qdrant_cls, mock_embed, mock_find_config):
     """Individual collection failures are swallowed; connection failures raise."""
     mock_find_config.return_value = Path("/mock/.carta/config.yaml")
@@ -895,7 +892,6 @@ def test_run_embed_zero_timeout_means_unbounded_not_instant_timeout(tmp_path, mo
     not a literal join(0) that instantly flags every file TIMEOUT and embeds nothing
     while still exiting 0 (audit CA-3)."""
     import time as _time
-    from carta.embed import pipeline as pipeline_mod
 
     _src, _sc = _write_md_with_pending_sidecar(tmp_path)
 
@@ -903,9 +899,9 @@ def test_run_embed_zero_timeout_means_unbounded_not_instant_timeout(tmp_path, mo
         _time.sleep(0.2)  # outlives a join(0) so the bug would flag it timed-out
         return 1, {"status": "embedded", "chunk_count": 1}
 
-    monkeypatch.setattr(pipeline_mod, "_embed_one_file", _slow_embed)
+    monkeypatch.setattr("carta.embed.orchestrator._embed_one_file", _slow_embed)
     cfg = {**_NO_HEADER_CFG, "embed": {**_NO_HEADER_CFG["embed"], "file_timeout_s": 0}}
-    with patch("carta.embed.pipeline.QdrantClient", return_value=MagicMock()):
+    with patch("carta.embed.orchestrator.make_client", return_value=MagicMock()):
         result = run_embed(tmp_path, cfg)
 
     assert result["timed_out"] == [], "0 must not instantly time out every file"
@@ -916,7 +912,7 @@ def test_run_embed_zero_timeout_means_unbounded_not_instant_timeout(tmp_path, mo
 # embed.py — upsert_chunks batching (PIPE-01)
 # ---------------------------------------------------------------------------
 
-@patch("carta.embed.embed.QdrantClient")
+@patch("carta.embed.embed.make_client")
 @patch("carta.embed.embed.get_embedding")
 def test_upsert_chunks_batches_at_32(mock_embed, mock_qdrant_cls):
     """64 chunks should produce exactly 2 client.upsert() calls (32 + 32)."""
@@ -934,7 +930,7 @@ def test_upsert_chunks_batches_at_32(mock_embed, mock_qdrant_cls):
         assert len(call.kwargs["points"]) <= 32
 
 
-@patch("carta.embed.embed.QdrantClient")
+@patch("carta.embed.embed.make_client")
 @patch("carta.embed.embed.get_embedding")
 def test_upsert_chunks_remainder_flushed(mock_embed, mock_qdrant_cls):
     """10 chunks < BATCH_SIZE -> exactly 1 upsert call with 10 points."""
@@ -951,7 +947,7 @@ def test_upsert_chunks_remainder_flushed(mock_embed, mock_qdrant_cls):
     assert len(mock_client.upsert.call_args.kwargs["points"]) == 10
 
 
-@patch("carta.embed.embed.QdrantClient")
+@patch("carta.embed.embed.make_client")
 @patch("carta.embed.embed.get_embedding")
 def test_upsert_chunks_skips_bad_embedding(mock_embed, mock_qdrant_cls):
     """Embedding failure on one chunk skips it; others still upserted."""
@@ -1016,9 +1012,9 @@ def test_generate_sidecar_stub_includes_current_path(tmp_path):
 # pipeline.py — verbose suppression (PIPE-04)
 # ---------------------------------------------------------------------------
 
-@patch("carta.embed.pipeline.extract_pdf_text")
-@patch("carta.embed.pipeline.upsert_chunks")
-@patch("carta.embed.pipeline.QdrantClient")
+@patch("carta.embed.file_embed.extract_pdf_text")
+@patch("carta.embed.file_embed.upsert_chunks")
+@patch("carta.embed.orchestrator.make_client")
 def test_run_embed_verbose_false_no_stdout(mock_qdrant_cls, mock_upsert, mock_extract, tmp_path, capsys):
     """run_embed(verbose=False) must produce zero stdout output."""
     mock_client = MagicMock()
@@ -1030,9 +1026,9 @@ def test_run_embed_verbose_false_no_stdout(mock_qdrant_cls, mock_upsert, mock_ex
     assert captured.out == ""
 
 
-@patch("carta.embed.pipeline.extract_pdf_text")
-@patch("carta.embed.pipeline.upsert_chunks")
-@patch("carta.embed.pipeline.QdrantClient")
+@patch("carta.embed.file_embed.extract_pdf_text")
+@patch("carta.embed.file_embed.upsert_chunks")
+@patch("carta.embed.orchestrator.make_client")
 def test_run_embed_verbose_true_has_stdout(mock_qdrant_cls, mock_upsert, mock_extract, tmp_path, capsys):
     """run_embed(verbose=True) must produce stdout output."""
     import yaml as _yaml
@@ -1059,18 +1055,17 @@ def test_run_embed_verbose_true_has_stdout(mock_qdrant_cls, mock_upsert, mock_ex
 # pipeline.py — per-file timeout (PIPE-02)
 # ---------------------------------------------------------------------------
 
-@patch("carta.embed.pipeline.QdrantClient")
+@patch("carta.embed.orchestrator.make_client")
 def test_embed_one_file_timeout(mock_qdrant_cls, tmp_path, monkeypatch):
     """A file that exceeds FILE_TIMEOUT_S is skipped; pipeline continues."""
     import yaml as _yaml
-    import carta.embed.pipeline as pipeline_mod
 
     mock_client = MagicMock()
     mock_qdrant_cls.return_value = mock_client
     mock_client.collection_exists.return_value = True
 
     # Monkeypatch FILE_TIMEOUT_S to 1 second
-    monkeypatch.setattr(pipeline_mod, "FILE_TIMEOUT_S", 1)
+    monkeypatch.setattr("carta.embed.orchestrator.FILE_TIMEOUT_S", 1)
 
     # Monkeypatch _embed_one_file to sleep longer than timeout
     import time as _time
@@ -1079,7 +1074,7 @@ def test_embed_one_file_timeout(mock_qdrant_cls, tmp_path, monkeypatch):
         _time.sleep(5)
         return (0, {})
 
-    monkeypatch.setattr(pipeline_mod, "_embed_one_file", _slow_embed)
+    monkeypatch.setattr("carta.embed.orchestrator._embed_one_file", _slow_embed)
 
     doc_dir = tmp_path / "docs"
     doc_dir.mkdir()
@@ -1093,11 +1088,10 @@ def test_embed_one_file_timeout(mock_qdrant_cls, tmp_path, monkeypatch):
     assert result["timed_out"] == ["slow.pdf"]
 
 
-@patch("carta.embed.pipeline.QdrantClient")
+@patch("carta.embed.orchestrator.make_client")
 def test_run_embed_respects_cfg_file_timeout_s(mock_qdrant_cls, tmp_path, monkeypatch):
     """cfg['embed']['file_timeout_s'] overrides FILE_TIMEOUT_S — supports --timeout flag."""
     import yaml as _yaml
-    import carta.embed.pipeline as pipeline_mod
 
     mock_client = MagicMock()
     mock_qdrant_cls.return_value = mock_client
@@ -1110,7 +1104,7 @@ def test_run_embed_respects_cfg_file_timeout_s(mock_qdrant_cls, tmp_path, monkey
         _time.sleep(5)
         return (0, {})
 
-    monkeypatch.setattr(pipeline_mod, "_embed_one_file", _slow_embed)
+    monkeypatch.setattr("carta.embed.orchestrator._embed_one_file", _slow_embed)
 
     doc_dir = tmp_path / "docs"
     doc_dir.mkdir()
@@ -1234,7 +1228,7 @@ def test_sidecar_file_type_pdf(tmp_path):
 
 def test_supported_extensions_includes_md():
     """Pipeline must support .md files."""
-    from carta.embed.pipeline import _SUPPORTED_EXTENSIONS
+    from carta.embed.discovery import _SUPPORTED_EXTENSIONS
     assert ".md" in _SUPPORTED_EXTENSIONS
 
 
@@ -1272,7 +1266,7 @@ def test_ensure_visual_collection_skips_when_exists():
     mock_client.create_collection.assert_not_called()
 
 
-@patch("carta.embed.embed.QdrantClient")
+@patch("carta.embed.embed.make_client")
 def test_upsert_visual_pages(mock_qdrant_cls):
     """upsert_visual_pages stores multi-vector visual pages."""
     from carta.embed.embed import upsert_visual_pages
@@ -1313,7 +1307,7 @@ def test_upsert_visual_pages(mock_qdrant_cls):
     assert points[0].payload["doc_type"] == "visual_page"
 
 
-@patch("carta.embed.embed.QdrantClient")
+@patch("carta.embed.embed.make_client")
 def test_upsert_visual_pages_skips_bad_vectors(mock_qdrant_cls):
     """upsert_visual_pages skips pages with bad vector data."""
     from carta.embed.embed import upsert_visual_pages
@@ -1342,7 +1336,7 @@ def test_upsert_visual_pages_skips_bad_vectors(mock_qdrant_cls):
     assert count == 0
 
 
-@patch("carta.embed.embed.QdrantClient")
+@patch("carta.embed.embed.make_client")
 def test_upsert_visual_pages_stamps_generation_and_lifecycle(mock_qdrant_cls):
     """Visual payloads carry doc_generation + lifecycle fields, mirroring upsert_chunks."""
     from carta.embed.embed import upsert_visual_pages
@@ -1369,7 +1363,7 @@ def test_upsert_visual_pages_stamps_generation_and_lifecycle(mock_qdrant_cls):
     assert payload["orphaned_at"] is None
 
 
-@patch("carta.embed.embed.QdrantClient")
+@patch("carta.embed.embed.make_client")
 def test_upsert_visual_pages_defaults_generation_to_one(mock_qdrant_cls):
     """A page without doc_generation defaults to generation 1."""
     from carta.embed.embed import upsert_visual_pages
@@ -1388,7 +1382,7 @@ def test_upsert_visual_pages_defaults_generation_to_one(mock_qdrant_cls):
     assert mock_client.upsert.call_args.kwargs["points"][0].payload["doc_generation"] == 1
 
 
-@patch("carta.embed.embed.QdrantClient")
+@patch("carta.embed.embed.make_client")
 def test_upsert_visual_pages_id_uses_file_path(mock_qdrant_cls):
     """Point ID derives from file_path via _visual_point_id."""
     from carta.embed.embed import upsert_visual_pages, _visual_point_id
@@ -1408,7 +1402,7 @@ def test_upsert_visual_pages_id_uses_file_path(mock_qdrant_cls):
     assert point.id == _visual_point_id("docs/d.pdf", 2)
 
 
-@patch("carta.embed.embed.QdrantClient")
+@patch("carta.embed.embed.make_client")
 def test_upsert_visual_pages_warns_on_slug_fallback(mock_qdrant_cls, capsys):
     """A page missing file_path warns to stderr and falls back to a slug-keyed ID."""
     from carta.embed.embed import upsert_visual_pages, _visual_point_id
@@ -1454,12 +1448,7 @@ def test_visual_point_id_unique_per_page():
 import json as _json
 import os as _os
 
-from carta.embed.pipeline import (
-    _resolve_perf_log_path,
-    _build_perf_context,
-    _summarize_vision_strategies,
-    _write_perf_log_entry,
-)
+from carta.embed.perf import _resolve_perf_log_path, _build_perf_context, _summarize_vision_strategies, _write_perf_log_entry
 
 
 def test_resolve_perf_log_path_unset_returns_none(tmp_path, monkeypatch):

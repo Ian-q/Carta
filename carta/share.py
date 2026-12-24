@@ -24,11 +24,11 @@ from pathlib import Path
 
 import requests
 import yaml
-from qdrant_client import QdrantClient
 
 from carta import __version__
 from carta.embed.induct import legacy_sidecar_rel, sidecar_rel
 from carta.embed.sidecar_walk import SIDECAR_SUFFIX, iter_sidecar_files, junk_reason
+from carta.qdrant import make_client
 
 VISUAL_SUFFIX = "_visual"
 # Session-memory collections hold text from Claude Code transcripts — whatever was
@@ -179,7 +179,7 @@ def run_export(cfg: dict, carta_dir: Path, *, output_path=None,
     carta_dir = Path(carta_dir)
 
     try:
-        client = QdrantClient(url=qdrant_url, timeout=30)
+        client = make_client(url=qdrant_url, timeout=30)
         collections = _discover_collections(client, project_name, include_visual,
                                             include_sessions)
     except Exception as e:
@@ -392,7 +392,7 @@ def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
             })
 
         try:
-            client = QdrantClient(url=effective_url, timeout=30)
+            client = make_client(url=effective_url, timeout=30)
             # Version preflight (warn-only).
             server_version = _qdrant_server_version(effective_url)
             bundle_version = manifest.get("qdrant_version")

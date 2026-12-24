@@ -268,7 +268,7 @@ def run_stale_scan(repo_root, cfg, changed_docs, *, search_fn=None, judge_fn=Non
     # one with access to run_search's stage snapshots.
     truncated: list[int] = []
     if search_fn is None:
-        from carta.embed.pipeline import run_search
+        from carta.search.search import run_search
 
         def search_fn(q):  # noqa: E731 - closure over `truncated` by design
             stages: dict = {}

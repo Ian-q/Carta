@@ -11,8 +11,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 import yaml
 
-from carta.embed import pipeline
-from carta.embed.pipeline import migrate_sidecars
+import carta.embed.discovery
+import carta.embed.orchestrator
+import carta.embed.sidecar_updates
+import carta.embed.visual_drain
+from carta.embed.sidecar_updates import migrate_sidecars
 
 
 SC = ".embed-meta.yaml"
@@ -144,10 +147,10 @@ class TestMigrateIsFenced:
             seen["cfg"] = cfg
             raise RuntimeError("stop here")
 
-        monkeypatch.setattr(pipeline, "migrate_sidecars", fake_migrate)
+        monkeypatch.setattr("carta.embed.orchestrator.migrate_sidecars", fake_migrate)
         cfg = {"qdrant_url": "http://x", "excluded_paths": ["drafts/"], "docs_root": "docs/"}
         with pytest.raises(RuntimeError):
-            pipeline.run_embed(repo, cfg, verbose=False, progress=None)
+            carta.embed.orchestrator.run_embed(repo, cfg, verbose=False, progress=None)
         assert seen["cfg"] is cfg
 
 
@@ -161,26 +164,26 @@ class TestInductionExclusions:
         for name in ("real.xlsx", "~$book.xlsx", "._scan.pdf", ".~lock.book.xlsx#",
                      "notes.md", ".DS_Store", "Thumbs.db"):
             _write(docs / name)
-        found = {p.name for p in pipeline._iter_inductable_files(
+        found = {p.name for p in carta.embed.discovery._iter_inductable_files(
             docs, repo_root=tmp_path, excluded_paths=[])}
         assert found == {"real.xlsx", "notes.md"}
 
     def test_junk_names_skipped_with_legacy_signature(self, tmp_path):
         _write(tmp_path / "~$book.xlsx")
         _write(tmp_path / "ok.md")
-        assert {p.name for p in pipeline._iter_inductable_files(tmp_path)} == {"ok.md"}
+        assert {p.name for p in carta.embed.discovery._iter_inductable_files(tmp_path)} == {"ok.md"}
 
     def test_config_excluded_paths_honoured(self, tmp_path):
         docs = tmp_path / "docs"
         _write(docs / "drafts" / "wip.md")
         _write(docs / "keep.md")
         _write(docs / "scratch.tmp.md")
-        found = {p.relative_to(tmp_path).as_posix() for p in pipeline._iter_inductable_files(
+        found = {p.relative_to(tmp_path).as_posix() for p in carta.embed.discovery._iter_inductable_files(
             docs, repo_root=tmp_path, excluded_paths=["drafts/", "*.tmp.md"])}
         assert found == {"docs/keep.md"}
 
     def test_worktrees_never_inducted_from_repo_root(self, repo):
-        found = {p.relative_to(repo).as_posix() for p in pipeline._iter_inductable_files(
+        found = {p.relative_to(repo).as_posix() for p in carta.embed.discovery._iter_inductable_files(
             repo, repo_root=repo, excluded_paths=[])}
         assert found == {"docs/a.md"}
 
@@ -233,17 +236,17 @@ class TestReadersIgnoreJunk:
         _plant_nested_junk(repo)
         _write(repo / "docs" / "~$book.xlsx")  # source present, still junk
         _plant_lock_junk(repo)
-        assert pipeline.discover_pending_files(repo) == []
+        assert carta.embed.discovery.discover_pending_files(repo) == []
 
     def test_discover_visual_pending(self, repo):
         _plant_nested_junk(repo)
         _plant_lock_junk(repo)
-        assert pipeline._discover_visual_pending(repo) == []
+        assert carta.embed.visual_drain._discover_visual_pending(repo) == []
 
     def test_heal_does_not_touch_junk(self, repo):
         junk = _sidecar(repo / ".carta" / "sidecars" / ".worktrees" / "feature-x" / ".carta"
                         / "sidecars" / "docs" / f"a{SC}", slug="a")
-        assert pipeline._heal_sidecar_current_paths(repo) == 0
+        assert carta.embed.sidecar_updates._heal_sidecar_current_paths(repo) == 0
         assert "current_path" not in yaml.safe_load(junk.read_text())
 
     def test_status_corpus_counts(self, repo):
@@ -280,7 +283,7 @@ class TestReadersIgnoreJunk:
         _write(repo / ".carta" / "config.yaml", "project_name: acme\n")
         client = MagicMock()
         client.count.return_value.count = 0
-        with patch("carta.share.QdrantClient", return_value=client), \
+        with patch("carta.share.make_client", return_value=client), \
              patch("carta.share._discover_collections", return_value=["acme_doc"]), \
              patch("carta.share._create_and_download_snapshot"), \
              patch("carta.share._qdrant_server_version", return_value="1.17.1"):

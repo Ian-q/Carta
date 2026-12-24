@@ -456,7 +456,7 @@ class TestRunAudit:
                 "qdrant_url": "http://localhost:6333"
             }
 
-            with patch("carta.audit.audit.QdrantClient") as mock_client_class:
+            with patch("carta.audit.audit.make_client") as mock_client_class:
                 mock_client = Mock()
                 mock_client.get_collections.return_value = Mock(collections=[])
                 mock_client_class.return_value = mock_client
@@ -481,7 +481,7 @@ class TestRunAudit:
                 "qdrant_url": "http://localhost:6333"
             }
 
-            with patch("carta.audit.audit.QdrantClient") as mock_client_class:
+            with patch("carta.audit.audit.make_client") as mock_client_class:
                 mock_client = Mock()
                 mock_client.get_collections.return_value = Mock(collections=[])
                 mock_client.scroll.return_value = ([], None)
@@ -560,7 +560,7 @@ class TestAuditIntegration:
             }
 
             # Mock Qdrant with orphaned chunks
-            with patch("carta.audit.audit.QdrantClient") as mock_client_class:
+            with patch("carta.audit.audit.make_client") as mock_client_class:
                 mock_client = Mock()
 
                 # Mock scroll: return orphaned and good chunks

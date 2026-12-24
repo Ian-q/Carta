@@ -409,7 +409,7 @@ def _main(argv, monkeypatch):
 
 
 def test_cli_dry_run_json(project, monkeypatch, capsys):
-    with patch("carta.sessions.claude_mem.QdrantClient", return_value=project["client"]):
+    with patch("carta.sessions.claude_mem.make_client", return_value=project["client"]):
         _main(["sessions", "import-claude-mem", "--db", str(project["db"]), "--dry-run",
                "--json"], monkeypatch)
     out = json.loads(capsys.readouterr().out)
@@ -418,7 +418,7 @@ def test_cli_dry_run_json(project, monkeypatch, capsys):
 
 
 def test_cli_import_then_purge(project, monkeypatch, capsys):
-    with patch("carta.sessions.claude_mem.QdrantClient", return_value=project["client"]):
+    with patch("carta.sessions.claude_mem.make_client", return_value=project["client"]):
         _main(["sessions", "import-claude-mem", "--db", str(project["db"])], monkeypatch)
         assert "Imported 3 session(s)" in capsys.readouterr().out
         _main(["sessions", "import-claude-mem", "--purge", "--json"], monkeypatch)

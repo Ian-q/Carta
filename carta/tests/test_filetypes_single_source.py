@@ -38,10 +38,10 @@ def _write_sidecar(tmp_path: Path, rel: str, data: dict) -> Path:
 
 class TestFiletypesSingleSource:
     def test_consumers_derive_from_one_module(self):
-        from carta.embed import filetypes, induct, lifecycle, pipeline
+        from carta.embed import discovery, filetypes, induct, lifecycle
         from carta.scanner import scanner
         assert induct.SPREADSHEET_SUFFIXES is filetypes.SPREADSHEET_SUFFIXES
-        assert set(pipeline._SUPPORTED_EXTENSIONS) == set(filetypes.EMBEDDABLE_SUFFIXES)
+        assert set(discovery._SUPPORTED_EXTENSIONS) == set(filetypes.EMBEDDABLE_SUFFIXES)
         assert lifecycle._BINARY_SUFFIXES == filetypes.BINARY_SUFFIXES
         assert filetypes.SPREADSHEET_SUFFIXES <= scanner._EMBED_EXTENSIONS
         assert filetypes.PDF_SUFFIXES <= scanner._EMBED_EXTENSIONS

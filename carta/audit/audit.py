@@ -22,6 +22,7 @@ from carta.embed.filetypes import EMBEDDABLE_SUFFIXES
 from carta.embed.lifecycle import compute_file_hash
 from carta.scanner.scanner import is_excluded
 from carta.embed.sidecar_walk import iter_sidecar_files
+from carta.qdrant import make_client
 
 
 def _build_sidecar_registry(repo_root: Path, cfg: dict) -> dict:
@@ -459,7 +460,7 @@ def run_audit(cfg: dict, repo_root: Path, verbose: bool = False) -> dict:
 
     # Connect to Qdrant
     try:
-        client = QdrantClient(url=cfg.get("qdrant_url", "http://localhost:6333"), timeout=5)
+        client = make_client(url=cfg.get("qdrant_url", "http://localhost:6333"), timeout=5)
         client.get_collections()
     except Exception as e:
         return {

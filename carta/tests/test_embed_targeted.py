@@ -13,7 +13,7 @@ def _make_args(files):
     return args
 
 
-@patch("carta.embed.pipeline.run_embed_file")
+@patch("carta.embed.orchestrator.run_embed_file")
 @patch("carta.config.load_config")
 @patch("carta.cli.find_config")
 def test_targeted_calls_run_embed_file(mock_find_config, mock_load_config, mock_run_embed_file, tmp_path):
@@ -54,7 +54,7 @@ def test_targeted_calls_run_embed_file(mock_find_config, mock_load_config, mock_
         )
 
 
-@patch("carta.embed.pipeline.run_embed_file")
+@patch("carta.embed.orchestrator.run_embed_file")
 @patch("carta.config.load_config")
 @patch("carta.cli.find_config")
 def test_targeted_missing_file_exits_1(mock_find_config, mock_load_config, mock_run_embed_file, tmp_path):
@@ -84,7 +84,7 @@ def test_targeted_missing_file_exits_1(mock_find_config, mock_load_config, mock_
         assert exc_info.value.code == 1
 
 
-@patch("carta.embed.pipeline.run_embed_file")
+@patch("carta.embed.orchestrator.run_embed_file")
 @patch("carta.config.load_config")
 @patch("carta.cli.find_config")
 def test_targeted_multiple_files_all_processed(mock_find_config, mock_load_config, mock_run_embed_file, tmp_path):
@@ -119,11 +119,11 @@ def test_targeted_multiple_files_all_processed(mock_find_config, mock_load_confi
         assert mock_run_embed_file.call_count == 3
 
 
-@patch("carta.embed.pipeline.upsert_chunks", return_value=1)
-@patch("carta.embed.pipeline.delete_other_points")
+@patch("carta.embed.file_embed.upsert_chunks", return_value=1)
+@patch("carta.embed.file_embed.delete_other_points")
 def test_embed_one_file_cleans_other_points(mock_del, mock_upsert, tmp_path):
     """_embed_one_file calls delete_other_points with correct file_path and keep_ids."""
-    from carta.embed.pipeline import _embed_one_file
+    from carta.embed.file_embed import _embed_one_file
     from carta.embed.embed import _point_id_versioned
 
     repo = tmp_path
@@ -155,8 +155,8 @@ def test_embed_one_file_cleans_other_points(mock_del, mock_upsert, tmp_path):
     assert all(c.get("doc_generation") == 2 for c in upsert_call_chunks)
 
 
-@patch("carta.embed.pipeline.upsert_chunks", return_value=1)
-@patch("carta.embed.pipeline.delete_other_points")
+@patch("carta.embed.file_embed.upsert_chunks", return_value=1)
+@patch("carta.embed.file_embed.delete_other_points")
 def test_c1_regression_same_generation_cleanup(mock_del, mock_upsert, tmp_path):
     """C1 regression: re-embed without a generation key (bulk path, generation defaults to 1)
     must still call delete_other_points with the correct path-derived keep_ids.
@@ -166,7 +166,7 @@ def test_c1_regression_same_generation_cleanup(mock_del, mock_upsert, tmp_path):
     all prior gen-1 points. This test pins that cleanup no longer depends on
     generation arithmetic — it deletes by ID-set.
     """
-    from carta.embed.pipeline import _embed_one_file
+    from carta.embed.file_embed import _embed_one_file
     from carta.embed.embed import _point_id_versioned
 
     repo = tmp_path
@@ -198,8 +198,8 @@ def test_c1_regression_same_generation_cleanup(mock_del, mock_upsert, tmp_path):
     )
 
 
-@patch("carta.embed.pipeline.upsert_chunks", return_value=1)
-@patch("carta.embed.pipeline.delete_other_points")
+@patch("carta.embed.file_embed.upsert_chunks", return_value=1)
+@patch("carta.embed.file_embed.delete_other_points")
 def test_bulk_path_persists_generation_in_sidecar_updates(mock_del, mock_upsert, tmp_path):
     """Part 2 — bulk path (no generation in file_info) must include generation: 1 in sidecar_updates.
 
@@ -207,7 +207,7 @@ def test_bulk_path_persists_generation_in_sidecar_updates(mock_del, mock_upsert,
     re-embed computed new_generation = 0+1 = 1, reusing generation 1, and the
     old generation-arithmetic cleanup skipped all prior gen-1 points.
     """
-    from carta.embed.pipeline import _embed_one_file
+    from carta.embed.file_embed import _embed_one_file
 
     repo = tmp_path
     doc = repo / "docs" / "bulk2.md"
@@ -236,18 +236,18 @@ def test_bulk_path_persists_generation_in_sidecar_updates(mock_del, mock_upsert,
 # Test 2: run_embed_file resets visual_done on hash-changed re-embed
 # ---------------------------------------------------------------------------
 
-@patch("carta.embed.pipeline.delete_other_points")
-@patch("carta.embed.pipeline.upsert_chunks", return_value=3)
-@patch("carta.embed.pipeline.mark_sidecar_stale")
-@patch("carta.embed.pipeline.ensure_collection")
-@patch("carta.embed.pipeline.QdrantClient")
-@patch("carta.embed.pipeline._update_sidecar")
-@patch("carta.embed.pipeline.read_sidecar")
-@patch("carta.embed.pipeline.write_sidecar")
-@patch("carta.embed.pipeline.sidecar_path")
-@patch("carta.embed.pipeline.compute_file_hash", return_value="newhash")
-@patch("carta.embed.pipeline.needs_rehash", return_value=True)
-@patch("carta.embed.pipeline.find_config")
+@patch("carta.embed.file_embed.delete_other_points")
+@patch("carta.embed.file_embed.upsert_chunks", return_value=3)
+@patch("carta.embed.sidecar_updates.mark_sidecar_stale")
+@patch("carta.embed.orchestrator.ensure_collection")
+@patch("carta.embed.orchestrator.make_client")
+@patch("carta.embed.orchestrator._update_sidecar")
+@patch("carta.embed.orchestrator.read_sidecar")
+@patch("carta.embed.orchestrator.write_sidecar")
+@patch("carta.embed.orchestrator.sidecar_path")
+@patch("carta.embed.orchestrator.compute_file_hash", return_value="newhash")
+@patch("carta.embed.orchestrator.needs_rehash", return_value=True)
+@patch("carta.embed.orchestrator.find_config")
 def test_run_embed_file_resets_visual_done_on_hash_change(
     mock_find_config,
     mock_needs_rehash,
@@ -268,7 +268,7 @@ def test_run_embed_file_resets_visual_done_on_hash_change(
     Regression: before fix, visual_done was never cleared on re-embed, so
     add_pending_pages excluded already-done pages and OCR chunks were permanently lost.
     """
-    from carta.embed.pipeline import run_embed_file
+    from carta.embed.orchestrator import run_embed_file
     from carta.embed.visual_queue import VISUAL_DONE_KEY
 
     # Set up a real markdown file so _embed_one_file can read it
@@ -323,8 +323,8 @@ def test_run_embed_file_resets_visual_done_on_hash_change(
 # Test 3: partial upsert skips delete_other_points and prints warning
 # ---------------------------------------------------------------------------
 
-@patch("carta.embed.pipeline.delete_other_points")
-@patch("carta.embed.pipeline.upsert_chunks", return_value=1)   # partial: returns 1, expected >= 2
+@patch("carta.embed.file_embed.delete_other_points")
+@patch("carta.embed.file_embed.upsert_chunks", return_value=1)   # partial: returns 1, expected >= 2
 def test_partial_upsert_skips_cleanup_and_warns(mock_upsert, mock_del, tmp_path, capsys):
     """When upsert_chunks returns fewer chunks than attempted, cleanup must be skipped
     and a warning mentioning 'partial upsert' must be printed.
@@ -332,7 +332,7 @@ def test_partial_upsert_skips_cleanup_and_warns(mock_upsert, mock_del, tmp_path,
     Regression: before fix, cleanup after partial upsert deleted gen-1 points while
     the failed gen-2 batch left those chunk indexes in neither generation.
     """
-    from carta.embed.pipeline import _embed_one_file
+    from carta.embed.file_embed import _embed_one_file
 
     repo = tmp_path
     doc = repo / "docs" / "b.md"
@@ -365,14 +365,14 @@ def test_partial_upsert_skips_cleanup_and_warns(mock_upsert, mock_del, tmp_path,
 # Test 4: zero-usable-chunks files are flagged extraction_failed
 # ---------------------------------------------------------------------------
 
-@patch("carta.embed.pipeline.upsert_chunks", return_value=0)
+@patch("carta.embed.file_embed.upsert_chunks", return_value=0)
 def test_zero_usable_chunks_marks_extraction_failed(mock_upsert, tmp_path, capsys):
     """A file that yields zero usable text chunks gets status=extraction_failed.
 
     An empty markdown file produces zero chunks (not empty-text chunks), so the
     check must handle the case where len(enriched) == 0 directly.
     """
-    from carta.embed.pipeline import _embed_one_file
+    from carta.embed.file_embed import _embed_one_file
 
     repo = tmp_path
     doc = repo / "docs" / "scan.md"
@@ -397,8 +397,8 @@ def test_zero_usable_chunks_marks_extraction_failed(mock_upsert, tmp_path, capsy
 # Test 5: partial-empty enriched list — cleanup gate uses non-empty count
 # ---------------------------------------------------------------------------
 
-@patch("carta.embed.pipeline.delete_other_points")
-@patch("carta.embed.pipeline.upsert_chunks", return_value=2)
+@patch("carta.embed.file_embed.delete_other_points")
+@patch("carta.embed.file_embed.upsert_chunks", return_value=2)
 def test_partial_empty_chunks_cleanup_gate_uses_nonempty_count(mock_upsert, mock_del, tmp_path):
     """When some chunks are empty and upsert_chunks returns 2 (non-empty count),
     cleanup SHOULD be called — expected_text must count only non-empty chunks.
@@ -406,7 +406,7 @@ def test_partial_empty_chunks_cleanup_gate_uses_nonempty_count(mock_upsert, mock
     This verifies that the expected_text fix doesn't accidentally break the gate
     for files where some (but not all) chunks are empty.
     """
-    from carta.embed.pipeline import _embed_one_file
+    from carta.embed.file_embed import _embed_one_file
 
     repo = tmp_path
     doc = repo / "docs" / "c.md"
@@ -423,7 +423,7 @@ def test_partial_empty_chunks_cleanup_gate_uses_nonempty_count(mock_upsert, mock
 
     # Patch chunk_text to return 3 chunks where 1 is empty-text, 2 are real.
     # This simulates the scenario where upsert_chunks drops 1 empty, returns 2.
-    with patch("carta.embed.pipeline.chunk_text") as mock_chunk:
+    with patch("carta.embed.file_embed.chunk_text") as mock_chunk:
         mock_chunk.return_value = [
             {"chunk_index": 0, "text": "real content one"},
             {"chunk_index": 1, "text": ""},  # empty — will be dropped by guard
@@ -435,16 +435,16 @@ def test_partial_empty_chunks_cleanup_gate_uses_nonempty_count(mock_upsert, mock
     mock_del.assert_called_once()
 
 
-@patch("carta.embed.pipeline._mark_or_collect_visual_pages", return_value={})
-@patch("carta.embed.pipeline.upsert_chunks", return_value=0)
-@patch("carta.embed.pipeline.extract_pdf_text_and_classify")
-@patch("carta.embed.pipeline.PageAnalyzer")
+@patch("carta.embed.file_embed._mark_or_collect_visual_pages", return_value={})
+@patch("carta.embed.file_embed.upsert_chunks", return_value=0)
+@patch("carta.embed.file_embed.extract_pdf_text_and_classify")
+@patch("carta.embed.file_embed.PageAnalyzer")
 def test_pdf_zero_usable_queues_all_pages_for_ocr(
         mock_analyzer, mock_extract, mock_upsert, mock_mark, tmp_path):
     """A textless PDF with nothing auto-queued is routed to OCR — every page is
     queued for the --visual drain — instead of dead-ending at extraction_failed
     (#38 part 1)."""
-    from carta.embed.pipeline import _embed_one_file
+    from carta.embed.file_embed import _embed_one_file
     from carta.embed.visual_queue import VISUAL_PENDING_KEY
     repo = tmp_path
     doc = repo / "docs" / "scan.pdf"
@@ -463,15 +463,15 @@ def test_pdf_zero_usable_queues_all_pages_for_ocr(
     assert updates[VISUAL_PENDING_KEY] == [1, 2]
 
 
-@patch("carta.embed.pipeline._mark_or_collect_visual_pages", return_value={})
-@patch("carta.embed.pipeline.upsert_chunks", return_value=0)
-@patch("carta.embed.pipeline.extract_pdf_text_and_classify")
-@patch("carta.embed.pipeline.PageAnalyzer")
+@patch("carta.embed.file_embed._mark_or_collect_visual_pages", return_value={})
+@patch("carta.embed.file_embed.upsert_chunks", return_value=0)
+@patch("carta.embed.file_embed.extract_pdf_text_and_classify")
+@patch("carta.embed.file_embed.PageAnalyzer")
 def test_pdf_zero_usable_flags_when_vision_disabled(
         mock_analyzer, mock_extract, mock_upsert, mock_mark, tmp_path, capsys):
     """With OCR/vision disabled there is no recovery path, so a textless PDF is
     still flagged extraction_failed."""
-    from carta.embed.pipeline import _embed_one_file
+    from carta.embed.file_embed import _embed_one_file
     repo = tmp_path
     doc = repo / "docs" / "scan.pdf"
     doc.parent.mkdir(parents=True)
@@ -489,14 +489,14 @@ def test_pdf_zero_usable_flags_when_vision_disabled(
     assert "0 extractable characters" in capsys.readouterr().out
 
 
-@patch("carta.embed.pipeline._mark_or_collect_visual_pages")
-@patch("carta.embed.pipeline.upsert_chunks", return_value=0)
-@patch("carta.embed.pipeline.extract_pdf_text_and_classify")
-@patch("carta.embed.pipeline.PageAnalyzer")
+@patch("carta.embed.file_embed._mark_or_collect_visual_pages")
+@patch("carta.embed.file_embed.upsert_chunks", return_value=0)
+@patch("carta.embed.file_embed.extract_pdf_text_and_classify")
+@patch("carta.embed.file_embed.PageAnalyzer")
 def test_pdf_zero_text_with_queued_visual_pages_not_flagged(
         mock_analyzer, mock_extract, mock_upsert, mock_mark, tmp_path):
     """A PDF awaiting pass-2 visual embedding is NOT extraction_failed."""
-    from carta.embed.pipeline import _embed_one_file
+    from carta.embed.file_embed import _embed_one_file
     from carta.embed.visual_queue import VISUAL_PENDING_KEY
     repo = tmp_path
     doc = repo / "docs" / "scan.pdf"
@@ -514,15 +514,15 @@ def test_pdf_zero_text_with_queued_visual_pages_not_flagged(
     assert updates["status"] != "extraction_failed"
 
 
-@patch("carta.embed.pipeline.delete_other_points")
-@patch("carta.embed.pipeline._build_vision_metadata", return_value=None)
-@patch("carta.embed.pipeline.extract_pdf_text_and_classify")
-@patch("carta.embed.pipeline.PageAnalyzer")
+@patch("carta.embed.file_embed.delete_other_points")
+@patch("carta.embed.file_embed._build_vision_metadata", return_value=None)
+@patch("carta.embed.file_embed.extract_pdf_text_and_classify")
+@patch("carta.embed.file_embed.PageAnalyzer")
 def test_empty_image_chunks_do_not_trip_partial_upsert_gate(
         mock_analyzer, mock_extract, mock_vmeta, mock_del, tmp_path, capsys):
     """A dropped (empty-text) image chunk is a clean drop, not a partial failure:
     the stale-generation cleanup must still run and no partial-upsert warning prints."""
-    from carta.embed import pipeline as pl
+    import carta.embed.file_embed
     repo = tmp_path
     doc = repo / "docs" / "mixed.pdf"
     doc.parent.mkdir(parents=True)
@@ -540,13 +540,13 @@ def test_empty_image_chunks_do_not_trip_partial_upsert_gate(
         real_counts["kept"] = len(kept)
         return len(kept)
 
-    with patch("carta.embed.pipeline.upsert_chunks", side_effect=fake_upsert), \
-         patch("carta.embed.pipeline.extract_pdf_text",
+    with patch("carta.embed.file_embed.upsert_chunks", side_effect=fake_upsert), \
+         patch("carta.embed.file_embed.extract_pdf_text",
                return_value=[{"page": 1, "text": "real text"}, {"page": 2, "text": ""}]):
         cfg = {"project_name": "test", "qdrant_url": "http://localhost:6333",
                "embed": {"ollama_url": "http://x", "ollama_model": "m",
                          "two_pass_visual": True}}
-        count, updates = pl._embed_one_file(doc, {"slug": "mixed", "doc_type": "unknown"},
+        count, updates = carta.embed.file_embed._embed_one_file(doc, {"slug": "mixed", "doc_type": "unknown"},
                                             cfg, MagicMock(), repo, 800, 0.15)
 
     out = capsys.readouterr()
@@ -554,13 +554,13 @@ def test_empty_image_chunks_do_not_trip_partial_upsert_gate(
     mock_del.assert_called_once()
 
 
-@patch("carta.embed.pipeline.delete_other_points")
-@patch("carta.embed.pipeline._build_vision_metadata", return_value=None)
+@patch("carta.embed.file_embed.delete_other_points")
+@patch("carta.embed.file_embed._build_vision_metadata", return_value=None)
 def test_empty_image_description_does_not_trip_partial_upsert_gate(
         mock_vmeta, mock_del, tmp_path, capsys):
     """An empty VLM/OCR description yields an empty image chunk that upsert_chunks
     drops — a clean drop, not a partial failure. Cleanup must still run."""
-    from carta.embed import pipeline as pl
+    import carta.embed.file_embed
 
     repo = tmp_path
     doc = repo / "docs" / "imgs.pdf"
@@ -574,15 +574,15 @@ def test_empty_image_description_does_not_trip_partial_upsert_gate(
         {"text": "a real diagram description", "page_num": 1, "image_index": 0},
         {"text": "", "page_num": 2, "image_index": 0},  # blank page → empty desc
     ]
-    with patch("carta.embed.pipeline.upsert_chunks", side_effect=fake_upsert), \
-         patch("carta.embed.pipeline.extract_pdf_text",
+    with patch("carta.embed.file_embed.upsert_chunks", side_effect=fake_upsert), \
+         patch("carta.embed.file_embed.extract_pdf_text",
                return_value=[{"page": 1, "text": "real body text"}]), \
          patch("carta.vision.router.extract_image_descriptions_intelligent",
                return_value=descs):
         cfg = {"project_name": "test", "qdrant_url": "http://localhost:6333",
                "embed": {"ollama_url": "http://x", "ollama_model": "m",
                          "two_pass_visual": False}}
-        count, updates = pl._embed_one_file(doc, {"slug": "imgs", "doc_type": "unknown"},
+        count, updates = carta.embed.file_embed._embed_one_file(doc, {"slug": "imgs", "doc_type": "unknown"},
                                             cfg, MagicMock(), repo, 800, 0.15)
 
     out = capsys.readouterr()
@@ -611,16 +611,16 @@ class TestRunEmbedFileLifecycle:
         doc.write_text("# hi\n\ncontent\n")
         return repo, doc
 
-    @patch("carta.embed.pipeline.QdrantClient")
-    @patch("carta.embed.pipeline.ensure_collection")
-    @patch("carta.embed.pipeline.mark_sidecar_stale")
-    @patch("carta.embed.pipeline._embed_one_file",
+    @patch("carta.embed.orchestrator.make_client")
+    @patch("carta.embed.orchestrator.ensure_collection")
+    @patch("carta.embed.sidecar_updates.mark_sidecar_stale")
+    @patch("carta.embed.orchestrator._embed_one_file",
            return_value=(3, {"status": "embedded", "chunk_count": 3}))
-    @patch("carta.embed.pipeline.find_config")
+    @patch("carta.embed.orchestrator.find_config")
     def test_successful_embed_ends_embedded_not_stale(
             self, mock_fc, mock_embed, mock_mark, mock_ensure, mock_qc, tmp_path):
         """After successful re-embed: sidecar status == 'embedded' and stale_as_of is None."""
-        from carta.embed.pipeline import run_embed_file
+        from carta.embed.orchestrator import run_embed_file
         from carta.embed.induct import sidecar_path, read_sidecar
         repo, doc = self._setup_repo(tmp_path)
         mock_fc.return_value = repo / ".carta" / "config.yaml"
@@ -637,16 +637,16 @@ class TestRunEmbedFileLifecycle:
             f"Expected stale_as_of=None after successful re-embed, got {sc['stale_as_of']!r}."
         )
 
-    @patch("carta.embed.pipeline.QdrantClient")
-    @patch("carta.embed.pipeline.ensure_collection")
-    @patch("carta.embed.pipeline.mark_sidecar_stale")
-    @patch("carta.embed.pipeline._embed_one_file",
+    @patch("carta.embed.orchestrator.make_client")
+    @patch("carta.embed.orchestrator.ensure_collection")
+    @patch("carta.embed.sidecar_updates.mark_sidecar_stale")
+    @patch("carta.embed.orchestrator._embed_one_file",
            return_value=(0, {"status": "extraction_failed", "chunk_count": 0}))
-    @patch("carta.embed.pipeline.find_config")
+    @patch("carta.embed.orchestrator.find_config")
     def test_extraction_failed_status_survives_lifecycle_merge(
             self, mock_fc, mock_embed, mock_mark, mock_ensure, mock_qc, tmp_path):
         """extraction_failed from _embed_one_file must not be overwritten by lifecycle_updates."""
-        from carta.embed.pipeline import run_embed_file
+        from carta.embed.orchestrator import run_embed_file
         from carta.embed.induct import sidecar_path, read_sidecar
         repo, doc = self._setup_repo(tmp_path)
         mock_fc.return_value = repo / ".carta" / "config.yaml"
@@ -663,14 +663,14 @@ class TestRunEmbedFileLifecycle:
             f"Expected stale_as_of=None even on extraction_failed, got {sc['stale_as_of']!r}."
         )
 
-    @patch("carta.embed.pipeline.QdrantClient")
-    @patch("carta.embed.pipeline.ensure_collection")
-    @patch("carta.embed.pipeline.mark_sidecar_stale")
-    @patch("carta.embed.pipeline.find_config")
+    @patch("carta.embed.orchestrator.make_client")
+    @patch("carta.embed.orchestrator.ensure_collection")
+    @patch("carta.embed.sidecar_updates.mark_sidecar_stale")
+    @patch("carta.embed.orchestrator.find_config")
     def test_force_reembeds_even_when_hash_unchanged(
             self, mock_fc, mock_mark, mock_ensure, mock_qc, tmp_path):
         """force=True must bypass the hash short-circuit — _embed_one_file called on both runs."""
-        from carta.embed.pipeline import run_embed_file
+        from carta.embed.orchestrator import run_embed_file
         repo, doc = self._setup_repo(tmp_path)
         mock_fc.return_value = repo / ".carta" / "config.yaml"
         cfg = self._cfg()
@@ -679,7 +679,7 @@ class TestRunEmbedFileLifecycle:
             (3, {"status": "embedded", "chunk_count": 3}),
             (3, {"status": "embedded", "chunk_count": 3}),
         ]
-        with patch("carta.embed.pipeline._embed_one_file",
+        with patch("carta.embed.orchestrator._embed_one_file",
                    side_effect=embed_returns) as mock_embed:
             # First run: inducts the file (no existing sidecar)
             result1 = run_embed_file(doc, cfg, force=True)
@@ -697,19 +697,19 @@ class TestRunEmbedFileLifecycle:
                 f"got {mock_embed.call_count} calls."
             )
 
-    @patch("carta.embed.pipeline.QdrantClient")
-    @patch("carta.embed.pipeline.ensure_collection")
-    @patch("carta.embed.pipeline.mark_sidecar_stale")
-    @patch("carta.embed.pipeline.find_config")
+    @patch("carta.embed.orchestrator.make_client")
+    @patch("carta.embed.orchestrator.ensure_collection")
+    @patch("carta.embed.sidecar_updates.mark_sidecar_stale")
+    @patch("carta.embed.orchestrator.find_config")
     def test_no_force_hash_unchanged_still_skips(
             self, mock_fc, mock_mark, mock_ensure, mock_qc, tmp_path):
         """Without force, a file whose hash matches the sidecar must be skipped on the second run."""
-        from carta.embed.pipeline import run_embed_file
+        from carta.embed.orchestrator import run_embed_file
         repo, doc = self._setup_repo(tmp_path)
         mock_fc.return_value = repo / ".carta" / "config.yaml"
         cfg = self._cfg()
 
-        with patch("carta.embed.pipeline._embed_one_file",
+        with patch("carta.embed.orchestrator._embed_one_file",
                    return_value=(3, {"status": "embedded", "chunk_count": 3})) as mock_embed:
             # First run with force=True to seed the sidecar with the current hash
             result1 = run_embed_file(doc, cfg, force=True)
@@ -727,10 +727,10 @@ class TestRunEmbedFileLifecycle:
             )
 
 
-@patch("carta.embed.pipeline.delete_other_points")
-@patch("carta.embed.pipeline.upsert_chunks", return_value=1)
-@patch("carta.embed.pipeline.chunk_text")
-@patch("carta.embed.pipeline.extract_pdf_text_and_classify")
+@patch("carta.embed.file_embed.delete_other_points")
+@patch("carta.embed.file_embed.upsert_chunks", return_value=1)
+@patch("carta.embed.file_embed.chunk_text")
+@patch("carta.embed.file_embed.extract_pdf_text_and_classify")
 def test_reembed_unions_fresh_classification_with_prior_visual_pending(
         mock_extract, mock_chunk, mock_upsert, mock_delete, tmp_path):
     """A `carta flag`-created force-queue (deep_scan: requested + visual_pending)
@@ -740,7 +740,7 @@ def test_reembed_unions_fresh_classification_with_prior_visual_pending(
     flag forced that this pass's classifier calls something else (e.g. plain
     text this time around) — instead the fresh queue must be UNIONED with
     whatever was already pending while deep_scan is still "requested"."""
-    from carta.embed.pipeline import _embed_one_file
+    from carta.embed.file_embed import _embed_one_file
     from carta.embed.induct import write_sidecar
     from carta.embed.visual_queue import VISUAL_PENDING_KEY
     from carta.vision.classifier import PageClass
@@ -783,16 +783,16 @@ def test_reembed_unions_fresh_classification_with_prior_visual_pending(
     assert sidecar_updates[VISUAL_PENDING_KEY] == [1, 2, 3]
 
 
-@patch("carta.embed.pipeline.delete_other_points")
-@patch("carta.embed.pipeline.upsert_chunks", return_value=1)
-@patch("carta.embed.pipeline.chunk_text")
-@patch("carta.embed.pipeline.extract_pdf_text_and_classify")
+@patch("carta.embed.file_embed.delete_other_points")
+@patch("carta.embed.file_embed.upsert_chunks", return_value=1)
+@patch("carta.embed.file_embed.chunk_text")
+@patch("carta.embed.file_embed.extract_pdf_text_and_classify")
 def test_reembed_without_deep_scan_flag_does_not_union(
         mock_extract, mock_chunk, mock_upsert, mock_delete, tmp_path):
     """Sanity companion: without an active deep_scan flag, a plain re-embed's
     fresh classification is NOT unioned with stale prior visual_pending — the
     union guard must not leak into ordinary (non-flagged) re-embeds."""
-    from carta.embed.pipeline import _embed_one_file
+    from carta.embed.file_embed import _embed_one_file
     from carta.embed.induct import write_sidecar
     from carta.embed.visual_queue import VISUAL_PENDING_KEY
     from carta.vision.classifier import PageClass

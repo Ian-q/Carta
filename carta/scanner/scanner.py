@@ -396,7 +396,8 @@ except ImportError:
     QdrantClient = None  # type: ignore[assignment,misc]
 
 try:
-    from carta.embed.pipeline import get_embedding, collection_name
+    from carta.embed.embed import get_embedding
+    from carta.config import collection_name
 except Exception:
     get_embedding = None  # type: ignore[assignment]
     collection_name = None  # type: ignore[assignment]
@@ -466,6 +467,9 @@ def _query_related(
 
     try:
         vec = get_embedding(doc_text, ollama_url=ollama_url, model=model)
+        # Not carta.qdrant.make_client: this path treats qdrant-client as optional
+        # (QdrantClient is None when it is missing, checked above), and tests
+        # patch carta.scanner.scanner.QdrantClient.
         client = QdrantClient(url=cfg.get("qdrant_url", "http://localhost:6333"), timeout=5)
         # query_dense passes using="dense" on named-vector (hybrid) collections, which
         # Qdrant requires there; without it every query 400'd and was swallowed (#178).

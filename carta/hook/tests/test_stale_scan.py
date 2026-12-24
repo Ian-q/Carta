@@ -77,7 +77,7 @@ def _fused_hits(dense_specs, sparse_ids):
     sparse_ids:  [id, ...] in sparse-lane rank order.
     """
     from unittest.mock import MagicMock
-    from carta.embed import pipeline
+    import carta.search.hybrid
 
     def _pt(pid, score):
         p = MagicMock()
@@ -88,8 +88,8 @@ def _fused_hits(dense_specs, sparse_ids):
 
     dense = [_pt(pid, cos) for pid, cos in dense_specs]
     sparse = [_pt(pid, 10.0) for pid in sparse_ids]
-    fused = pipeline._fuse_lanes(dense, sparse, top_n=5, k=2)
-    return [pipeline._text_hit(e["point"].payload, e["score"], e["ranks"], e["dense_score"])
+    fused = carta.search.hybrid._fuse_lanes(dense, sparse, top_n=5, k=2)
+    return [carta.search.hybrid._text_hit(e["point"].payload, e["score"], e["ranks"], e["dense_score"])
             for e in fused]
 
 
@@ -145,11 +145,11 @@ def test_gate_does_not_read_the_cross_collection_ordering_field():
     """`score` is INTRA-collection while ordering comes from `fused_score`, so
     hits[0] is not necessarily the best candidate. Gating on hits[0] alone
     discards better candidates sitting behind it."""
-    from carta.embed import pipeline
+    import carta.search.search
 
     weak = _fused_hits([("weak", 0.20)], ["weak"])       # score 1.0, cosine 0.20
     strong = _fused_hits([("strong", 0.88)], [])          # score 0.5, cosine 0.88
-    merged = pipeline._rrf_merge_collections([weak, strong], top_n=5)
+    merged = carta.search.search._rrf_merge_collections([weak, strong], top_n=5)
     assert merged[0]["dense_score"] == 0.20               # weak leads the list
 
     _result, judged = _scan_with(merged)
@@ -165,7 +165,6 @@ def test_default_search_fn_actually_applies_search_cfg(monkeypatch):
     dropping the depth override, the ColPali kill and the rerank kill in one edit
     — previously failed no test in the suite.
     """
-    import carta.embed.pipeline as pipeline
 
     seen = {}
 
@@ -173,7 +172,7 @@ def test_default_search_fn_actually_applies_search_cfg(monkeypatch):
         seen.update(cfg)
         return []
 
-    monkeypatch.setattr(pipeline, "run_search", fake_run_search)
+    monkeypatch.setattr("carta.search.search.run_search", fake_run_search)
     run_stale_scan(Path("/repo"), _CFG, [_doc()], judge_fn=lambda s, c: False)
 
     search = seen.get("search", {})
@@ -189,7 +188,6 @@ def test_scan_counts_candidates_truncated_before_the_gate(monkeypatch):
     non-zero value means even that depth is too shallow for the corpus, which is
     otherwise invisible: a missed warning looks identical to no warning.
     """
-    import carta.embed.pipeline as pipeline
 
     fused = [{"source": f"docs/c{i}.md", "score": 0.9 - i * 0.01, "excerpt": "x"}
              for i in range(12)]
@@ -201,7 +199,7 @@ def test_scan_counts_candidates_truncated_before_the_gate(monkeypatch):
             trace_stages["final"] = fused[:5]
         return fused[:5]
 
-    monkeypatch.setattr(pipeline, "run_search", fake_run_search)
+    monkeypatch.setattr("carta.search.search.run_search", fake_run_search)
 
     result = run_stale_scan(Path("/repo"), _CFG, [_doc()],
                             judge_fn=lambda section_text, candidate: False)

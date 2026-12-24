@@ -103,7 +103,7 @@ def capture_note(cfg: dict, repo_root: Path, text: str, *,
     path.write_text(content)
     rel = str(path.relative_to(repo_root))
 
-    from carta.embed.pipeline import run_embed_file
+    from carta.embed.orchestrator import run_embed_file
     try:
         result = run_embed_file(path, cfg) or {}
     except Exception as e:

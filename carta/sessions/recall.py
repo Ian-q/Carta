@@ -29,6 +29,7 @@ from qdrant_client.models import FieldCondition, Filter, MatchAny, MatchValue
 from carta.sessions import provenance as prov
 from carta.sessions.index import session_filter, sessions_collection
 from carta.sessions.record import headline_prompt
+from carta.qdrant import make_client
 
 DEFAULT_LIMIT = 5
 PASSAGE_CHARS = 320
@@ -113,7 +114,7 @@ def _search_points(client: QdrantClient, coll: str, query: str, qvec: list[float
     hybrid = collection_is_hybrid(client, coll)
     hcfg = (cfg.get("search") or {}).get("hybrid") or {}
     if hybrid and hcfg.get("enabled", False):
-        from carta.embed.pipeline import _hybrid_query_collection
+        from carta.search.hybrid import _hybrid_query_collection
         from carta.embed.sparse import bm25_model_for
         fused = _hybrid_query_collection(
             client, coll, query, qvec, fetch,
@@ -175,7 +176,7 @@ def recall(query: str, cfg: dict, *, since_ts: int | None = None,
     limit = max(1, int(limit))
     coll = sessions_collection(cfg)
     if client is None:
-        client = QdrantClient(url=cfg["qdrant_url"], timeout=timeout)
+        client = make_client(url=cfg["qdrant_url"], timeout=timeout)
     if not client.collection_exists(coll):
         raise RecallUnavailable(
             f"no sessions are indexed yet ({coll} does not exist). "
@@ -336,7 +337,7 @@ def sessions_search_fn(cfg: dict, client: QdrantClient | None = None):
     def _search(query: str, k: int) -> list[dict]:
         nonlocal client
         if client is None:
-            client = QdrantClient(url=cfg["qdrant_url"], timeout=10)
+            client = make_client(url=cfg["qdrant_url"], timeout=10)
         return recall(query, cfg, limit=k, passages=0, client=client)
     return _search
 

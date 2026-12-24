@@ -129,9 +129,10 @@ Every test runs with:
 
 ## Architecture Notes
 
-- CLI (`carta/cli.py`) dispatches to command handlers
+- CLI (`carta/cli.py`): `build_parser()` defines every subcommand; `main()` dispatches through the `COMMANDS` table to the `cmd_*` handlers
 - Config loaded via `find_config()` → `load_config()`
-- Pipeline modules coordinate multi-step workflows
+- Embed run: `carta/embed/orchestrator.py` drives discovery, the per-file embed (`carta/embed/file_embed.py`) and sidecar updates; `carta embed --visual` is `carta/embed/visual_drain.py`. Search is `carta/search/search.py` (`run_search`) and `carta/search/focus.py` (`run_focus`). `carta/embed/pipeline.py` only re-exports these for old imports
+- Qdrant clients come from `carta/qdrant.py::make_client`
 - Sidecar files: `.carta/sidecars/<source-path-relative-to-repo>.embed-meta.yaml` track embedding status (mirror the source tree — not colocated; the name keeps the extension, e.g. `docs/foo.md.embed-meta.yaml`; older extension-stripped names still read and are renamed by `carta embed`)
 - Lock file: `.carta/embed.lock` for concurrency control
 - Collections named: `{project_name}_{type}` (e.g., `myproject_doc`)
