@@ -30,7 +30,7 @@ Identify any files flagged `embed_induction_needed` in the scan results — thes
 
 For each file flagged `embed_induction_needed`:
 
-1. Check if a `.embed-meta.yaml` sidecar already exists for the file. Sidecars live under `.carta/sidecars/`, mirroring the source file's repo-relative path (e.g. `docs/reference/foo.pdf` → `.carta/sidecars/docs/reference/foo.embed-meta.yaml`) — they are **not** colocated beside the file.
+1. Check if a `.embed-meta.yaml` sidecar already exists for the file. Sidecars live under `.carta/sidecars/`, mirroring the source file's repo-relative path (e.g. `docs/reference/foo.pdf` → `.carta/sidecars/docs/reference/foo.pdf.embed-meta.yaml`; older sidecars may use the extension-stripped `foo.embed-meta.yaml`, which still counts) — they are **not** colocated beside the file.
    - If yes: read it and confirm it has at minimum `slug`, `doc_type`, and `status` fields.
    - If no: create a minimal sidecar with:
      ```yaml

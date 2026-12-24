@@ -268,10 +268,17 @@ agent drafts → human approves → `carta claude-md record`); metadata lives ou
 
 Embedding state lives at `.carta/sidecars/<source-path-relative-to-repo>.embed-meta.yaml`
 — mirrors the source tree, **not** colocated beside the file (`carta/embed/induct.py::sidecar_path`).
+The name keeps the source extension (`docs/foo.md` → `docs/foo.md.embed-meta.yaml`), so same-stem
+files (`foo.md` + `foo.pdf`) never share a sidecar (#89).
 
-Spreadsheet sources (`.csv`/`.xlsx`) use extension-preserving sidecar names
-(`data.csv.embed-meta.yaml`) so same-stem files never collide; `.md`/`.pdf`
-keep the legacy extension-stripped names.
+`.md`/`.pdf` sidecars written before #89 carry the **legacy extension-stripped** name
+(`docs/foo.embed-meta.yaml`) and keep working without a re-embed: `sidecar_path` falls back to a
+legacy sidecar only when its recorded `current_path` names that file (or, with none recorded, it is
+the only same-stem source), and `is_canonical_sidecar` accepts it only while no new-name sidecar
+exists. `carta embed` (at start) and `carta doctor --fix` rename them in place
+(`carta/embed/sidecar_names.py`: contents, `sidecar_id` and point ids unchanged; never deletes or
+overwrites); ambiguous ones are left and listed by `carta doctor`. `carta import` writes legacy-named
+bundled sidecars under the new name. Spreadsheets (`.csv`/`.xlsx`) never had a stripped name.
 
 Walk sidecars only through `carta/embed/sidecar_walk.py::iter_sidecar_files` — never
 `rglob` `.carta/sidecars/`. It skips **nested junk** (any `.carta` segment below

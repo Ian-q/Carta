@@ -152,17 +152,17 @@ class TestIterCanonicalSidecars:
 class TestSidecarNaming:
     """Extension-preserving sidecar names for spreadsheet types (spec: sidecar collision)."""
 
-    def test_md_mapping_unchanged(self, tmp_path):
+    def test_md_mapping_preserves_extension(self, tmp_path):
         f = tmp_path / "docs" / "data.md"
         from carta.embed.induct import sidecar_path
         assert sidecar_path(f, tmp_path) == (
-            tmp_path / ".carta" / "sidecars" / "docs" / "data.embed-meta.yaml")
+            tmp_path / ".carta" / "sidecars" / "docs" / "data.md.embed-meta.yaml")
 
-    def test_pdf_mapping_unchanged(self, tmp_path):
+    def test_pdf_mapping_preserves_extension(self, tmp_path):
         f = tmp_path / "docs" / "data.pdf"
         from carta.embed.induct import sidecar_path
         assert sidecar_path(f, tmp_path) == (
-            tmp_path / ".carta" / "sidecars" / "docs" / "data.embed-meta.yaml")
+            tmp_path / ".carta" / "sidecars" / "docs" / "data.pdf.embed-meta.yaml")
 
     def test_csv_preserves_extension(self, tmp_path):
         f = tmp_path / "docs" / "data.csv"

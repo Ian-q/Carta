@@ -231,21 +231,21 @@ def test_generate_sidecar_stub_collection_from_cfg(tmp_path):
 def test_sidecar_path_mirrors_repo_structure(tmp_path):
     file_path = tmp_path / "docs" / "manuals" / "chip.pdf"
     result = sidecar_path(file_path, tmp_path)
-    expected = tmp_path / ".carta" / "sidecars" / "docs" / "manuals" / "chip.embed-meta.yaml"
+    expected = tmp_path / ".carta" / "sidecars" / "docs" / "manuals" / "chip.pdf.embed-meta.yaml"
     assert result == expected
 
 
 def test_sidecar_path_markdown(tmp_path):
     file_path = tmp_path / "docs" / "guide.md"
     result = sidecar_path(file_path, tmp_path)
-    expected = tmp_path / ".carta" / "sidecars" / "docs" / "guide.embed-meta.yaml"
+    expected = tmp_path / ".carta" / "sidecars" / "docs" / "guide.md.embed-meta.yaml"
     assert result == expected
 
 
 def test_sidecar_path_at_repo_root(tmp_path):
     file_path = tmp_path / "README.md"
     result = sidecar_path(file_path, tmp_path)
-    expected = tmp_path / ".carta" / "sidecars" / "README.embed-meta.yaml"
+    expected = tmp_path / ".carta" / "sidecars" / "README.md.embed-meta.yaml"
     assert result == expected
 
 
@@ -261,7 +261,7 @@ def test_write_sidecar_creates_yaml(tmp_path):
     stub = {"slug": "chip", "status": "pending", "doc_type": "datasheet"}
     path = write_sidecar(f, stub, repo_root)
     assert path.exists()
-    assert path == tmp_path / ".carta" / "sidecars" / "docs" / "chip.embed-meta.yaml"
+    assert path == tmp_path / ".carta" / "sidecars" / "docs" / "chip.pdf.embed-meta.yaml"
 
 
 def test_sidecar_round_trip(tmp_path):
@@ -696,7 +696,7 @@ def _write_md_with_pending_sidecar(tmp_path, rel="docs/spec.md", slug="spec"):
     src = tmp_path / rel
     src.parent.mkdir(parents=True, exist_ok=True)
     src.write_text("hello")
-    sc = tmp_path / ".carta" / "sidecars" / Path(rel).with_suffix(".embed-meta.yaml")
+    sc = tmp_path / ".carta" / "sidecars" / Path(rel).parent / (Path(rel).name + ".embed-meta.yaml")
     sc.parent.mkdir(parents=True, exist_ok=True)
     sc.write_text(_yaml.dump({
         "slug": slug, "doc_type": "spec", "status": "pending", "current_path": rel,
@@ -765,6 +765,42 @@ def test_run_embed_partial_persist_not_marked_embedded(
     assert "spec.md" in result["partial"]
     updated = _yaml.safe_load(sc.read_text())
     assert updated["status"] == "partial"
+
+
+@patch("carta.embed.pipeline.QdrantClient")
+@patch("carta.embed.pipeline.upsert_chunks")
+@patch("carta.embed.pipeline.chunk_text")
+@patch("carta.embed.pipeline.extract_markdown_text")
+def test_run_embed_renames_legacy_sidecar_and_keeps_its_state(
+    mock_extract, mock_chunk, mock_upsert, mock_qdrant_cls, tmp_path
+):
+    """#89: a pre-#89 extension-stripped sidecar is renamed at the start of the run,
+    keeps its sidecar_id, and a same-stem PDF gets its own sidecar."""
+    import yaml as _yaml
+    mock_qdrant_cls.return_value = MagicMock()
+    mock_extract.return_value = ([{"page": 1, "text": "hello", "headings": []}], {})
+    mock_chunk.return_value = [{"text": "chunk a", "chunk_index": 0}]
+    mock_upsert.return_value = 1
+
+    src = tmp_path / "docs" / "spec.md"
+    src.parent.mkdir(parents=True)
+    src.write_text("hello")
+    (tmp_path / "docs" / "spec.pdf").write_bytes(b"%PDF-1.4")
+    legacy = tmp_path / ".carta" / "sidecars" / "docs" / "spec.embed-meta.yaml"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text(_yaml.dump({"slug": "spec", "doc_type": "spec", "status": "pending",
+                                  "current_path": "docs/spec.md", "sidecar_id": "sid-legacy"}))
+
+    with patch("carta.embed.pipeline.extract_pdf_text", return_value=([], {})):
+        run_embed(tmp_path, _NO_HEADER_CFG)
+
+    assert not legacy.exists()
+    new = tmp_path / ".carta" / "sidecars" / "docs" / "spec.md.embed-meta.yaml"
+    data = _yaml.safe_load(new.read_text())
+    assert data["sidecar_id"] == "sid-legacy"
+    assert data["status"] == "embedded"
+    pdf_sc = tmp_path / ".carta" / "sidecars" / "docs" / "spec.pdf.embed-meta.yaml"
+    assert _yaml.safe_load(pdf_sc.read_text())["current_path"] == "docs/spec.pdf"
 
 
 def test_discover_pending_files_repicks_failed_and_partial(tmp_path):

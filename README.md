@@ -1034,7 +1034,10 @@ data-quality issues — no Ollama calls required:
   when `.carta/quarantine/` exists but is not git-ignored (`carta init` adds it to `.gitignore`).
   It also lists **orphan sidecars** — sidecars whose source file is missing (deleted, or not
   checked out on this branch) — with a count and samples; `--fix` quarantines those the same
-  way and leaves their Qdrant points alone.
+  way and leaves their Qdrant points alone. Sidecars still using the old extension-stripped name
+  (`docs/foo.embed-meta.yaml` instead of `docs/foo.md.embed-meta.yaml`) are counted and still read;
+  `--fix` (and every `carta embed`) renames them, contents unchanged. One that records no source
+  while both `foo.md` and `foo.pdf` exist is listed as ambiguous and left for you to resolve.
 - **Visual drift** — a `_visual` collection that disagrees with the sidecar, reconciled per page:
   a page marked done with no point, a point for a page neither done nor queued, or duplicate
   points. A queued page that still has its old point is not drift (the re-drain overwrites it).
