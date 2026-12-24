@@ -15,7 +15,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from carta.embed import embed as embed_mod
-from carta.embed import pipeline
+import carta.embed.pipeline
+import carta.search.hybrid
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -113,10 +114,10 @@ def test_lane_queries_fall_back_to_dense_when_sparse_encoder_missing(capsys):
     lane and say so."""
     client = MagicMock()
     client.query_points.return_value = SimpleNamespace(points=[_pt("a", 0.9), _pt("b", 0.8)])
-    pipeline._SPARSE_FALLBACK_WARNED.clear()
-    with patch.object(pipeline, "embed_sparse_query",
+    carta.search.hybrid._SPARSE_FALLBACK_WARNED.clear()
+    with patch("carta.search.hybrid.embed_sparse_query",
                       side_effect=ImportError("No module named 'fastembed'")):
-        dense, sparse = pipeline._lane_queries(
+        dense, sparse = carta.search.hybrid._lane_queries(
             client, "demo_doc", "query", [0.0] * 768, 40, "Qdrant/bm25")
     assert [p.id for p in dense] == ["a", "b"]
     assert sparse == []
@@ -128,19 +129,19 @@ def test_lane_queries_fall_back_to_dense_when_sparse_encoder_missing(capsys):
 def test_sparse_fallback_notice_prints_once_per_collection(capsys):
     client = MagicMock()
     client.query_points.return_value = SimpleNamespace(points=[_pt("a", 0.9)])
-    pipeline._SPARSE_FALLBACK_WARNED.clear()
-    with patch.object(pipeline, "embed_sparse_query", side_effect=RuntimeError("offline")):
+    carta.search.hybrid._SPARSE_FALLBACK_WARNED.clear()
+    with patch("carta.search.hybrid.embed_sparse_query", side_effect=RuntimeError("offline")):
         for _ in range(3):
-            pipeline._lane_queries(client, "demo_doc", "q", [0.0] * 768, 40, "Qdrant/bm25")
+            carta.search.hybrid._lane_queries(client, "demo_doc", "q", [0.0] * 768, 40, "Qdrant/bm25")
     assert capsys.readouterr().err.count("dense-only") == 1
 
 
 def test_hybrid_query_collection_returns_dense_hits_without_fastembed(capsys):
     client = MagicMock()
     client.query_points.return_value = SimpleNamespace(points=[_pt("a", 0.9), _pt("b", 0.8)])
-    pipeline._SPARSE_FALLBACK_WARNED.clear()
-    with patch.object(pipeline, "embed_sparse_query", side_effect=ImportError("fastembed")):
-        fused = pipeline._hybrid_query_collection(
+    carta.search.hybrid._SPARSE_FALLBACK_WARNED.clear()
+    with patch("carta.search.hybrid.embed_sparse_query", side_effect=ImportError("fastembed")):
+        fused = carta.search.hybrid._hybrid_query_collection(
             client, "demo_doc", "q", [0.0] * 768, 5, prefetch_limit=40,
             bm25_model="Qdrant/bm25")
     assert [e["point"].id for e in fused] == ["a", "b"]
@@ -153,13 +154,13 @@ def test_run_embed_reports_refusal_instead_of_traceback(tmp_path, monkeypatch, c
     summary['errors'] and on stderr, before touching any sidecar."""
     client = MagicMock()
     client.collection_exists.return_value = False
-    monkeypatch.setattr(pipeline, "QdrantClient", lambda **kw: client)
+    monkeypatch.setattr("carta.embed.pipeline.QdrantClient", lambda **kw: client)
     monkeypatch.setattr("carta.embed.embed._fastembed_available", lambda: False)
-    monkeypatch.setattr(pipeline, "migrate_sidecars", lambda *a, **k: None)
-    monkeypatch.setattr(pipeline, "_warn_junk_sidecars", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.pipeline.migrate_sidecars", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.pipeline._warn_junk_sidecars", lambda *a, **k: None)
     cfg = {"project_name": "demo", "qdrant_url": "http://x", "docs_root": "docs/",
            "embed": {"ollama_model": "m", "ollama_url": "http://x"}}
-    summary = pipeline.run_embed(tmp_path, cfg)
+    summary = carta.embed.pipeline.run_embed(tmp_path, cfg)
     assert summary["errors"] and "fastembed" in summary["errors"][0]
     assert "fastembed" in capsys.readouterr().err
     client.create_collection.assert_not_called()

@@ -10,7 +10,8 @@ just as importantly, pin that callers who pass no budget are unaffected.
 from unittest.mock import MagicMock
 
 import carta.embed.embed as embed_mod
-import carta.embed.pipeline as pipeline
+import carta.search.hybrid
+import carta.search.search
 
 
 def _ok_response():
@@ -58,9 +59,9 @@ def test_embed_query_or_raise_forwards_timeout(monkeypatch):
         captured["timeout"] = kwargs.get("timeout")
         return [0.0] * 768
 
-    monkeypatch.setattr(pipeline, "get_embedding", fake_get_embedding)
+    monkeypatch.setattr("carta.search.hybrid.get_embedding", fake_get_embedding)
     cfg = {"embed": {"ollama_url": "http://x", "ollama_model": "m"}}
-    pipeline._embed_query_or_raise("q", cfg, ["proj_doc"], timeout=1.5)
+    carta.search.hybrid._embed_query_or_raise("q", cfg, ["proj_doc"], timeout=1.5)
     assert captured["timeout"] == 1.5
 
 
@@ -77,9 +78,9 @@ def test_embed_query_or_raise_default_timeout_is_none(monkeypatch):
         captured["timeout"] = kwargs.get("timeout", "ABSENT")
         return [0.0] * 768
 
-    monkeypatch.setattr(pipeline, "get_embedding", fake_get_embedding)
+    monkeypatch.setattr("carta.search.hybrid.get_embedding", fake_get_embedding)
     cfg = {"embed": {"ollama_url": "http://x", "ollama_model": "m"}}
-    pipeline._embed_query_or_raise("q", cfg, ["proj_doc"])
+    carta.search.hybrid._embed_query_or_raise("q", cfg, ["proj_doc"])
     assert captured["timeout"] == "ABSENT"
 
 
@@ -99,7 +100,7 @@ def _make_timeout_cfg():
 def _patch_search_deps(monkeypatch, *, collections, client_timeouts,
                        embed_timeouts, queried, clock=None):
     """Patch run_search's deps, recording the timeouts each dep receives."""
-    monkeypatch.setattr(pipeline, "find_config", lambda: "/fake/.carta/config.yaml")
+    monkeypatch.setattr("carta.search.search.find_config", lambda: "/fake/.carta/config.yaml")
 
     import carta.search.scoped as scoped_mod
     monkeypatch.setattr(scoped_mod, "get_search_collections",
@@ -109,8 +110,8 @@ def _patch_search_deps(monkeypatch, *, collections, client_timeouts,
         embed_timeouts.append(timeout)
         return [0.0] * 768
 
-    monkeypatch.setattr(pipeline, "_embed_query_or_raise", fake_embed)
-    monkeypatch.setattr(pipeline, "collection_is_hybrid", lambda c, n: False)
+    monkeypatch.setattr("carta.search.search._embed_query_or_raise", fake_embed)
+    monkeypatch.setattr("carta.search.search.collection_is_hybrid", lambda c, n: False)
 
     resp = MagicMock()
     resp.points = []
@@ -123,11 +124,11 @@ def _patch_search_deps(monkeypatch, *, collections, client_timeouts,
             queried.append(kwargs.get("collection_name"))
             return resp
 
-    monkeypatch.setattr(pipeline, "QdrantClient", FakeQdrantClient)
+    monkeypatch.setattr("carta.search.search.QdrantClient", FakeQdrantClient)
 
     if clock is not None:
         # Patch pipeline's `time` reference, NOT the real time module. Doing
-        # `setattr(pipeline.time, "monotonic", clock)` would mutate the stdlib
+        # `setattr(carta.search.search.time, "monotonic", clock)` would mutate the stdlib
         # module process-wide for the duration, handing the fake clock to pytest
         # internals and anything else running. The shim delegates everything
         # except monotonic.
@@ -139,7 +140,7 @@ def _patch_search_deps(monkeypatch, *, collections, client_timeouts,
             def __getattr__(self, name):
                 return getattr(_real_time, name)
 
-        monkeypatch.setattr(pipeline, "time", _FakeTime())
+        monkeypatch.setattr("carta.search.search.time", _FakeTime())
 
 
 def test_run_search_without_budget_keeps_legacy_timeouts(monkeypatch):
@@ -153,7 +154,7 @@ def test_run_search_without_budget_keeps_legacy_timeouts(monkeypatch):
                        client_timeouts=client_timeouts,
                        embed_timeouts=embed_timeouts, queried=queried)
 
-    pipeline.run_search("q", _make_timeout_cfg())
+    carta.search.search.run_search("q", _make_timeout_cfg())
 
     assert client_timeouts == [10], "non-hook callers must keep the 10s client"
     assert embed_timeouts == [None], "non-hook callers must not clamp the embed"
@@ -166,7 +167,7 @@ def test_run_search_budget_clamps_both_calls(monkeypatch):
                        client_timeouts=client_timeouts,
                        embed_timeouts=embed_timeouts, queried=queried)
 
-    pipeline.run_search("q", _make_timeout_cfg(), timeout_s=3)
+    carta.search.search.run_search("q", _make_timeout_cfg(), timeout_s=3)
 
     assert embed_timeouts[0] is not None and embed_timeouts[0] <= 3
     assert client_timeouts[0] is not None and client_timeouts[0] <= 3
@@ -190,7 +191,7 @@ def test_run_search_budget_exhausted_skips_later_collections(monkeypatch):
                        embed_timeouts=embed_timeouts, queried=queried,
                        clock=clock)
 
-    results = pipeline.run_search("q", _make_timeout_cfg(), timeout_s=3)
+    results = carta.search.search.run_search("q", _make_timeout_cfg(), timeout_s=3)
 
     assert results == [], "exhausted budget returns partial results, not an error"
     assert len(queried) < 3, f"expected the loop to stop early, queried {queried}"

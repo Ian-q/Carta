@@ -1,6 +1,7 @@
 from unittest.mock import MagicMock, patch
 import pytest
-from carta.embed import pipeline
+import carta.search.hybrid
+import carta.search.search
 
 
 def _pt(pid, score=1.0):
@@ -16,7 +17,7 @@ def test_fuse_lanes_matches_qdrant_rrf_at_k2():
     dense = [_pt("a"), _pt("b"), _pt("c")]
     sparse = [_pt("b"), _pt("a"), _pt("d")]
 
-    fused = pipeline._fuse_lanes(dense, sparse, top_n=4, k=2)
+    fused = carta.search.hybrid._fuse_lanes(dense, sparse, top_n=4, k=2)
 
     # a: 1/2 + 1/3 = 0.8333 | b: 1/3 + 1/2 = 0.8333 | c: 1/4 | d: 1/4
     assert [f["point"].id for f in fused[:2]] == ["a", "b"]
@@ -27,13 +28,13 @@ def test_fuse_lanes_matches_qdrant_rrf_at_k2():
     # lanes, requesting only 2 must return exactly 2 — this was previously
     # enforced by Qdrant's server-side fusion `limit`; now it's _fuse_lanes's
     # own `[:top_n]` slice, which had no covering test.
-    assert len(pipeline._fuse_lanes(dense, sparse, top_n=2, k=2)) == 2
+    assert len(carta.search.hybrid._fuse_lanes(dense, sparse, top_n=2, k=2)) == 2
 
 
 def test_fuse_lanes_admits_single_lane_hits():
     """A hit present in only one lane must still be admitted (dropping it is a
     silent recall bug), with the missing lane recorded as None."""
-    fused = pipeline._fuse_lanes([_pt("a")], [], top_n=5, k=2)
+    fused = carta.search.hybrid._fuse_lanes([_pt("a")], [], top_n=5, k=2)
     assert fused[0]["ranks"] == {"dense": 0, "sparse": None}
     assert fused[0]["score"] == pytest.approx(1/2)
 
@@ -45,7 +46,7 @@ def test_fuse_lanes_records_the_dense_lanes_raw_cosine():
     dense = [_pt("a", score=0.81), _pt("b", score=0.42)]
     sparse = [_pt("b", score=17.3)]
 
-    fused = {f["point"].id: f for f in pipeline._fuse_lanes(dense, sparse, top_n=5, k=2)}
+    fused = {f["point"].id: f for f in carta.search.hybrid._fuse_lanes(dense, sparse, top_n=5, k=2)}
 
     assert fused["a"]["dense_score"] == pytest.approx(0.81)
     assert fused["b"]["dense_score"] == pytest.approx(0.42), (
@@ -57,7 +58,7 @@ def test_fuse_lanes_dense_score_is_none_for_a_sparse_only_hit():
     """A hit the dense lane never returned has no cosine to report. It must be
     None — not 0.0, which is a real (very poor) similarity and would read as
     positive evidence of irrelevance to any consumer thresholding on it."""
-    fused = pipeline._fuse_lanes([], [_pt("only-sparse", score=9.9)], top_n=5, k=2)
+    fused = carta.search.hybrid._fuse_lanes([], [_pt("only-sparse", score=9.9)], top_n=5, k=2)
     assert fused[0]["dense_score"] is None
     assert fused[0]["ranks"] == {"dense": None, "sparse": 0}
 
@@ -80,7 +81,7 @@ def test_fuse_lanes_order_is_unaffected_by_recording_dense_score():
                 acc[p.id] = acc.get(p.id, 0.0) + 1.0 / (2 + rank)
         expected = [pid for pid, _ in sorted(acc.items(), key=lambda kv: (-kv[1], str(kv[0])))][:5]
 
-        got = [f["point"].id for f in pipeline._fuse_lanes(dense, sparse, top_n=5, k=2)]
+        got = [f["point"].id for f in carta.search.hybrid._fuse_lanes(dense, sparse, top_n=5, k=2)]
         assert got == expected
 
 
@@ -96,8 +97,8 @@ def test_rrf_k_is_configurable_and_defaults_to_2():
     # observed. Kept the DEFAULTS assertion verbatim; changed only the lane
     # ordering here so the test actually exercises the property it documents.
     dense, sparse = [_pt("a"), _pt("b")], [_pt("a"), _pt("b")]
-    at2 = pipeline._fuse_lanes(dense, sparse, top_n=2, k=2)
-    at60 = pipeline._fuse_lanes(dense, sparse, top_n=2, k=60)
+    at2 = carta.search.hybrid._fuse_lanes(dense, sparse, top_n=2, k=2)
+    at60 = carta.search.hybrid._fuse_lanes(dense, sparse, top_n=2, k=60)
     # k flattens the curve: score spread shrinks as k grows
     assert (at2[0]["score"] - at2[1]["score"]) > (at60[0]["score"] - at60[1]["score"])
 
@@ -115,11 +116,11 @@ def test_hybrid_query_issues_two_lane_queries(monkeypatch):
             resp.points = []
             return resp
 
-    monkeypatch.setattr(pipeline, "embed_sparse_query",
-                        lambda *a, **k: pipeline.__dict__.get("_TestSparse",
+    monkeypatch.setattr("carta.search.hybrid.embed_sparse_query",
+                        lambda *a, **k: carta.search.hybrid.__dict__.get("_TestSparse",
                             type("S", (), {"indices": [1, 2], "values": [0.5, 0.5]})()))
 
-    pipeline._hybrid_query_collection(
+    carta.search.hybrid._hybrid_query_collection(
         FakeClient(), "proj-a_doc", "serial bridge baud",
         dense_vec=[0.0] * 768, top_n=5, prefetch_limit=40, bm25_model="Qdrant/bm25",
     )
@@ -179,7 +180,7 @@ def _patch_run_search_deps(monkeypatch, *, captured_limits,
     seen by any query_points call (or _hybrid_query_collection call).
     """
     # Patch find_config so Path(find_config()).parent resolves without hitting disk
-    monkeypatch.setattr(pipeline, "find_config", lambda: "/fake/.carta/config.yaml")
+    monkeypatch.setattr("carta.search.search.find_config", lambda: "/fake/.carta/config.yaml")
 
     # Patch get_search_collections to return one text collection
     import carta.search.scoped as scoped_mod
@@ -187,11 +188,11 @@ def _patch_run_search_deps(monkeypatch, *, captured_limits,
                         lambda cfg, scope: ["test_proj_doc"])
 
     # Patch get_embedding to avoid Ollama calls
-    monkeypatch.setattr(pipeline, "get_embedding",
+    monkeypatch.setattr("carta.search.hybrid.get_embedding",
                         lambda *a, **k: [0.0] * 768)
 
     # Patch collection_is_hybrid
-    monkeypatch.setattr(pipeline, "collection_is_hybrid",
+    monkeypatch.setattr("carta.search.search.collection_is_hybrid",
                         lambda client, coll: is_hybrid)
 
     # Build a fake Qdrant response with n_points_per_collection points
@@ -207,7 +208,7 @@ def _patch_run_search_deps(monkeypatch, *, captured_limits,
             captured_limits.append(kwargs.get("limit"))
             return fake_resp
 
-    monkeypatch.setattr(pipeline, "QdrantClient", FakeQdrantClient)
+    monkeypatch.setattr("carta.search.search.QdrantClient", FakeQdrantClient)
 
     # Patch _hybrid_query_collection to capture its limit arg too. Returns the
     # new list-of-dicts shape (see _fuse_lanes) rather than a raw Qdrant
@@ -219,7 +220,7 @@ def _patch_run_search_deps(monkeypatch, *, captured_limits,
         return [{"point": p, "score": p.score, "ranks": {"dense": i, "sparse": None}}
                 for i, p in enumerate(fake_resp.points)]
 
-    monkeypatch.setattr(pipeline, "_hybrid_query_collection", capturing_hybrid)
+    monkeypatch.setattr("carta.search.search._hybrid_query_collection", capturing_hybrid)
 
 
 def test_run_search_overfetch_when_rerank_enabled(monkeypatch):
@@ -234,7 +235,7 @@ def test_run_search_overfetch_when_rerank_enabled(monkeypatch):
                         lambda query, texts, model_name: [0.5] * len(texts))
 
     cfg = _make_run_search_cfg(top_n=5, rerank_enabled=True, candidate_pool=30)
-    results = pipeline.run_search("serial bridge baud", cfg)
+    results = carta.search.search.run_search("serial bridge baud", cfg)
 
     # Every collection query must have used fetch_limit=30, not top_n=5
     assert captured_limits, "No query_points calls were captured"
@@ -254,7 +255,7 @@ def test_run_search_no_overfetch_when_rerank_disabled(monkeypatch):
                            n_points_per_collection=5, is_hybrid=False)
 
     cfg = _make_run_search_cfg(top_n=5, rerank_enabled=False, candidate_pool=30)
-    results = pipeline.run_search("serial bridge baud", cfg)
+    results = carta.search.search.run_search("serial bridge baud", cfg)
 
     assert captured_limits, "No query_points calls were captured"
     for lim in captured_limits:
@@ -273,7 +274,7 @@ def test_run_search_deepens_fetch_for_dedup_when_enabled(monkeypatch):
                            n_points_per_collection=30, is_hybrid=False)
 
     cfg = _make_run_search_cfg(top_n=5, rerank_enabled=False, dedupe_results=True)
-    pipeline.run_search("serial bridge baud", cfg)
+    carta.search.search.run_search("serial bridge baud", cfg)
 
     assert captured_limits, "No query_points calls were captured"
     for lim in captured_limits:
@@ -294,7 +295,7 @@ def test_run_search_hybrid_overfetch_when_rerank_enabled(monkeypatch):
 
     cfg = _make_run_search_cfg(top_n=5, rerank_enabled=True, candidate_pool=30,
                                 hybrid_enabled=True)
-    results = pipeline.run_search("serial bridge baud", cfg)
+    results = carta.search.search.run_search("serial bridge baud", cfg)
 
     assert captured_limits, "No _hybrid_query_collection calls were captured"
     for lim in captured_limits:
@@ -315,7 +316,7 @@ def test_run_search_final_truncation_rerank_on(monkeypatch):
                         lambda query, texts, model_name: list(range(len(texts))))
 
     cfg = _make_run_search_cfg(top_n=5, rerank_enabled=True, candidate_pool=30)
-    results = pipeline.run_search("q", cfg)
+    results = carta.search.search.run_search("q", cfg)
 
     assert len(results) == 5
 
@@ -327,6 +328,6 @@ def test_run_search_final_truncation_rerank_off(monkeypatch):
                            n_points_per_collection=5, is_hybrid=False)
 
     cfg = _make_run_search_cfg(top_n=5, rerank_enabled=False)
-    results = pipeline.run_search("q", cfg)
+    results = carta.search.search.run_search("q", cfg)
 
     assert len(results) <= 5

@@ -285,7 +285,7 @@ def docs_search_fn(cfg: dict, stats_sink: Optional[dict] = None) -> SearchFn:
     """
     import copy
 
-    from carta.embed.pipeline import run_search
+    from carta.search.search import run_search
 
     search_cfg = copy.deepcopy(cfg)
 

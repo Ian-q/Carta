@@ -113,7 +113,7 @@ def _search_points(client: QdrantClient, coll: str, query: str, qvec: list[float
     hybrid = collection_is_hybrid(client, coll)
     hcfg = (cfg.get("search") or {}).get("hybrid") or {}
     if hybrid and hcfg.get("enabled", False):
-        from carta.embed.pipeline import _hybrid_query_collection
+        from carta.search.hybrid import _hybrid_query_collection
         from carta.embed.sparse import bm25_model_for
         fused = _hybrid_query_collection(
             client, coll, query, qvec, fetch,

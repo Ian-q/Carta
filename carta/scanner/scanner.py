@@ -396,7 +396,8 @@ except ImportError:
     QdrantClient = None  # type: ignore[assignment,misc]
 
 try:
-    from carta.embed.pipeline import get_embedding, collection_name
+    from carta.embed.embed import get_embedding
+    from carta.config import collection_name
 except Exception:
     get_embedding = None  # type: ignore[assignment]
     collection_name = None  # type: ignore[assignment]

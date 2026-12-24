@@ -319,7 +319,7 @@ def cmd_search(args):
     if not cfg["modules"].get("doc_search"):
         print("doc_search module is disabled in config.", file=sys.stderr)
         sys.exit(1)
-    from carta.embed.pipeline import run_search
+    from carta.search.search import run_search
     query = " ".join(args.query)
     # Only pay for stage snapshots when --trace will actually read them.
     trace_stages = {} if getattr(args, "trace", None) else None
@@ -461,7 +461,7 @@ def cmd_focus(args):
     if not cfg["modules"].get("doc_search"):
         print("doc_search module is disabled in config.", file=sys.stderr)
         sys.exit(1)
-    from carta.embed.pipeline import run_focus
+    from carta.search.focus import run_focus
     repo_root = cfg_path.parent.parent
     query = " ".join(args.query) if args.query else ""
     try:
@@ -1159,7 +1159,7 @@ def _cmd_eval_substring(args, json_stream=None):
     import json
     from carta.config import load_config
     from carta.eval.harness import format_slices, run_eval
-    from carta.embed.pipeline import run_search
+    from carta.search.search import run_search
 
     cfg_path = find_config()
     cfg = load_config(cfg_path)

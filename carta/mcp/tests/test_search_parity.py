@@ -57,28 +57,28 @@ def _cfg(top_n=5):
 def backend(tmp_path, monkeypatch):
     """Wire the fake into the pipeline (and, defensively, into the server module,
     so an implementation with its own Qdrant/Ollama calls still cannot reach out)."""
-    from carta.embed import pipeline
+    from carta.search import hybrid, search
     (tmp_path / ".carta").mkdir()
     cfg_path = tmp_path / ".carta" / "config.yaml"
     cfg_path.write_text("project_name: p\n")
     fake = HybridLaneFakeQdrant(LANES)
     embed = lambda *a, **k: [1.0, 0.0]
-    monkeypatch.setattr(pipeline, "QdrantClient", lambda **kw: fake)
-    monkeypatch.setattr(pipeline, "get_embedding", embed)
-    monkeypatch.setattr(pipeline, "find_config", lambda *a, **k: cfg_path)
-    monkeypatch.setattr(pipeline, "embed_sparse_query",
+    monkeypatch.setattr("carta.search.search.QdrantClient", lambda **kw: fake)
+    monkeypatch.setattr("carta.search.hybrid.get_embedding", embed)
+    monkeypatch.setattr("carta.search.search.find_config", lambda *a, **k: cfg_path)
+    monkeypatch.setattr("carta.search.hybrid.embed_sparse_query",
                         lambda q, model_name=None: SimpleNamespace(indices=[1], values=[1.0]))
     server = _server()
     monkeypatch.setattr(server, "QdrantClient", lambda **kw: fake, raising=False)
     monkeypatch.setattr(server, "get_embedding", embed, raising=False)
     monkeypatch.setattr(server, "_repo_root_from_cfg", lambda: tmp_path)
-    return SimpleNamespace(server=server, pipeline=pipeline, fake=fake, root=tmp_path)
+    return SimpleNamespace(server=server, search=search, hybrid=hybrid, fake=fake, root=tmp_path)
 
 
 @pytest.mark.parametrize("top_k", [2, 4, 5])
 def test_mcp_search_ranks_exactly_like_run_search(backend, monkeypatch, top_k):
     monkeypatch.setattr(backend.server, "_load_cfg", lambda: _cfg())
-    expected = backend.pipeline.run_search("why", _cfg(top_n=top_k))
+    expected = backend.search.run_search("why", _cfg(top_n=top_k))
     got = backend.server.carta_search("why", top_k=top_k)
 
     assert isinstance(got, list), got
@@ -157,7 +157,7 @@ def test_invalid_scope_is_invalid_request(spy):
 ])
 def test_failures_come_back_as_error_dicts(spy, monkeypatch, exc, code):
     if exc == "embed":
-        from carta.embed.pipeline import QueryEmbeddingError
+        from carta.search.hybrid import QueryEmbeddingError
         exc = QueryEmbeddingError("Could not embed the query — is Ollama running?")
 
     def boom(*a, **k):
@@ -194,32 +194,32 @@ def test_run_search_honours_scope(backend, monkeypatch):
     real = scoped.get_search_collections
     monkeypatch.setattr(scoped, "get_search_collections",
                         lambda cfg, scope="repo": seen.append(scope) or real(cfg, scope))
-    backend.pipeline.run_search("why", _cfg(), scope="shared")
+    backend.search.run_search("why", _cfg(), scope="shared")
     assert seen == ["shared"]
 
 
 def test_run_search_passes_visual_floor_to_the_cap(backend, monkeypatch):
     seen = {}
-    real = backend.pipeline._apply_visual_cap
+    real = backend.search._apply_visual_cap
 
     def spy_cap(ordered, limit, visual_max_ratio=1.0, visual_floor=0, diverted=None):
         seen["floor"] = visual_floor
         return real(ordered, limit, visual_max_ratio, visual_floor, diverted)
 
-    monkeypatch.setattr(backend.pipeline, "_apply_visual_cap", spy_cap)
-    backend.pipeline.run_search("why", _cfg(), visual_floor=1)
+    monkeypatch.setattr(backend.search, "_apply_visual_cap", spy_cap)
+    backend.search.run_search("why", _cfg(), visual_floor=1)
     assert seen["floor"] == 1
-    backend.pipeline.run_search("why", _cfg())
+    backend.search.run_search("why", _cfg())
     assert seen["floor"] == 0
 
 
 def test_run_search_embed_failure_is_a_typed_runtime_error(backend, monkeypatch):
-    from carta.embed.pipeline import QueryEmbeddingError
+    from carta.search.hybrid import QueryEmbeddingError
 
     def down(*a, **k):
         raise ConnectionError("ollama down")
 
-    monkeypatch.setattr(backend.pipeline, "get_embedding", down)
+    monkeypatch.setattr(backend.hybrid, "get_embedding", down)
     with pytest.raises(QueryEmbeddingError) as ei:
-        backend.pipeline.run_search("why", _cfg())
+        backend.search.run_search("why", _cfg())
     assert isinstance(ei.value, RuntimeError)   # the CLI's `except RuntimeError` still applies

@@ -198,19 +198,19 @@ def test_image_descriptions_use_ingest_url(tmp_path):
 
 
 def test_query_embed_uses_query_url():
-    from carta.embed import pipeline
+    import carta.search.hybrid
     seen = []
-    with patch.object(pipeline, "get_embedding",
+    with patch("carta.search.hybrid.get_embedding",
                       side_effect=lambda q, **kw: seen.append(kw["ollama_url"]) or [0.0]):
-        pipeline._embed_query_or_raise("invented query", _cfg(ingest=INGEST), ["demo_doc"])
+        carta.search.hybrid._embed_query_or_raise("invented query", _cfg(ingest=INGEST), ["demo_doc"])
     assert seen == [QUERY]
 
 
 def test_query_embed_error_names_query_host():
-    from carta.embed import pipeline
-    with patch.object(pipeline, "get_embedding", side_effect=requests.ConnectionError("x")):
+    import carta.search.hybrid
+    with patch("carta.search.hybrid.get_embedding", side_effect=requests.ConnectionError("x")):
         with pytest.raises(RuntimeError, match="localhost:11434"):
-            pipeline._embed_query_or_raise("q", _cfg(ingest=INGEST), ["demo_doc"])
+            carta.search.hybrid._embed_query_or_raise("q", _cfg(ingest=INGEST), ["demo_doc"])
 
 
 def test_hook_query_extractor_and_judge_use_query_url():

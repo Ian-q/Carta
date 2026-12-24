@@ -129,7 +129,6 @@ class TestScanStaleness:
 @pytest.fixture
 def stub_pipeline(monkeypatch):
     """Stub out Qdrant and the per-file embed; record what got embedded."""
-    from carta.embed import pipeline
 
     class _FakeClient:
         def __init__(self, *a, **k): pass
@@ -147,11 +146,11 @@ def stub_pipeline(monkeypatch):
     def fake_mark_stale(client, coll, sidecar_id, now, exclude_generation=None):
         calls["stale_flagged"].append((sidecar_id, exclude_generation))
 
-    monkeypatch.setattr(pipeline, "QdrantClient", _FakeClient)
-    monkeypatch.setattr(pipeline, "ensure_collection", lambda *a, **k: None)
-    monkeypatch.setattr(pipeline, "collection_name", lambda *a, **k: "t_doc")
-    monkeypatch.setattr(pipeline, "_embed_one_file", fake_embed_one_file)
-    monkeypatch.setattr(pipeline, "mark_sidecar_stale", fake_mark_stale)
+    monkeypatch.setattr("carta.embed.pipeline.QdrantClient", _FakeClient)
+    monkeypatch.setattr("carta.embed.pipeline.ensure_collection", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.pipeline.collection_name", lambda *a, **k: "t_doc")
+    monkeypatch.setattr("carta.embed.pipeline._embed_one_file", fake_embed_one_file)
+    monkeypatch.setattr("carta.embed.pipeline.mark_sidecar_stale", fake_mark_stale)
     return calls
 
 
@@ -161,12 +160,12 @@ CFG = {"qdrant_url": "http://x", "embed": {"status_file": False},
 
 class TestRunEmbedReembedsChanged:
     def test_changed_file_is_reembedded_with_lifecycle(self, tmp_path, stub_pipeline):
-        from carta.embed import pipeline
+        import carta.embed.pipeline
         f = _src(tmp_path, "docs/a.md", "# v2\n")
         sc = _write_sidecar(tmp_path, "docs/a.md", file_hash="0" * 64, generation=1,
                             sidecar_id="sid-a", file_mtime=0.0)
 
-        summary = pipeline.run_embed(tmp_path, dict(CFG))
+        summary = carta.embed.pipeline.run_embed(tmp_path, dict(CFG))
 
         assert stub_pipeline["embedded"] == [("a.md", 2)]
         assert stub_pipeline["stale_flagged"] == [("sid-a", 2)]
@@ -178,21 +177,21 @@ class TestRunEmbedReembedsChanged:
         assert _reembed_sources(tmp_path) == []
 
     def test_unchanged_file_is_not_reembedded(self, tmp_path, stub_pipeline):
-        from carta.embed import pipeline
+        import carta.embed.pipeline
         f = _src(tmp_path, "docs/a.md")
         _write_sidecar(tmp_path, "docs/a.md", file_hash=compute_file_hash(f),
                        file_mtime=os.path.getmtime(f))
-        summary = pipeline.run_embed(tmp_path, dict(CFG))
+        summary = carta.embed.pipeline.run_embed(tmp_path, dict(CFG))
         assert stub_pipeline["embedded"] == []
         assert summary["reembedded"] == 0
 
     def test_hashless_untouched_file_gets_hash_backfilled_not_reembedded(
             self, tmp_path, stub_pipeline):
-        from carta.embed import pipeline
+        import carta.embed.pipeline
         f = _src(tmp_path, "docs/a.md")
         sc = _write_sidecar(tmp_path, "docs/a.md", file_mtime=os.path.getmtime(f),
                             chunk_count=4)
-        summary = pipeline.run_embed(tmp_path, dict(CFG))
+        summary = carta.embed.pipeline.run_embed(tmp_path, dict(CFG))
         assert stub_pipeline["embedded"] == []
         data = _read(sc)
         assert data["file_hash"] == compute_file_hash(f)
@@ -200,33 +199,33 @@ class TestRunEmbedReembedsChanged:
         assert summary["hashes_backfilled"] == 1
 
     def test_hashless_touched_file_is_reembedded_once(self, tmp_path, stub_pipeline):
-        from carta.embed import pipeline
+        import carta.embed.pipeline
         f = _src(tmp_path, "docs/a.md")
         sc = _write_sidecar(tmp_path, "docs/a.md", file_mtime=1.0)
-        pipeline.run_embed(tmp_path, dict(CFG))
+        carta.embed.pipeline.run_embed(tmp_path, dict(CFG))
         assert [n for n, _ in stub_pipeline["embedded"]] == ["a.md"]
         assert _read(sc)["file_hash"] == compute_file_hash(f)
         # Second run: nothing left to do.
-        pipeline.run_embed(tmp_path, dict(CFG))
+        carta.embed.pipeline.run_embed(tmp_path, dict(CFG))
         assert len(stub_pipeline["embedded"]) == 1
 
     def test_pending_file_gets_file_hash_stamped(self, tmp_path, stub_pipeline):
         """The batch path used to stamp no file_hash at all — the source of
         every hashless sidecar."""
-        from carta.embed import pipeline
+        import carta.embed.pipeline
         f = _src(tmp_path, "docs/new.md")
         sc = _write_sidecar(tmp_path, "docs/new.md", status="pending", file_hash=None)
-        pipeline.run_embed(tmp_path, dict(CFG))
+        carta.embed.pipeline.run_embed(tmp_path, dict(CFG))
         assert [n for n, _ in stub_pipeline["embedded"]] == ["new.md"]
         assert _read(sc)["file_hash"] == compute_file_hash(f)
 
     def test_stale_only_skips_pending(self, tmp_path, stub_pipeline):
-        from carta.embed import pipeline
+        import carta.embed.pipeline
         _src(tmp_path, "docs/new.md")
         _src(tmp_path, "docs/changed.md")
         _write_sidecar(tmp_path, "docs/new.md", status="pending")
         _write_sidecar(tmp_path, "docs/changed.md", file_hash="0" * 64)
-        summary = pipeline.run_embed(tmp_path, dict(CFG), stale_only=True)
+        summary = carta.embed.pipeline.run_embed(tmp_path, dict(CFG), stale_only=True)
         assert [n for n, _ in stub_pipeline["embedded"]] == ["changed.md"]
         assert summary["reembedded"] == 1
 
@@ -234,12 +233,12 @@ class TestRunEmbedReembedsChanged:
             self, tmp_path, stub_pipeline, monkeypatch):
         """A spreadsheet skipped for a missing optional dependency must not get a
         fresh hash stamped (it would then never be re-picked)."""
-        from carta.embed import pipeline
+        import carta.embed.pipeline
         _src(tmp_path, "docs/data.csv", "name\nwidget\n")
         sc = _write_sidecar(tmp_path, "docs/data.csv", file_hash="0" * 64, generation=1)
-        monkeypatch.setattr(pipeline, "_embed_one_file",
+        monkeypatch.setattr("carta.embed.pipeline._embed_one_file",
                             lambda *a, **k: (0, {"status": "pending"}))
-        pipeline.run_embed(tmp_path, dict(CFG))
+        carta.embed.pipeline.run_embed(tmp_path, dict(CFG))
         data = _read(sc)
         assert data["status"] == "pending"
         assert data["file_hash"] == "0" * 64

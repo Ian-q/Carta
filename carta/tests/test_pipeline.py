@@ -567,7 +567,7 @@ class TestRunSearch:
     def test_raises_runtime_error_when_qdrant_connection_refused(self):
         """When Qdrant is down, run_search raises RuntimeError with actionable message."""
         from unittest.mock import patch, MagicMock
-        from carta.embed.pipeline import run_search
+        from carta.search.search import run_search
 
         cfg = {
             "project_name": "test-project",
@@ -584,17 +584,17 @@ class TestRunSearch:
         mock_client = MagicMock()
         mock_client.query_points.side_effect = Exception("Connection refused")
 
-        with patch("carta.embed.pipeline.QdrantClient", return_value=mock_client), \
-             patch("carta.embed.pipeline.get_embedding", return_value=[0.0] * 768), \
+        with patch("carta.search.search.QdrantClient", return_value=mock_client), \
+             patch("carta.search.hybrid.get_embedding", return_value=[0.0] * 768), \
              patch("carta.search.scoped.get_search_collections", return_value=["test-project_doc"]), \
-             patch("carta.embed.pipeline.find_config", return_value="/fake/.carta/config.yaml"):
+             patch("carta.search.search.find_config", return_value="/fake/.carta/config.yaml"):
             with pytest.raises(RuntimeError, match="Qdrant"):
                 run_search("test query", cfg)
 
     def test_returns_empty_when_collection_not_found(self):
         """When collection doesn't exist (404), run_search returns [] without error."""
         from unittest.mock import patch, MagicMock
-        from carta.embed.pipeline import run_search
+        from carta.search.search import run_search
 
         cfg = {
             "project_name": "test-project",
@@ -612,10 +612,10 @@ class TestRunSearch:
         # Simulate collection-not-found with a generic exception containing "404" or "Not found"
         mock_client.query_points.side_effect = Exception("Collection not found: status_code=404")
 
-        with patch("carta.embed.pipeline.QdrantClient", return_value=mock_client), \
-             patch("carta.embed.pipeline.get_embedding", return_value=[0.0] * 768), \
+        with patch("carta.search.search.QdrantClient", return_value=mock_client), \
+             patch("carta.search.hybrid.get_embedding", return_value=[0.0] * 768), \
              patch("carta.search.scoped.get_search_collections", return_value=["test-project_doc"]), \
-             patch("carta.embed.pipeline.find_config", return_value="/fake/.carta/config.yaml"):
+             patch("carta.search.search.find_config", return_value="/fake/.carta/config.yaml"):
             results = run_search("test query", cfg)
 
         assert results == []
@@ -623,7 +623,7 @@ class TestRunSearch:
     def test_results_carry_page_and_section_anchors(self):
         """run_search surfaces page + section_heading from the payload on each hit."""
         from unittest.mock import patch, MagicMock
-        from carta.embed.pipeline import run_search
+        from carta.search.search import run_search
 
         cfg = {
             "project_name": "test-project",
@@ -642,11 +642,11 @@ class TestRunSearch:
         mock_client = MagicMock()
         mock_client.query_points.return_value = resp
 
-        with patch("carta.embed.pipeline.QdrantClient", return_value=mock_client), \
-             patch("carta.embed.pipeline.get_embedding", return_value=[0.0] * 768), \
-             patch("carta.embed.pipeline.collection_is_hybrid", return_value=False), \
+        with patch("carta.search.search.QdrantClient", return_value=mock_client), \
+             patch("carta.search.hybrid.get_embedding", return_value=[0.0] * 768), \
+             patch("carta.search.search.collection_is_hybrid", return_value=False), \
              patch("carta.search.scoped.get_search_collections", return_value=["test-project_doc"]), \
-             patch("carta.embed.pipeline.find_config", return_value="/fake/.carta/config.yaml"):
+             patch("carta.search.search.find_config", return_value="/fake/.carta/config.yaml"):
             results = run_search("imu sensitivity", cfg)
 
         assert results, "expected at least one hit"
@@ -655,7 +655,7 @@ class TestRunSearch:
 
     def test_ocr_chunk_gets_ocr_visual_tier_and_page_from_page_num(self):
         from unittest.mock import patch, MagicMock
-        from carta.embed.pipeline import run_search
+        from carta.search.search import run_search
         cfg = {
             "project_name": "test-project", "qdrant_url": "http://localhost:6333",
             "embed": {"ollama_url": "x", "ollama_model": "m", "colpali_enabled": False},
@@ -667,11 +667,11 @@ class TestRunSearch:
                          "doc_type": "image_description", "model_used": "llava", "page_num": 3}
         resp = MagicMock(); resp.points = [point]
         client = MagicMock(); client.query_points.return_value = resp
-        with patch("carta.embed.pipeline.QdrantClient", return_value=client), \
-             patch("carta.embed.pipeline.get_embedding", return_value=[0.0] * 768), \
-             patch("carta.embed.pipeline.collection_is_hybrid", return_value=False), \
+        with patch("carta.search.search.QdrantClient", return_value=client), \
+             patch("carta.search.hybrid.get_embedding", return_value=[0.0] * 768), \
+             patch("carta.search.search.collection_is_hybrid", return_value=False), \
              patch("carta.search.scoped.get_search_collections", return_value=["test-project_doc"]), \
-             patch("carta.embed.pipeline.find_config", return_value="/fake/.carta/config.yaml"):
+             patch("carta.search.search.find_config", return_value="/fake/.carta/config.yaml"):
             results = run_search("32mhz", cfg)
         assert results[0]["text_source"] == "ocr_visual"
         assert results[0]["page"] == 3   # resolved from page_num
@@ -685,7 +685,7 @@ class TestRunSearch:
         collection and returned [], sending the user to re-embed a healthy corpus.
         """
         from unittest.mock import patch, MagicMock
-        from carta.embed.pipeline import run_search
+        from carta.search.search import run_search
 
         cfg = {
             "project_name": "test-project", "qdrant_url": "http://localhost:6333",
@@ -695,11 +695,11 @@ class TestRunSearch:
         }
         mock_client = MagicMock()  # Qdrant is healthy; the embed hop is what fails.
 
-        with patch("carta.embed.pipeline.QdrantClient", return_value=mock_client), \
-             patch("carta.embed.pipeline.get_embedding",
+        with patch("carta.search.search.QdrantClient", return_value=mock_client), \
+             patch("carta.search.hybrid.get_embedding",
                    side_effect=RuntimeError("Ollama embedding failed (404): model 'x' not found")), \
              patch("carta.search.scoped.get_search_collections", return_value=["test-project_doc"]), \
-             patch("carta.embed.pipeline.find_config", return_value="/fake/.carta/config.yaml"):
+             patch("carta.search.search.find_config", return_value="/fake/.carta/config.yaml"):
             with pytest.raises(RuntimeError, match="Could not embed the query"):
                 run_search("TPS55340 boost converter", cfg)
 
@@ -1059,24 +1059,23 @@ class TestRunEmbedStatusWriter:
     """run_embed writes/skips embed-status.json based on cfg embed.status_file."""
 
     def _stub_pipeline(self, monkeypatch):
-        from carta.embed import pipeline
 
         class _FakeClient:
             def __init__(self, *a, **k): pass
             def get_collections(self): return None
 
-        monkeypatch.setattr(pipeline, "migrate_sidecars", lambda *a, **k: None)
-        monkeypatch.setattr(pipeline, "_heal_sidecar_current_paths", lambda *a, **k: None)
-        monkeypatch.setattr(pipeline, "detect_orphaned_sidecars", lambda *a, **k: [])
-        monkeypatch.setattr(pipeline, "discover_pending_files", lambda *a, **k: [])
-        monkeypatch.setattr(pipeline, "ensure_collection", lambda *a, **k: None)
-        monkeypatch.setattr(pipeline, "collection_name", lambda *a, **k: "t_doc")
-        monkeypatch.setattr(pipeline, "QdrantClient", _FakeClient)
+        monkeypatch.setattr("carta.embed.pipeline.migrate_sidecars", lambda *a, **k: None)
+        monkeypatch.setattr("carta.embed.pipeline._heal_sidecar_current_paths", lambda *a, **k: None)
+        monkeypatch.setattr("carta.embed.pipeline.detect_orphaned_sidecars", lambda *a, **k: [])
+        monkeypatch.setattr("carta.embed.pipeline.discover_pending_files", lambda *a, **k: [])
+        monkeypatch.setattr("carta.embed.pipeline.ensure_collection", lambda *a, **k: None)
+        monkeypatch.setattr("carta.embed.pipeline.collection_name", lambda *a, **k: "t_doc")
+        monkeypatch.setattr("carta.embed.pipeline.QdrantClient", _FakeClient)
 
     def test_run_embed_writes_status_done(self, tmp_path, monkeypatch):
         """run_embed should leave a phase=done status file when status_file is on."""
         import json
-        from carta.embed import pipeline
+        import carta.embed.pipeline
         from carta.embed.status import STATUS_FILENAME
 
         (tmp_path / ".carta").mkdir()
@@ -1084,7 +1083,7 @@ class TestRunEmbedStatusWriter:
 
         cfg = {"qdrant_url": "http://x", "embed": {"status_file": True},
                "modules": {}, "docs_root": "docs/"}
-        pipeline.run_embed(tmp_path, cfg, verbose=False, progress=None)
+        carta.embed.pipeline.run_embed(tmp_path, cfg, verbose=False, progress=None)
 
         data = json.loads((tmp_path / ".carta" / STATUS_FILENAME).read_text())
         assert data["phase"] == "done"
@@ -1092,7 +1091,7 @@ class TestRunEmbedStatusWriter:
 
     def test_run_embed_status_disabled(self, tmp_path, monkeypatch):
         """run_embed should NOT write status file when status_file is False."""
-        from carta.embed import pipeline
+        import carta.embed.pipeline
         from carta.embed.status import STATUS_FILENAME
 
         (tmp_path / ".carta").mkdir()
@@ -1100,33 +1099,31 @@ class TestRunEmbedStatusWriter:
 
         cfg = {"qdrant_url": "http://x", "embed": {"status_file": False},
                "modules": {}, "docs_root": "docs/"}
-        pipeline.run_embed(tmp_path, cfg, verbose=False, progress=None)
+        carta.embed.pipeline.run_embed(tmp_path, cfg, verbose=False, progress=None)
         assert not (tmp_path / ".carta" / STATUS_FILENAME).exists()
 
     def test_run_embed_status_failed_on_exception(self, tmp_path, monkeypatch):
         """run_embed should write phase=failed when an exception escapes the loop body."""
         import json
         from pathlib import Path
-        from carta.embed import pipeline
+        import carta.embed.pipeline
         from carta.embed.status import STATUS_FILENAME
 
         (tmp_path / ".carta").mkdir()
         self._stub_pipeline(monkeypatch)
         # One pending file so the loop body is entered.
-        monkeypatch.setattr(
-            pipeline, "discover_pending_files",
+        monkeypatch.setattr("carta.embed.pipeline.discover_pending_files",
             lambda *a, **k: [{"file_path": tmp_path / "doc.md",
                               "sidecar_path": tmp_path / "doc.embed-meta.yaml"}],
         )
         # Raise inside the loop body at is_lfs_pointer — first call after file_start.
-        monkeypatch.setattr(
-            pipeline, "is_lfs_pointer",
+        monkeypatch.setattr("carta.embed.pipeline.is_lfs_pointer",
             lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")),
         )
         cfg = {"qdrant_url": "http://x", "embed": {"status_file": True},
                "modules": {}, "docs_root": "docs/"}
         with pytest.raises(RuntimeError):
-            pipeline.run_embed(tmp_path, cfg, verbose=False, progress=None)
+            carta.embed.pipeline.run_embed(tmp_path, cfg, verbose=False, progress=None)
         data = json.loads((tmp_path / ".carta" / STATUS_FILENAME).read_text())
         assert data["phase"] == "failed"
 
@@ -1152,7 +1149,7 @@ class TestRunSearchRerankStats:
 
     def _run(self, cfg, stats, rerank_side_effect=None, points=True):
         from unittest.mock import patch, MagicMock
-        from carta.embed.pipeline import run_search
+        from carta.search.search import run_search
 
         point = MagicMock()
         point.score = 0.9
@@ -1161,11 +1158,11 @@ class TestRunSearchRerankStats:
         mock_client.query_points.return_value = MagicMock(points=[point] if points else [])
 
         patches = [
-            patch("carta.embed.pipeline.QdrantClient", return_value=mock_client),
-            patch("carta.embed.pipeline.get_embedding", return_value=[0.0] * 768),
-            patch("carta.embed.pipeline.collection_is_hybrid", return_value=False),
+            patch("carta.search.search.QdrantClient", return_value=mock_client),
+            patch("carta.search.hybrid.get_embedding", return_value=[0.0] * 768),
+            patch("carta.search.search.collection_is_hybrid", return_value=False),
             patch("carta.search.scoped.get_search_collections", return_value=["test-project_doc"]),
-            patch("carta.embed.pipeline.find_config", return_value="/fake/.carta/config.yaml"),
+            patch("carta.search.search.find_config", return_value="/fake/.carta/config.yaml"),
         ]
         if rerank_side_effect is not None:
             patches.append(patch("carta.search.rerank.rerank_dispatch", side_effect=rerank_side_effect))
@@ -1215,7 +1212,7 @@ class TestRunSearchRerankStats:
 class TestRunSearchDocType:
     def test_text_hits_carry_doc_type_from_payload(self):
         from unittest.mock import patch, MagicMock
-        from carta.embed.pipeline import run_search
+        from carta.search.search import run_search
 
         point = MagicMock()
         point.score = 0.9
@@ -1227,11 +1224,11 @@ class TestRunSearchDocType:
                "embed": {"ollama_url": "u", "ollama_model": "m", "colpali_enabled": False},
                "search": {"top_n": 5}, "modules": {"doc_search": True}}
 
-        with patch("carta.embed.pipeline.QdrantClient", return_value=mock_client), \
-             patch("carta.embed.pipeline.get_embedding", return_value=[0.0] * 768), \
-             patch("carta.embed.pipeline.collection_is_hybrid", return_value=False), \
+        with patch("carta.search.search.QdrantClient", return_value=mock_client), \
+             patch("carta.search.hybrid.get_embedding", return_value=[0.0] * 768), \
+             patch("carta.search.search.collection_is_hybrid", return_value=False), \
              patch("carta.search.scoped.get_search_collections", return_value=["p_doc"]), \
-             patch("carta.embed.pipeline.find_config", return_value="/fake/.carta/config.yaml"):
+             patch("carta.search.search.find_config", return_value="/fake/.carta/config.yaml"):
             results = run_search("q", cfg)
 
         assert results and results[0]["doc_type"] == "quirk"
@@ -1259,16 +1256,16 @@ class TestRunSearchDenseScore:
 
     def test_hybrid_hits_carry_the_dense_lane_cosine(self):
         from unittest.mock import patch, MagicMock
-        from carta.embed.pipeline import run_search
+        from carta.search.search import run_search
 
         dense = [self._point(0.77, "docs/a.md")]
         sparse = [self._point(14.2, "docs/a.md")]
-        with patch("carta.embed.pipeline.QdrantClient", return_value=MagicMock()), \
-             patch("carta.embed.pipeline.get_embedding", return_value=[0.0] * 768), \
-             patch("carta.embed.pipeline.collection_is_hybrid", return_value=True), \
-             patch("carta.embed.pipeline._lane_queries", return_value=(dense, sparse)), \
+        with patch("carta.search.search.QdrantClient", return_value=MagicMock()), \
+             patch("carta.search.hybrid.get_embedding", return_value=[0.0] * 768), \
+             patch("carta.search.search.collection_is_hybrid", return_value=True), \
+             patch("carta.search.hybrid._lane_queries", return_value=(dense, sparse)), \
              patch("carta.search.scoped.get_search_collections", return_value=["p_doc"]), \
-             patch("carta.embed.pipeline.find_config", return_value="/fake/.carta/config.yaml"):
+             patch("carta.search.search.find_config", return_value="/fake/.carta/config.yaml"):
             results = run_search("q", self._cfg(hybrid=True))
 
         assert results and results[0]["dense_score"] == pytest.approx(0.77)
@@ -1278,15 +1275,15 @@ class TestRunSearchDenseScore:
         """The legacy cosine path already gates on `score`; leaving dense_score
         None keeps the gate's non-hybrid fallback branch the one that runs."""
         from unittest.mock import patch, MagicMock
-        from carta.embed.pipeline import run_search
+        from carta.search.search import run_search
 
         client = MagicMock()
         client.query_points.return_value = MagicMock(points=[self._point(0.9, "docs/a.md")])
-        with patch("carta.embed.pipeline.QdrantClient", return_value=client), \
-             patch("carta.embed.pipeline.get_embedding", return_value=[0.0] * 768), \
-             patch("carta.embed.pipeline.collection_is_hybrid", return_value=False), \
+        with patch("carta.search.search.QdrantClient", return_value=client), \
+             patch("carta.search.hybrid.get_embedding", return_value=[0.0] * 768), \
+             patch("carta.search.search.collection_is_hybrid", return_value=False), \
              patch("carta.search.scoped.get_search_collections", return_value=["p_doc"]), \
-             patch("carta.embed.pipeline.find_config", return_value="/fake/.carta/config.yaml"):
+             patch("carta.search.search.find_config", return_value="/fake/.carta/config.yaml"):
             results = run_search("q", self._cfg(hybrid=False))
 
         assert results and results[0]["dense_score"] is None
@@ -1335,7 +1332,7 @@ def test_run_search_passes_repo_root_not_dotcarta_to_graph_expansion(tmp_path):
     of the config), not the .carta dir itself — else graph expansion globs an empty
     .carta dir and silently promotes nothing (audit CA-23)."""
     from unittest.mock import patch, MagicMock
-    from carta.embed import pipeline
+    import carta.search.search
 
     cfg_path = tmp_path / ".carta" / "config.yaml"
     cfg_path.parent.mkdir(parents=True)
@@ -1352,11 +1349,11 @@ def test_run_search_passes_repo_root_not_dotcarta_to_graph_expansion(tmp_path):
         captured["repo_root"] = repo_root
         return results
 
-    with patch("carta.embed.pipeline.find_config", return_value=str(cfg_path)), \
-         patch("carta.embed.pipeline.QdrantClient", return_value=MagicMock()), \
+    with patch("carta.search.search.find_config", return_value=str(cfg_path)), \
+         patch("carta.search.search.QdrantClient", return_value=MagicMock()), \
          patch("carta.search.scoped.get_search_collections", return_value=[]), \
-         patch("carta.embed.pipeline._apply_graph_expansion", side_effect=fake_graph):
-        pipeline.run_search("q", cfg)
+         patch("carta.search.search._apply_graph_expansion", side_effect=fake_graph):
+        carta.search.search.run_search("q", cfg)
 
     assert captured["repo_root"] == tmp_path  # repo root, NOT tmp_path/.carta
 
@@ -1370,14 +1367,14 @@ class TestHybridQueryFilter:
 
     def test_query_filter_applied_to_both_lanes(self):
         from unittest.mock import MagicMock, patch
-        from carta.embed.pipeline import _hybrid_query_collection
+        from carta.search.hybrid import _hybrid_query_collection
         from qdrant_client.models import Filter, FieldCondition, MatchValue
 
         client = MagicMock()
         client.query_points.return_value = MagicMock(points=[])
         ff = Filter(must=[FieldCondition(key="file_path", match=MatchValue(value="a.pdf"))])
 
-        with patch("carta.embed.pipeline.embed_sparse_query",
+        with patch("carta.search.hybrid.embed_sparse_query",
                    return_value=MagicMock(indices=[1], values=[1.0])):
             _hybrid_query_collection(client, "c", "q", [0.0] * 768, 10,
                                      prefetch_limit=40, bm25_model="Qdrant/bm25",
@@ -1392,13 +1389,13 @@ class TestHybridQueryFilter:
 
 class TestFocusSourceHelpers:
     def test_normalize_strips_visual_page_suffix(self):
-        from carta.embed.pipeline import _normalize_source
+        from carta.search.focus import _normalize_source
         assert _normalize_source("docs/imu.pdf (page 12)") == "docs/imu.pdf"
         assert _normalize_source("docs/imu.pdf") == "docs/imu.pdf"
         assert _normalize_source("  a/b.md  ") == "a/b.md"
 
     def test_file_filter_matches_file_path(self):
-        from carta.embed.pipeline import _file_filter
+        from carta.search.focus import _file_filter
         ff = _file_filter("docs/imu.pdf")
         cond = ff.must[0]
         assert cond.key == "file_path"
@@ -1406,7 +1403,7 @@ class TestFocusSourceHelpers:
 
     def test_ensure_index_swallows_errors(self):
         from unittest.mock import MagicMock
-        from carta.embed.pipeline import _ensure_file_path_index
+        from carta.search.focus import _ensure_file_path_index
         client = MagicMock()
         client.create_payload_index.side_effect = Exception("already exists")
         # Must not raise.
@@ -1416,12 +1413,12 @@ class TestFocusSourceHelpers:
 
 class TestRenderPageImages:
     def test_non_pdf_returns_none(self, tmp_path):
-        from carta.embed.pipeline import render_page_png
+        from carta.search.focus import render_page_png
         md = tmp_path / "a.md"; md.write_text("hello")
         assert render_page_png(md, 1, tmp_path) is None
 
     def test_cache_hit_returns_cached_bytes(self, tmp_path):
-        from carta.embed.pipeline import render_page_png
+        from carta.search.focus import render_page_png
         pdf = tmp_path / "imu.pdf"; pdf.write_bytes(b"%PDF-1.4 fake")
         cache = tmp_path / ".carta" / "visual_cache" / "imu"
         cache.mkdir(parents=True)
@@ -1430,7 +1427,7 @@ class TestRenderPageImages:
 
     def test_real_render_and_out_of_range(self, tmp_path):
         import fitz
-        from carta.embed.pipeline import render_page_png
+        from carta.search.focus import render_page_png
         pdf = tmp_path / "doc.pdf"
         doc = fitz.open()
         doc.new_page(); doc.new_page()
@@ -1441,20 +1438,20 @@ class TestRenderPageImages:
 
     def test_attach_images_only_to_visual_hits(self, tmp_path):
         from unittest.mock import patch
-        from carta.embed.pipeline import _attach_page_images
+        from carta.search.focus import _attach_page_images
         hits = [
             {"type": "text", "page": 3},
             {"type": "visual", "page": 7},
             {"type": "visual", "page": None},
         ]
-        with patch("carta.embed.pipeline.render_page_png", return_value=b"PNGBYTES"):
+        with patch("carta.search.focus.render_page_png", return_value=b"PNGBYTES"):
             out = _attach_page_images(hits, tmp_path / "imu.pdf", tmp_path)
         assert "image_b64" not in out[0]            # text untouched
         assert out[1]["image_b64"]                  # visual w/ page rendered
         assert "image_b64" not in out[2]            # visual w/o page skipped
 
     def test_cache_hit_honors_custom_sidecar_path(self, tmp_path):
-        from carta.embed.pipeline import render_page_png
+        from carta.search.focus import render_page_png
         pdf = tmp_path / "imu.pdf"; pdf.write_bytes(b"%PDF-1.4 fake")
         cache = tmp_path / "custom_cache" / "imu"
         cache.mkdir(parents=True)
@@ -1466,14 +1463,14 @@ class TestRenderPageImages:
 
     def test_attach_images_also_covers_ocr_visual_text_hits(self, tmp_path):
         from unittest.mock import patch
-        from carta.embed.pipeline import _attach_page_images
+        from carta.search.focus import _attach_page_images
         hits = [
             {"type": "text", "text_source": "ocr_visual", "page": 3},   # doubted OCR → image
             {"type": "text", "text_source": "ocr_table", "page": 4},    # trusted table → none
             {"type": "text", "text_source": "text_layer", "page": 5},   # real text → none
             {"type": "visual", "text_source": "visual", "page": 6},     # ColPali → image (unchanged)
         ]
-        with patch("carta.embed.pipeline.render_page_png", return_value=b"PNG"):
+        with patch("carta.search.focus.render_page_png", return_value=b"PNG"):
             out = _attach_page_images(hits, tmp_path / "board.pdf", tmp_path)
         assert out[0]["image_b64"]              # ocr_visual text hit gets the page image
         assert "image_b64" not in out[1]        # ocr_table untouched
@@ -1484,7 +1481,7 @@ class TestRenderPageImages:
 class TestFocusOutline:
     def test_outline_returns_distinct_sections_in_page_order(self):
         from unittest.mock import MagicMock
-        from carta.embed.pipeline import _focus_outline, _file_filter
+        from carta.search.focus import _focus_outline, _file_filter
 
         def mk(page, heading):
             p = MagicMock(); p.payload = {"page": page, "section_heading": heading}; return p
@@ -1504,7 +1501,7 @@ class TestFocusOutline:
 
     def test_outline_skips_visual_collections(self):
         from unittest.mock import MagicMock
-        from carta.embed.pipeline import _focus_outline, _file_filter
+        from carta.search.focus import _focus_outline, _file_filter
         client = MagicMock(); client.scroll.return_value = ([], None)
         _focus_outline(client, ["test-project_visual"], _file_filter("imu.pdf"), "imu.pdf")
         client.scroll.assert_not_called()  # visual collections are skipped
@@ -1512,7 +1509,7 @@ class TestFocusOutline:
     def test_outline_raises_on_transport_failure(self):
         import pytest
         from unittest.mock import MagicMock
-        from carta.embed.pipeline import _focus_outline, _file_filter
+        from carta.search.focus import _focus_outline, _file_filter
         client = MagicMock()
         client.scroll.side_effect = Exception("Connection refused")
         with pytest.raises(RuntimeError, match="Qdrant"):
@@ -1520,7 +1517,7 @@ class TestFocusOutline:
 
     def test_outline_swallows_collection_not_found(self):
         from unittest.mock import MagicMock
-        from carta.embed.pipeline import _focus_outline, _file_filter
+        from carta.search.focus import _focus_outline, _file_filter
         client = MagicMock()
         client.scroll.side_effect = Exception("Collection not found: status_code=404")
         rows = _focus_outline(client, ["test-project_doc"], _file_filter("imu.pdf"), "imu.pdf")
@@ -1540,7 +1537,7 @@ class TestRunFocus:
     def test_deep_filters_to_file_and_keeps_all_chunks(self):
         """Deep mode applies the file filter and does NOT dedup (multiple chunks, one source)."""
         from unittest.mock import patch, MagicMock
-        from carta.embed.pipeline import run_focus
+        from carta.search.focus import run_focus
 
         def mk(page):
             p = MagicMock(); p.score = 1.0 / page
@@ -1550,12 +1547,12 @@ class TestRunFocus:
         resp = MagicMock(); resp.points = [mk(10), mk(11), mk(12)]
         client = MagicMock(); client.query_points.return_value = resp
 
-        with patch("carta.embed.pipeline.QdrantClient", return_value=client), \
-             patch("carta.embed.pipeline.get_embedding", return_value=[0.0] * 768), \
-             patch("carta.embed.pipeline.collection_is_hybrid", return_value=False), \
-             patch("carta.embed.pipeline._ensure_file_path_index"), \
+        with patch("carta.search.focus.QdrantClient", return_value=client), \
+             patch("carta.search.hybrid.get_embedding", return_value=[0.0] * 768), \
+             patch("carta.search.focus.collection_is_hybrid", return_value=False), \
+             patch("carta.search.focus._ensure_file_path_index"), \
              patch("carta.search.scoped.get_search_collections", return_value=["test-project_doc"]), \
-             patch("carta.embed.pipeline.find_config", return_value="/fake/.carta/config.yaml"):
+             patch("carta.search.focus.find_config", return_value="/fake/.carta/config.yaml"):
             results = run_focus("docs/imu.pdf (page 10)", self.BASE_CFG, query="sensitivity")
 
         # All three chunks of the one file survive (dedup is off in focus).
@@ -1568,17 +1565,17 @@ class TestRunFocus:
 
     def test_empty_query_returns_outline(self):
         from unittest.mock import patch, MagicMock
-        from carta.embed.pipeline import run_focus
+        from carta.search.focus import run_focus
 
         def mk(page, heading):
             p = MagicMock(); p.payload = {"page": page, "section_heading": heading}; return p
         client = MagicMock(); client.scroll.return_value = ([mk(1, "Cover"), mk(2, "Setup")], None)
 
-        with patch("carta.embed.pipeline.QdrantClient", return_value=client), \
-             patch("carta.embed.pipeline._ensure_file_path_index"), \
-             patch("carta.embed.pipeline.get_embedding") as mock_embed, \
+        with patch("carta.search.focus.QdrantClient", return_value=client), \
+             patch("carta.search.focus._ensure_file_path_index"), \
+             patch("carta.search.hybrid.get_embedding") as mock_embed, \
              patch("carta.search.scoped.get_search_collections", return_value=["test-project_doc"]), \
-             patch("carta.embed.pipeline.find_config", return_value="/fake/.carta/config.yaml"):
+             patch("carta.search.focus.find_config", return_value="/fake/.carta/config.yaml"):
             results = run_focus("docs/imu.pdf", self.BASE_CFG)  # no query
 
         assert [r["type"] for r in results] == ["outline", "outline"]
@@ -1588,7 +1585,7 @@ class TestRunFocus:
     def test_visual_lane_failure_degrades_to_text(self):
         """A broken ColPali/visual lane must not fail the focus query — text results still return."""
         from unittest.mock import patch, MagicMock
-        from carta.embed.pipeline import run_focus
+        from carta.search.focus import run_focus
 
         text_point = MagicMock(); text_point.score = 0.9
         text_point.payload = {"file_path": "docs/imu.pdf", "text": "gyro regs",
@@ -1599,17 +1596,17 @@ class TestRunFocus:
         cfg = dict(self.BASE_CFG)
         cfg["embed"] = {**self.BASE_CFG["embed"], "colpali_enabled": True}
 
-        with patch("carta.embed.pipeline.QdrantClient", return_value=client), \
-             patch("carta.embed.pipeline.get_embedding", return_value=[0.0] * 768), \
-             patch("carta.embed.pipeline.collection_is_hybrid", return_value=False), \
-             patch("carta.embed.pipeline._ensure_file_path_index"), \
-             patch("carta.embed.pipeline._visual_collection_ready", return_value=True), \
+        with patch("carta.search.focus.QdrantClient", return_value=client), \
+             patch("carta.search.hybrid.get_embedding", return_value=[0.0] * 768), \
+             patch("carta.search.focus.collection_is_hybrid", return_value=False), \
+             patch("carta.search.focus._ensure_file_path_index"), \
+             patch("carta.search.focus._visual_collection_ready", return_value=True), \
              patch("carta.embed.colpali.is_colpali_available", return_value=True), \
              patch("carta.embed.colpali.ColPaliEmbedder",
                    side_effect=Exception("colpali model load failed: timeout")), \
              patch("carta.search.scoped.get_search_collections",
                    return_value=["test-project_doc", "test-project_visual"]), \
-             patch("carta.embed.pipeline.find_config", return_value="/fake/.carta/config.yaml"):
+             patch("carta.search.focus.find_config", return_value="/fake/.carta/config.yaml"):
             results = run_focus("docs/imu.pdf", cfg, query="gyro")
 
         # Visual lane raised with a 'timeout' message that WOULD trip the transport-error
@@ -1619,19 +1616,19 @@ class TestRunFocus:
 
     def test_focus_ocr_chunk_gets_ocr_visual_tier_and_page(self):
         from unittest.mock import patch, MagicMock
-        from carta.embed.pipeline import run_focus
+        from carta.search.focus import run_focus
         point = MagicMock(); point.score = 0.9
         point.payload = {"file_path": "docs/board.pdf", "text": "32M Hz callouts",
                          "doc_type": "image_description", "model_used": "llava", "page_num": 3}
         resp = MagicMock(); resp.points = [point]
         client = MagicMock(); client.query_points.return_value = resp
-        with patch("carta.embed.pipeline.QdrantClient", return_value=client), \
-             patch("carta.embed.pipeline.get_embedding", return_value=[0.0] * 768), \
-             patch("carta.embed.pipeline.collection_is_hybrid", return_value=False), \
-             patch("carta.embed.pipeline._ensure_file_path_index"), \
-             patch("carta.embed.pipeline._attach_page_images", side_effect=lambda hits, *a, **k: hits), \
+        with patch("carta.search.focus.QdrantClient", return_value=client), \
+             patch("carta.search.hybrid.get_embedding", return_value=[0.0] * 768), \
+             patch("carta.search.focus.collection_is_hybrid", return_value=False), \
+             patch("carta.search.focus._ensure_file_path_index"), \
+             patch("carta.search.focus._attach_page_images", side_effect=lambda hits, *a, **k: hits), \
              patch("carta.search.scoped.get_search_collections", return_value=["test-project_doc"]), \
-             patch("carta.embed.pipeline.find_config", return_value="/fake/.carta/config.yaml"):
+             patch("carta.search.focus.find_config", return_value="/fake/.carta/config.yaml"):
             results = run_focus("docs/board.pdf", self.BASE_CFG, query="32mhz")
         assert results[0]["text_source"] == "ocr_visual"
         assert results[0]["page"] == 3
@@ -1643,42 +1640,42 @@ class TestRunFocus:
         TEXT query embed means no text retrieval is possible — it must be reported.
         """
         from unittest.mock import patch, MagicMock
-        from carta.embed.pipeline import run_focus
+        from carta.search.focus import run_focus
         client = MagicMock()
-        with patch("carta.embed.pipeline.QdrantClient", return_value=client), \
-             patch("carta.embed.pipeline.get_embedding",
+        with patch("carta.search.focus.QdrantClient", return_value=client), \
+             patch("carta.search.hybrid.get_embedding",
                    side_effect=RuntimeError("Ollama embedding failed (500): backend down")), \
-             patch("carta.embed.pipeline.collection_is_hybrid", return_value=False), \
-             patch("carta.embed.pipeline._ensure_file_path_index"), \
+             patch("carta.search.focus.collection_is_hybrid", return_value=False), \
+             patch("carta.search.focus._ensure_file_path_index"), \
              patch("carta.search.scoped.get_search_collections", return_value=["test-project_doc"]), \
-             patch("carta.embed.pipeline.find_config", return_value="/fake/.carta/config.yaml"):
+             patch("carta.search.focus.find_config", return_value="/fake/.carta/config.yaml"):
             with pytest.raises(RuntimeError, match="Could not embed the query"):
                 run_focus("docs/imu.pdf", self.BASE_CFG, query="sensitivity")
 
 
 class TestTextSource:
     def test_text_layer_for_non_image_description(self):
-        from carta.embed.pipeline import _text_source
+        from carta.search.hybrid import _text_source
         assert _text_source({"doc_type": "spec"}) == "text_layer"
         assert _text_source({}) == "text_layer"
 
     def test_ocr_table_for_glm_or_structured(self):
-        from carta.embed.pipeline import _text_source
+        from carta.search.hybrid import _text_source
         assert _text_source({"doc_type": "image_description", "model_used": "glm-ocr"}) == "ocr_table"
         assert _text_source({"doc_type": "image_description", "content_type": "structured_text"}) == "ocr_table"
 
     def test_ocr_visual_for_llava(self):
-        from carta.embed.pipeline import _text_source
+        from carta.search.hybrid import _text_source
         assert _text_source({"doc_type": "image_description", "model_used": "llava"}) == "ocr_visual"
         assert _text_source({"doc_type": "image_description", "content_type": "visual"}) == "ocr_visual"
 
     def test_ocr_visual_is_safe_default_when_unmarked(self):
-        from carta.embed.pipeline import _text_source
+        from carta.search.hybrid import _text_source
         assert _text_source({"doc_type": "image_description"}) == "ocr_visual"
 
     def test_flattened_glm_is_trusted_transcription(self):
         # glm-ocr transcribes (never interprets), even on flattened/scanned pages → ocr_table.
-        from carta.embed.pipeline import _text_source
+        from carta.search.hybrid import _text_source
         assert _text_source({"doc_type": "image_description",
                              "model_used": "glm-ocr", "content_type": "flattened"}) == "ocr_table"
 

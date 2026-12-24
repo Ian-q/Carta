@@ -1,7 +1,7 @@
 """Guard the import cost of the module the proactive-recall hook loads.
 
 `carta-hook` runs on EVERY prompt and blocks submission, so anything imported at
-module scope by `carta.embed.pipeline` is paid per prompt before a single line of
+module scope by `carta.search.search` (and the modules it imports) is paid per prompt before a single line of
 hook logic runs. A module-level `from carta.embed.colpali import ...` pulls in
 torch + transformers transitively — measured ~2.4 s per prompt — purely to read a
 boolean.
@@ -47,15 +47,26 @@ def _module_level_colpali_imports(module_name: str) -> list[tuple[int, str]]:
     return offenders
 
 
-def test_pipeline_has_no_module_level_colpali_import():
-    """Keep colpali imports function-local in the module the hook loads.
+# The modules the hook loads to run a search, plus the embed pipeline's
+# compatibility module (which re-exports run_search).
+_HOOK_PATH_MODULES = [
+    "carta.search.search",
+    "carta.search.hybrid",
+    "carta.search.focus",
+    "carta.embed.pipeline",
+]
+
+
+@pytest.mark.parametrize("module_name", _HOOK_PATH_MODULES)
+def test_pipeline_has_no_module_level_colpali_import(module_name):
+    """Keep colpali imports function-local in the modules the hook loads.
 
     If this fails, `carta-hook` has silently regained a multi-second fixed cost on
     every prompt in every project.
     """
-    offenders = _module_level_colpali_imports("carta.embed.pipeline")
+    offenders = _module_level_colpali_imports(module_name)
     assert not offenders, (
-        "module-level colpali import(s) in carta/embed/pipeline.py: "
+        f"module-level colpali import(s) in {module_name}: "
         + ", ".join(f"line {ln}: {name}" for ln, name in offenders)
         + " — move the import inside the function that needs it; it drags in "
           "torch/transformers on every carta-hook invocation."
@@ -83,6 +94,9 @@ def test_no_monkeypatch_targets_a_missing_module_attribute():
     """
     alias_to_module = {
         "pipeline": "carta.embed.pipeline",
+        "search": "carta.search.search",
+        "hybrid": "carta.search.hybrid",
+        "focus": "carta.search.focus",
         "embed": "carta.embed.embed",
         "hook": "carta.hook.hook",
         "scoped": "carta.search.scoped",
@@ -138,7 +152,7 @@ def test_pipeline_import_does_not_pull_in_torch_at_runtime():
     """
     code = (
         "import sys\n"
-        "from carta.embed.pipeline import run_search\n"
+        "from carta.search.search import run_search\n"
         "print('torch' in sys.modules, 'transformers' in sys.modules)\n"
     )
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)

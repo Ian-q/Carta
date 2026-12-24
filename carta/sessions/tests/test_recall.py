@@ -134,7 +134,7 @@ def test_recall_hybrid_collection(env):
     from carta.embed.embed import collection_is_hybrid
     assert collection_is_hybrid(client, "widgets_sessions")
     with patch("carta.embed.embed.get_embedding", side_effect=bow_embedding), \
-         patch("carta.embed.pipeline.embed_sparse_query", side_effect=bow_sparse):
+         patch("carta.search.hybrid.embed_sparse_query", side_effect=bow_sparse):
         res = rc.recall("dark mode palette settings page", env["cfg"], client=client)
     assert res[0]["session_id"] == "sess-theme"
 

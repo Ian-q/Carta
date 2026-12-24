@@ -6,7 +6,7 @@ and is non-empty, so two-pass output is visible by default without forcing
 every project to load ColPali on every search.
 """
 from unittest.mock import MagicMock
-from carta.embed.pipeline import _visual_collection_ready
+from carta.search.hybrid import _visual_collection_ready
 
 
 def _client_with_count(count):

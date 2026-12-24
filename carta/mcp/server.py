@@ -17,9 +17,10 @@ from mcp.server.fastmcp import FastMCP
 from typing import Literal, Optional, Union
 
 from carta.config import find_config, load_config, ConfigError
-from carta.embed.pipeline import (
-    run_search, run_focus, run_embed_file, run_embed, FILE_TIMEOUT_S, QueryEmbeddingError,
-)
+from carta.embed.pipeline import run_embed_file, run_embed, FILE_TIMEOUT_S
+from carta.search.focus import run_focus
+from carta.search.hybrid import QueryEmbeddingError
+from carta.search.search import run_search
 from carta.embed.lock import embed_lock, EmbedLockHeld
 from carta.scanner.scanner import check_embed_induction_needed, check_embed_drift
 

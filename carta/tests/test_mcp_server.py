@@ -204,15 +204,14 @@ class TestCartaSearchEmbeddingOutage:
 
     def test_returns_error_when_query_embedding_fails(self):
         import carta.mcp.server as server
-        from carta.embed import pipeline
         cfg = {"project_name": "p", "qdrant_url": "http://qdrant.invalid:6333",
                "embed": {"ollama_url": "http://x", "ollama_model": "m",
                          "colpali_enabled": False}}
         with patch.object(server, "_load_cfg", return_value=cfg), \
              patch.object(server, "_repo_root_from_cfg", return_value=Path("/fake")), \
-             patch.object(pipeline, "find_config",
+             patch("carta.search.search.find_config",
                           return_value=Path("/fake/.carta/config.yaml")), \
-             patch.object(pipeline, "get_embedding",
+             patch("carta.search.hybrid.get_embedding",
                    side_effect=RuntimeError("Ollama embedding failed (500): CUDA error ...")):
             result = server.carta_search("CAN bus miswire", top_k=5)
 

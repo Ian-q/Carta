@@ -425,11 +425,11 @@ class TestBm25ModelIndexQueryParity:
                 for c in enc.call_args_list]
 
     def _query_model(self, cfg):
-        from carta.embed.pipeline import _hybrid_query_collection
+        from carta.search.hybrid import _hybrid_query_collection
         from carta.embed.sparse import SparseVec, bm25_model_for
         client = MagicMock()
         client.query_points.return_value = MagicMock(points=[])
-        with patch("carta.embed.pipeline.embed_sparse_query",
+        with patch("carta.search.hybrid.embed_sparse_query",
                    return_value=SparseVec(indices=[1], values=[1.0])) as enc:
             _hybrid_query_collection(client, "p_doc", "q", [0.0] * 768, 5,
                                      prefetch_limit=40, bm25_model=bm25_model_for(cfg))

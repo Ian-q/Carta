@@ -233,7 +233,7 @@ def _main(argv, results, monkeypatch):
     monkeypatch.setattr("sys.argv", ["carta", *argv])
     with patch("carta.cli.find_config", return_value=Path("/fake/.carta/config.yaml")), \
          patch("carta.config.load_config", return_value=CFG), \
-         patch("carta.embed.pipeline.run_search", side_effect=fake_run_search):
+         patch("carta.search.search.run_search", side_effect=fake_run_search):
         try:
             cli.main()
         except SystemExit as e:

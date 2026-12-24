@@ -17,7 +17,8 @@ import yaml
 from qdrant_client import QdrantClient
 
 from carta.config import collection_name
-from carta.embed import pipeline, repair
+import carta.embed.pipeline
+from carta.embed import repair
 from carta.embed.embed import VECTOR_DIM
 from carta.embed.induct import read_sidecar, sidecar_path
 from carta.embed.integrity import scan_corpus_integrity
@@ -104,11 +105,11 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr("carta.embed.embed._fastembed_available", lambda: False)
     monkeypatch.setattr("carta.embed.embed.get_embedding",
                         lambda text, **kw: _vec(text))
-    monkeypatch.setattr(pipeline, "find_config", lambda: cfg_path)
-    monkeypatch.setattr(pipeline, "QdrantClient", lambda **kw: client)
+    monkeypatch.setattr("carta.embed.pipeline.find_config", lambda: cfg_path)
+    monkeypatch.setattr("carta.embed.pipeline.QdrantClient", lambda **kw: client)
     monkeypatch.setattr(repair, "QdrantClient", lambda **kw: client)
     # Pages 1 and 2 are the image-heavy ones the text pass queues for the drain.
-    monkeypatch.setattr(pipeline, "_mark_or_collect_visual_pages",
+    monkeypatch.setattr("carta.embed.pipeline._mark_or_collect_visual_pages",
                         lambda classes, cfg, rel="": {VISUAL_PENDING_KEY: [1, 2]})
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True)
     monkeypatch.setattr("carta.vision.router.SmartRouter", lambda cfg: router)
@@ -137,14 +138,14 @@ def _doc_points(env) -> int:
 
 
 def _drain_points(env) -> dict[int, int]:
-    return pipeline.visual_text_counts_from_qdrant(env["client"], env["cfg"], REL)
+    return carta.embed.pipeline.visual_text_counts_from_qdrant(env["client"], env["cfg"], REL)
 
 
 def _embed_and_drain(env, page1=2, page2=1) -> dict:
-    result = pipeline.run_embed_file(env["pdf"], env["cfg"], force=True)
+    result = carta.embed.pipeline.run_embed_file(env["pdf"], env["cfg"], force=True)
     assert result["status"] == "ok"
     env["router"].outputs = {1: _ocr(page1, 1), 2: _ocr(page2, 2)}
-    return pipeline.run_visual_embed(env["repo"], env["cfg"])
+    return carta.embed.pipeline.run_visual_embed(env["repo"], env["cfg"])
 
 
 def _assert_clean(env) -> dict:
@@ -185,7 +186,7 @@ def test_redrain_of_a_page_replaces_its_count_instead_of_adding(env):
     # Re-queue page 1 (as `carta flag` or --retry-failed would); it now yields 1 chunk.
     _edit_sidecar(env, **{VISUAL_PENDING_KEY: [1], VISUAL_DONE_KEY: [2]})
     env["router"].outputs[1] = _ocr(1, 1)
-    pipeline.run_visual_embed(env["repo"], env["cfg"])
+    carta.embed.pipeline.run_visual_embed(env["repo"], env["cfg"])
 
     assert _sidecar(env)[VISUAL_TEXT_CHUNKS_KEY] == {1: 1, 2: 1}
     assert _drain_points(env) == {1: 1, 2: 1}  # the two extra old chunks were swept
@@ -194,7 +195,7 @@ def test_redrain_of_a_page_replaces_its_count_instead_of_adding(env):
 
     # Same output again: idempotent IDs, same count.
     _edit_sidecar(env, **{VISUAL_PENDING_KEY: [1], VISUAL_DONE_KEY: [2]})
-    pipeline.run_visual_embed(env["repo"], env["cfg"])
+    carta.embed.pipeline.run_visual_embed(env["repo"], env["cfg"])
     assert _sidecar(env)[VISUAL_TEXT_CHUNKS_KEY] == {1: 1, 2: 1}
     assert _doc_points(env) == text_chunks + 2
     _assert_clean(env)
@@ -206,7 +207,7 @@ def test_forced_text_reembed_resets_the_drain_count_with_its_points(env):
 
     # A forced re-embed bumps the generation and sweeps every point it did not just
     # write — the drain's OCR points included — so the drain count restarts at {}.
-    pipeline.run_embed_file(env["pdf"], env["cfg"], force=True)
+    carta.embed.pipeline.run_embed_file(env["pdf"], env["cfg"], force=True)
     sc = _sidecar(env)
     assert sc["generation"] == gen_before + 1
     assert sc[VISUAL_TEXT_CHUNKS_KEY] == {}
@@ -217,7 +218,7 @@ def test_forced_text_reembed_resets_the_drain_count_with_its_points(env):
     # (The _visual collection still holds the ColPali pages while visual_done is
     # empty until the re-drain; that is the existing visual-lane check, not #147.)
 
-    pipeline.run_visual_embed(env["repo"], env["cfg"])
+    carta.embed.pipeline.run_visual_embed(env["repo"], env["cfg"])
     assert _sidecar(env)[VISUAL_TEXT_CHUNKS_KEY] == {1: 2, 2: 1}
     _assert_clean(env)
 
@@ -245,7 +246,7 @@ def test_old_sidecar_drained_again_keeps_earlier_pages_in_its_count(env):
     _edit_sidecar(env, **{VISUAL_TEXT_CHUNKS_KEY: None,
                           VISUAL_PENDING_KEY: [2], VISUAL_DONE_KEY: [1]})
     env["router"].outputs[2] = _ocr(2, 2)
-    pipeline.run_visual_embed(env["repo"], env["cfg"])
+    carta.embed.pipeline.run_visual_embed(env["repo"], env["cfg"])
     # Page 1's earlier chunks were read from Qdrant, not dropped from the count.
     assert _sidecar(env)[VISUAL_TEXT_CHUNKS_KEY] == {1: 2, 2: 2}
     _assert_clean(env)
@@ -262,12 +263,12 @@ def test_genuine_mismatch_is_still_reported(env):
 
 
 def test_failed_descriptions_are_recorded_counted_and_retried(env):
-    pipeline.run_embed_file(env["pdf"], env["cfg"], force=True)
+    carta.embed.pipeline.run_embed_file(env["pdf"], env["cfg"], force=True)
     router = env["router"]
     router.outputs = {1: _ocr(1, 1), 2: _ocr(1, 2)}
     router.failures = {2: [{"model": "vlm", "image_index": 1,
                             "error": "Ollama returned 400: request exceeds the available context size"}]}
-    summary = pipeline.run_visual_embed(env["repo"], env["cfg"])
+    summary = carta.embed.pipeline.run_visual_embed(env["repo"], env["cfg"])
     assert summary["descriptions_failed"] == 1
     assert summary["pages_with_failed_descriptions"] == 1
     sc = _sidecar(env)
@@ -278,9 +279,9 @@ def test_failed_descriptions_are_recorded_counted_and_retried(env):
     assert report["visual_failed_pages"] == {REL: 1}
 
     # A plain drain leaves it alone; --retry-failed re-queues and clears it.
-    assert pipeline.run_visual_embed(env["repo"], env["cfg"])["pages_embedded"] == 0
+    assert carta.embed.pipeline.run_visual_embed(env["repo"], env["cfg"])["pages_embedded"] == 0
     router.outputs[2] = _ocr(2, 2)
-    summary = pipeline.run_visual_embed(env["repo"], env["cfg"], retry_failed=True)
+    summary = carta.embed.pipeline.run_visual_embed(env["repo"], env["cfg"], retry_failed=True)
     assert summary["pages_requeued"] == 1 and summary["pages_embedded"] == 1
     assert summary["descriptions_failed"] == 0
     sc = _sidecar(env)
@@ -296,7 +297,7 @@ def test_page_whose_every_call_failed_keeps_its_earlier_chunks(env):
     _edit_sidecar(env, **{VISUAL_PENDING_KEY: [1], VISUAL_DONE_KEY: [2]})
     env["router"].outputs[1] = []
     env["router"].failures = {1: [{"model": "ocr", "image_index": 0, "error": "timeout"}]}
-    pipeline.run_visual_embed(env["repo"], env["cfg"])
+    carta.embed.pipeline.run_visual_embed(env["repo"], env["cfg"])
     sc = _sidecar(env)
     assert sc[VISUAL_TEXT_CHUNKS_KEY] == {1: 2, 2: 1}
     assert _doc_points(env) == points
@@ -308,7 +309,7 @@ def test_page_that_now_yields_nothing_drops_its_old_chunks(env):
     _embed_and_drain(env, page1=2, page2=1)
     _edit_sidecar(env, **{VISUAL_PENDING_KEY: [1], VISUAL_DONE_KEY: [2]})
     env["router"].outputs[1] = []
-    pipeline.run_visual_embed(env["repo"], env["cfg"])
+    carta.embed.pipeline.run_visual_embed(env["repo"], env["cfg"])
     assert _sidecar(env)[VISUAL_TEXT_CHUNKS_KEY] == {2: 1}
     assert _drain_points(env) == {2: 1}
     _assert_clean(env)

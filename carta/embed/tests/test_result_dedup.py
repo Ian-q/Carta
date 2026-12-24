@@ -1,5 +1,5 @@
 """Result de-duplication: distinct docs in the shown top_n (spec 2026-06-17)."""
-from carta.embed.pipeline import _dedupe_by_source
+from carta.search.search import _dedupe_by_source
 
 
 def test_dedupe_keeps_first_occurrence_and_order():
@@ -36,12 +36,12 @@ from unittest.mock import MagicMock
 
 def _run_search_with_merge(monkeypatch, tmp_path, merged, cfg):
     """Drive run_search with _rrf_merge_collections stubbed to return `merged`."""
-    import carta.embed.pipeline as pipeline
-    monkeypatch.setattr(pipeline, "_rrf_merge_collections", lambda *a, **k: list(merged))
-    monkeypatch.setattr(pipeline, "QdrantClient", lambda *a, **kw: MagicMock())
-    monkeypatch.setattr(pipeline, "find_config", lambda: str(tmp_path / ".carta" / "config.yaml"))
+    import carta.search.search
+    monkeypatch.setattr("carta.search.search._rrf_merge_collections", lambda *a, **k: list(merged))
+    monkeypatch.setattr("carta.search.search.QdrantClient", lambda *a, **kw: MagicMock())
+    monkeypatch.setattr("carta.search.search.find_config", lambda: str(tmp_path / ".carta" / "config.yaml"))
     monkeypatch.setattr("carta.search.scoped.get_search_collections", lambda cfg, scope: [])
-    return pipeline.run_search("query", cfg)
+    return carta.search.search.run_search("query", cfg)
 
 
 _BASE_CFG = {
@@ -260,12 +260,12 @@ def test_rerank_first_trace_blames_dedup_after_rerank(monkeypatch, tmp_path):
     cfg = {**_BASE_CFG, "search": {"top_n": 5, "dedupe_results": True,
                                    "rerank": {"enabled": True, "candidate_pool": 30}}}
     stages: dict = {}
-    import carta.embed.pipeline as pipeline
-    monkeypatch.setattr(pipeline, "_rrf_merge_collections", lambda *a, **k: list(_RERANK_MERGED))
-    monkeypatch.setattr(pipeline, "QdrantClient", lambda *a, **kw: MagicMock())
-    monkeypatch.setattr(pipeline, "find_config", lambda: str(tmp_path / ".carta" / "config.yaml"))
+    import carta.search.search
+    monkeypatch.setattr("carta.search.search._rrf_merge_collections", lambda *a, **k: list(_RERANK_MERGED))
+    monkeypatch.setattr("carta.search.search.QdrantClient", lambda *a, **kw: MagicMock())
+    monkeypatch.setattr("carta.search.search.find_config", lambda: str(tmp_path / ".carta" / "config.yaml"))
     monkeypatch.setattr("carta.search.scoped.get_search_collections", lambda cfg, scope: [])
-    results = pipeline.run_search("query", cfg, trace_stages=stages)
+    results = carta.search.search.run_search("query", cfg, trace_stages=stages)
     assert list(stages["stage_order"]).index("post_rerank") < \
         list(stages["stage_order"]).index("post_dedupe")
     out = format_trace(results, "spec", "q", ["c"], stages=stages)

@@ -522,7 +522,7 @@ def test_empty_image_chunks_do_not_trip_partial_upsert_gate(
         mock_analyzer, mock_extract, mock_vmeta, mock_del, tmp_path, capsys):
     """A dropped (empty-text) image chunk is a clean drop, not a partial failure:
     the stale-generation cleanup must still run and no partial-upsert warning prints."""
-    from carta.embed import pipeline as pl
+    import carta.embed.pipeline
     repo = tmp_path
     doc = repo / "docs" / "mixed.pdf"
     doc.parent.mkdir(parents=True)
@@ -546,7 +546,7 @@ def test_empty_image_chunks_do_not_trip_partial_upsert_gate(
         cfg = {"project_name": "test", "qdrant_url": "http://localhost:6333",
                "embed": {"ollama_url": "http://x", "ollama_model": "m",
                          "two_pass_visual": True}}
-        count, updates = pl._embed_one_file(doc, {"slug": "mixed", "doc_type": "unknown"},
+        count, updates = carta.embed.pipeline._embed_one_file(doc, {"slug": "mixed", "doc_type": "unknown"},
                                             cfg, MagicMock(), repo, 800, 0.15)
 
     out = capsys.readouterr()
@@ -560,7 +560,7 @@ def test_empty_image_description_does_not_trip_partial_upsert_gate(
         mock_vmeta, mock_del, tmp_path, capsys):
     """An empty VLM/OCR description yields an empty image chunk that upsert_chunks
     drops — a clean drop, not a partial failure. Cleanup must still run."""
-    from carta.embed import pipeline as pl
+    import carta.embed.pipeline
 
     repo = tmp_path
     doc = repo / "docs" / "imgs.pdf"
@@ -582,7 +582,7 @@ def test_empty_image_description_does_not_trip_partial_upsert_gate(
         cfg = {"project_name": "test", "qdrant_url": "http://localhost:6333",
                "embed": {"ollama_url": "http://x", "ollama_model": "m",
                          "two_pass_visual": False}}
-        count, updates = pl._embed_one_file(doc, {"slug": "imgs", "doc_type": "unknown"},
+        count, updates = carta.embed.pipeline._embed_one_file(doc, {"slug": "imgs", "doc_type": "unknown"},
                                             cfg, MagicMock(), repo, 800, 0.15)
 
     out = capsys.readouterr()
