@@ -8,7 +8,7 @@ Carta is a semantic memory sidecar for Claude Code that gives agents automatic a
 
 ### Constraints
 
-- **Tech stack:** Python 3.10+, Qdrant client, Ollama HTTP API, MCP stdio server — no new infra
+- **Tech stack:** Python 3.11+, Qdrant client, Ollama HTTP API, MCP stdio server — no new infra
 - **Compatibility:** Embed pipeline fixes must not regress existing sidecar state or Qdrant collections
 - **Sequencing:** MCP server wraps the same embed pipeline — reliability fixes (batch upsert, timeout) are prerequisites before exposing `carta_embed` via MCP
 - **Local only:** All judging runs on local Ollama. The **proactive-recall hook** blocks prompt submission, so its judge stays a small ≤2B model (default `qwen3.5:0.8b`) to keep latency acceptable. The **stale-scan / claude-md supersession judge** runs pre-push / on-demand (not on prompt submission), so it deliberately uses a larger, higher-precision model (default `qwen3.5:9b`) — #84 validated it rejects all known real-world false positives; its per-host latency is a separate tuning concern (#86).
@@ -16,11 +16,11 @@ Carta is a semantic memory sidecar for Claude Code that gives agents automatic a
 ## Technology Stack
 
 ## Languages
-- Python 3.10+ - Core application, CLI, scanning, embedding pipeline
+- Python 3.11+ - Core application, CLI, scanning, embedding pipeline
 - Bash - Installation script, shell integration hooks
 - YAML - Configuration files, frontmatter in markdown docs
 ## Runtime
-- Python 3.10 or later (specified in `pyproject.toml`)
+- Python 3.11 or later (specified in `pyproject.toml`)
 - pip / setuptools (modern Python packaging)
 - Lockfile: Not detected (uses direct `pyproject.toml` dependencies)
 ## Frameworks
@@ -40,12 +40,12 @@ Carta is a semantic memory sidecar for Claude Code that gives agents automatic a
 - `PYTHONPATH` - Set during tests in `carta/tests/test_cli.py`
 - `pyproject.toml` - Single source of truth for package metadata and dependencies
 ## Platform Requirements
-- Python 3.10+ (command: `python3 --version`)
+- Python 3.11+ (command: `python3 --version`)
 - Git (for project detection in bootstrap)
 - Docker (strongly recommended for running Qdrant and Ollama containers)
 - **Qdrant** - Vector database service (Docker: `docker run -p 6333:6333 qdrant/qdrant`)
 - **Ollama** - Local LLM embedding service (https://ollama.ai)
-- Docker environment or system with Python 3.10+
+- Docker environment or system with Python 3.11+
 - Network access to Qdrant API (default port 6333)
 - Network access to Ollama API (default port 11434)
 - No cloud services required - all runs locally
@@ -72,7 +72,7 @@ Carta is a semantic memory sidecar for Claude Code that gives agents automatic a
 - Optional types: `Optional[dict]`, `Optional[str]`
 - Generic collections: `list[dict]`, `list[str]`, `dict[str, int]`
 ## Code Style
-- Python 3.10+ syntax (modern type hints, walrus operator acceptable)
+- Python 3.11+ syntax (modern type hints, walrus operator acceptable)
 - Line length: not strictly enforced but tends toward ~100 chars
 - Spaces: 4-space indentation (PEP 8 standard)
 - Imports: organized in sections (stdlib, third-party, local)

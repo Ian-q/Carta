@@ -64,8 +64,7 @@ def test_stop_spawns_index_of_the_transcript(project):
     # The child must not start inside the (untrusted) project: see index_command.
     assert cwd == project["state"]
     assert cwd != project["root"]
-    if sys.version_info >= (3, 11):
-        assert "-P" in cmd[:i]
+    assert "-P" in cmd[:i]
     assert log == project["state"] / "hook-index.log"
 
 
