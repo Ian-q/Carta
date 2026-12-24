@@ -318,17 +318,18 @@ def _register_hooks(project_root: Path) -> None:
 
 
 def _remove_plugin_cache() -> bool:
-    """Remove all Carta plugin cache directories from v0.1.x installations.
+    """Remove the v0.1.x Carta plugin directory, ~/.claude/plugins/carta/.
 
-    Removes both known cache paths:
-    - ~/.claude/plugins/carta/          (old v0.1.x path)
-    - ~/.claude/plugins/cache/carta-cc/ (current cache path)
+    v0.1.x laid its own skills out under ~/.claude/plugins, and a stale copy
+    there could shadow the installed carta-mcp. ~/.claude/plugins/cache/carta-cc/
+    is deliberately left alone: it is where Claude Code installs the current
+    Carta plugin (marketplace `carta-cc`), whose hooks, skills and MCP config
+    `carta init` must not delete. Claude Code manages that cache's versions.
 
     Returns True if cleanup succeeded (no residue), False if residue remains.
     """
     paths_to_remove = [
         Path.home() / ".claude/plugins/carta",
-        Path.home() / ".claude/plugins/cache/carta-cc",
     ]
     for p in paths_to_remove:
         if p.exists():
