@@ -132,7 +132,7 @@ Every test runs with:
 - CLI (`carta/cli.py`) dispatches to command handlers
 - Config loaded via `find_config()` → `load_config()`
 - Pipeline modules coordinate multi-step workflows
-- Sidecar files: `.carta/sidecars/<source-path-relative-to-repo>.embed-meta.yaml` track embedding status (mirror the source tree — not colocated)
+- Sidecar files: `.carta/sidecars/<source-path-relative-to-repo>.embed-meta.yaml` track embedding status (mirror the source tree — not colocated; the name keeps the extension, e.g. `docs/foo.md.embed-meta.yaml`; older extension-stripped names still read and are renamed by `carta embed`)
 - Lock file: `.carta/embed.lock` for concurrency control
 - Collections named: `{project_name}_{type}` (e.g., `myproject_doc`)
 

@@ -35,11 +35,11 @@ from carta.embed.embed import (
     SPARSE_VECTOR_NAME,
     UPSERT_CLIENT_TIMEOUT_S,
 )
-from carta.embed.sparse import embed_sparse_query
+from carta.embed.sparse import bm25_model_for, embed_sparse_query
 from carta.embed.filetypes import EMBEDDABLE_SUFFIXES, EMBEDDABLE_SUFFIXES_ORDERED
 from carta.embed.cancel import EmbedCancelled, check_cancel
 from carta.embed.sidecar_io import SidecarUnreadable, load_sidecar_for_update, write_yaml_atomic
-from carta.embed.induct import generate_sidecar_stub, read_sidecar, write_sidecar, sidecar_path, iter_canonical_sidecars, SPREADSHEET_SUFFIXES
+from carta.embed.induct import generate_sidecar_stub, read_sidecar, write_sidecar, sidecar_path, iter_canonical_sidecars, legacy_candidates, SPREADSHEET_SUFFIXES
 from carta.embed.sidecar_walk import find_junk_sidecars, iter_sidecar_files
 from carta.graph.paths import is_excluded_rel
 from carta.embed.tabular import (
@@ -269,22 +269,6 @@ def discover_pending_files(repo_root: Path) -> list[dict]:
         if source_file.exists():
             results.append({**data, "sidecar_path": sc_path, "file_path": source_file})
     return results
-
-
-def discover_stale_files(repo_root: Path) -> list[Path]:
-    """Find source files whose indexed content may no longer match the file.
-
-    Two cases (see ``carta.embed.staleness``): the sidecar's recorded
-    ``file_hash`` differs from the file's current hash, or the sidecar has no
-    ``file_hash`` and the file was touched since it was embedded (unknown →
-    re-embed once). Sidecars in a re-pickable status are left to
-    ``discover_pending_files``. (The old sidecar ``status: stale`` flag is no
-    longer written — staleness lives in the Qdrant payload — so it is
-    recomputed on demand here. See #39, #152.)
-
-    Returns list of source file paths.
-    """
-    return [e.source for e in scan_staleness(repo_root) if e.kind in REEMBED_KINDS]
 
 
 def _reembed_lifecycle_updates(file_path: Path, sidecar_data: dict, cfg: dict,
@@ -1179,27 +1163,6 @@ def _discover_visual_pending(repo_root: Path) -> list[tuple]:
     return out
 
 
-def _filter_visual_pending_in_scope(queued: list[tuple], scopes: list) -> list[tuple]:
-    """Drop (sidecar_path, sidecar) pairs whose source (``current_path``) is out of
-    ``colpali_scoped_paths``.
-
-    NOT called from ``run_visual_embed`` anymore (spec Component 1): the OCR/vision
-    drain covers every queued file regardless of scope, and only the ColPali step
-    inside ``_visual_embed_one_page`` honors ``colpali_scoped_paths``. Kept as a
-    standalone helper (unit-tested) in case a future caller needs scope-filtered
-    queue slicing without pulling in the drain's OCR/ColPali side effects.
-
-    Empty ``scopes`` means no restriction (backward compatible).
-    """
-    if not scopes:
-        return queued
-    return [
-        (sc_path, sc)
-        for (sc_path, sc) in queued
-        if _colpali_path_in_scope(sc.get("current_path") or "", scopes)
-    ]
-
-
 def _visual_chunk_index_pass2(page: int, i: int) -> str:
     """Return the chunk_index token used for pass-2 visual/OCR text chunks.
 
@@ -1865,28 +1828,26 @@ def _heal_sidecar_current_paths(repo_root: Path, verbose: bool = False) -> int:
         rel_from_sidecars = sc_path.relative_to(sidecars_root)
         stem = sc_path.name.replace(".embed-meta.yaml", "")
         parent_dirs = rel_from_sidecars.parent
-        # Extension-preserving sidecars (data.csv.embed-meta.yaml) already carry
+        # Extension-preserving sidecars (docs/foo.md.embed-meta.yaml, #89) carry
         # the full source filename in the stem — resolve directly.
-        if Path(stem).suffix.lower() in SPREADSHEET_SUFFIXES:
-            candidate = repo_root / parent_dirs / stem
-            if candidate.exists():
-                data["current_path"] = str(parent_dirs / stem)
-                _update_sidecar(sc_path, data)
-                healed += 1
+        direct = repo_root / parent_dirs / stem
+        if Path(stem).suffix.lower() in EMBEDDABLE_SUFFIXES and direct.is_file():
+            data["current_path"] = str(parent_dirs / stem)
+            _update_sidecar(sc_path, data)
+            healed += 1
             continue
-        for ext in _SUPPORTED_EXTENSIONS:
-            # Extension-preserving types are handled above; adopting one here
-            # would mint a non-canonical (extension-stripped) sidecar that
-            # discover_pending_files would still embed alongside the canonical
-            # stub auto-induction creates — double-indexing one source.
-            if ext in SPREADSHEET_SUFFIXES:
-                continue
-            candidate = repo_root / parent_dirs / f"{stem}{ext}"
-            if candidate.exists():
-                data["current_path"] = str(parent_dirs / f"{stem}{ext}")
-                _update_sidecar(sc_path, data)
-                healed += 1
-                break
+        if Path(stem).suffix.lower() in SPREADSHEET_SUFFIXES:
+            continue
+        # Legacy extension-stripped name: adopt only the ONE same-stem source it
+        # can belong to. With docs/foo.md and docs/foo.pdf both present the owner
+        # is unknown; guessing would bind one file's embed state to the other.
+        # Spreadsheets never had a stripped name, so they are never candidates.
+        candidates = [c for c in legacy_candidates(rel_from_sidecars, repo_root)
+                      if c.suffix.lower() in EMBEDDABLE_SUFFIXES]
+        if len(candidates) == 1:
+            data["current_path"] = str(candidates[0])
+            _update_sidecar(sc_path, data)
+            healed += 1
     if verbose and healed:
         print(f"carta embed: healed {healed} sidecar(s) missing current_path", flush=True)
     return healed
@@ -1911,6 +1872,23 @@ def _legacy_sidecar_source(sc_path: Path) -> Optional[Path]:
         if candidate.is_file():
             return candidate
     return None
+
+
+def _migrate_sidecar_names(repo_root: Path, verbose: bool = False) -> None:
+    """Rename legacy extension-stripped sidecars (#89); one stderr line for the rest.
+
+    Never fails the embed: readers fall back to legacy names anyway.
+    """
+    from carta.embed.sidecar_names import migrate_sidecar_names
+    try:
+        out = migrate_sidecar_names(repo_root, verbose=verbose)
+    except OSError as e:
+        print(f"carta embed: sidecar rename skipped ({e})", file=sys.stderr, flush=True)
+        return
+    n = len(out["ambiguous"]) + len(out["conflicts"])
+    if n:
+        print(f"carta embed: {n} legacy-named sidecar(s) left in place (ambiguous or "
+              f"already renamed) — `carta doctor` lists them", file=sys.stderr, flush=True)
 
 
 def _warn_junk_sidecars(repo_root: Path) -> None:
@@ -2186,7 +2164,7 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
     """Run the embed pipeline on all pending and changed files under repo_root.
 
     Pending files (re-pickable sidecars) are embedded; files whose content
-    changed since they were embedded (``discover_stale_files``) are re-embedded
+    changed since they were embedded (``scan_staleness``, REEMBED_KINDS) are re-embedded
     as a new generation, the previous one stale-flagged — the same lifecycle as
     ``run_embed_file``. Hashless sidecars whose file is untouched since embed get
     their ``file_hash`` backfilled without a re-embed (#152).
@@ -2221,6 +2199,7 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
     # Migrate any co-located sidecars from old format to .carta/sidecars/
     # (fenced: never enters worktrees, nested repos or excluded paths).
     migrate_sidecars(repo_root, verbose=verbose, cfg=cfg)
+    _migrate_sidecar_names(repo_root, verbose=verbose)
     _warn_junk_sidecars(repo_root)
 
     # Pre-flight: check Qdrant reachability with a short timeout
@@ -2971,7 +2950,7 @@ def _focus_deep(client, collections: list[str], ff: Filter, query: str,
                     fused = _hybrid_query_collection(
                         client, coll_name, query, query_vec, limit,
                         prefetch_limit=hybrid_cfg.get("prefetch_limit", 40),
-                        bm25_model=hybrid_cfg.get("bm25_model", "Qdrant/bm25"),
+                        bm25_model=bm25_model_for(cfg),
                         query_filter=ff,
                         rrf_k=hybrid_cfg.get("rrf_k", 2))
                     for entry in fused:
@@ -3222,7 +3201,7 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
             state the answer (HyDE; it need not be correct). Blended into the DENSE
             query vector only — BM25 and ColPali keep the raw query. None or blank
             leaves behaviour unchanged. See carta/search/hyde.py.
-        scope: which collections to search — "repo" (default), "shared" or "global";
+        scope: which collections to search — "repo" (default) or "shared";
             see carta/search/scoped.py. The MCP tool passes its caller's choice.
         visual_floor: minimum visual slots in the shown results when the
             visual_max_ratio cap would round to fewer (see ``_apply_visual_cap``).
@@ -3403,7 +3382,7 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
                     fused = _hybrid_query_collection(
                         client, coll_name, query, query_vec, fetch_limit,
                         prefetch_limit=hybrid_cfg.get("prefetch_limit", 40),
-                        bm25_model=hybrid_cfg.get("bm25_model", "Qdrant/bm25"),
+                        bm25_model=bm25_model_for(cfg),
                         rrf_k=hybrid_cfg.get("rrf_k", 2),
                     )
                     for entry in fused:

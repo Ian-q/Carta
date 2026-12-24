@@ -95,6 +95,16 @@ superseded plan); ranking one above the gold is counted as a **hard-negative vio
 writes the full metrics, per-query ranks included, for A/B tooling. See
 `carta/eval/datasets/example.yaml`.
 
+**Slices and A/B confidence intervals.** Any eval query (either format) may name the kind of
+query it is with `slice:` (a name or a list: `vocab-mismatch`, `literal-identifier`,
+`table-cell`, `two-files`, `reject`); metrics are then also reported per slice (`by_slice`).
+`--compare BASELINE.json` pairs the run with a saved `--json` result of the same set, query by
+query, and reports each metric's mean with a bootstrap CI and the **paired bootstrap 95% CI on
+the per-query difference** (10,000 resamples, seed 0), overall and per slice; a `*` marks a
+difference whose CI excludes 0. Each difference also shows how many queries moved each way
+(`queries +3/-0` vs `+8/-5`): two changes with the same mean can differ in exactly that, and a
+gain overall can hide a slice that got worse. Both runs must use the same `-k`.
+
 **Recall against named sources: `carta eval recall`.** The substring format above asks "did a
 path containing this word come back?". A regression gate, or a comparison with another memory
 tool, needs to know *which* acceptable source came back, at which rank, and whether the returned
@@ -302,11 +312,14 @@ contradiction_types:
   - configuration values
   # add domain-specific ones: pin numbers, CAN IDs, SQL table names, etc.
 anchor_doc: CLAUDE.md              # fallback comparison anchor
+anchor_docs: []                    # more anchors the scanner accepts outside docs_root
 modules:
   doc_embed: true                  # set false to skip embed layer
   doc_search: true                 # set false to skip search
 embed:
   ollama_model: nomic-embed-text:latest
+  max_generations: 2               # version_history entries kept when a changed file is re-embedded
+  stale_alert_threshold: 0.30      # warn after `carta embed` when this fraction of files is still stale
 ```
 
 ### Search reranking
@@ -1034,7 +1047,10 @@ data-quality issues — no Ollama calls required:
   when `.carta/quarantine/` exists but is not git-ignored (`carta init` adds it to `.gitignore`).
   It also lists **orphan sidecars** — sidecars whose source file is missing (deleted, or not
   checked out on this branch) — with a count and samples; `--fix` quarantines those the same
-  way and leaves their Qdrant points alone.
+  way and leaves their Qdrant points alone. Sidecars still using the old extension-stripped name
+  (`docs/foo.embed-meta.yaml` instead of `docs/foo.md.embed-meta.yaml`) are counted and still read;
+  `--fix` (and every `carta embed`) renames them, contents unchanged. One that records no source
+  while both `foo.md` and `foo.pdf` exist is listed as ambiguous and left for you to resolve.
 - **Visual drift** — a `_visual` collection that disagrees with the sidecar, reconciled per page:
   a page marked done with no point, a point for a page neither done nor queued, or duplicate
   points. A queued page that still has its old point is not drift (the re-drain overwrites it).

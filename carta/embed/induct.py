@@ -26,38 +26,141 @@ _PATH_TYPE_MAP = {
 }
 
 
-# Spreadsheet source types. Their sidecar filename PRESERVES the source extension
-# (data.csv -> data.csv.embed-meta.yaml): the legacy with_suffix() mapping strips
-# it, so same-stem files (data.csv + data.md) would silently share one sidecar and
-# auto-induction would skip the second. Legacy types (.md/.pdf) keep the historical
-# mapping so existing sidecar state never migrates. Eventual unification: issue #89.
-# The set itself is single-sourced in carta/embed/filetypes.py (#97); re-exported
-# here because existing callers import it from induct.
+# Sidecar filenames PRESERVE the source extension (docs/foo.md ->
+# docs/foo.md.embed-meta.yaml), so same-stem sources (foo.md + foo.pdf) never
+# share one sidecar (#89). Spreadsheets have always been named this way (#95);
+# .md/.pdf (and audio) sidecars written before #89 carry the extension-stripped
+# *legacy* name (docs/foo.embed-meta.yaml). Those keep working without a
+# re-embed: :func:`sidecar_path` falls back to a legacy sidecar when its recorded
+# ``current_path`` names this source, and ``carta embed`` / ``carta doctor --fix``
+# rename them to the new name (carta/embed/sidecar_names.py). The suffix sets are
+# single-sourced in carta/embed/filetypes.py (#97); SPREADSHEET_SUFFIXES is
+# re-exported here because existing callers import it from induct.
+
+SIDECAR_SUFFIX = ".embed-meta.yaml"
 
 
-def _sidecar_rel(rel: Path) -> Path:
-    """Repo-relative source path -> repo-relative sidecar path (under sidecars root)."""
-    if rel.suffix.lower() in SPREADSHEET_SUFFIXES:
-        return rel.parent / (rel.name + ".embed-meta.yaml")
-    return rel.with_suffix(".embed-meta.yaml")
+def sidecar_rel(rel: Path) -> Path:
+    """Repo-relative source path -> its sidecar path under the sidecars root.
+
+    Always extension-preserving: ``docs/foo.md`` -> ``docs/foo.md.embed-meta.yaml``.
+    """
+    rel = Path(rel)
+    return rel.parent / (rel.name + SIDECAR_SUFFIX)
+
+
+# Pre-#89 private name, still imported by the scanner and tests.
+_sidecar_rel = sidecar_rel
+
+
+def legacy_sidecar_rel(rel: Path) -> Optional[Path]:
+    """The pre-#89 extension-stripped sidecar path for ``rel``, or None.
+
+    None for spreadsheets (never named that way) and for extensionless sources
+    (whose legacy name equals the new one).
+    """
+    rel = Path(rel)
+    if not rel.suffix or rel.suffix.lower() in SPREADSHEET_SUFFIXES:
+        return None
+    return rel.with_suffix(SIDECAR_SUFFIX)
+
+
+def _recorded_path(data: object) -> Optional[Path]:
+    cp = data.get("current_path") if isinstance(data, dict) else None
+    return Path(cp) if isinstance(cp, str) and cp else None
+
+
+def legacy_sidecar_owner(sc_path: Path, repo_root: Path,
+                         data: Optional[dict] = None) -> Optional[Path]:
+    """Repo-relative source a legacy-named sidecar belongs to, or None.
+
+    The recorded ``current_path`` decides when present: the sidecar belongs to
+    it only if this sidecar sits at that path's legacy name. Without a recorded
+    path (pre-lifecycle sidecars), it belongs to the one same-stem source beside
+    its mirror location; none or several (``foo.md`` + ``foo.pdf``) -> None.
+    """
+    sidecars_root = Path(repo_root) / ".carta" / "sidecars"
+    try:
+        sc_rel = Path(sc_path).relative_to(sidecars_root)
+    except ValueError:
+        return None
+    if data is None:
+        data = read_sidecar(Path(sc_path))
+    if not isinstance(data, dict):
+        return None
+    recorded = _recorded_path(data)
+    if recorded is not None:
+        return recorded if legacy_sidecar_rel(recorded) == sc_rel else None
+    candidates = legacy_candidates(sc_rel, repo_root)
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def legacy_candidates(sc_rel: Path, repo_root: Path) -> list[Path]:
+    """Existing sources whose legacy sidecar name is ``sc_rel`` (repo-relative, sorted)."""
+    name = Path(sc_rel).name
+    if not name.endswith(SIDECAR_SUFFIX):
+        return []
+    stem = name[: -len(SIDECAR_SUFFIX)]
+    src_dir = Path(repo_root) / Path(sc_rel).parent
+    try:
+        entries = sorted(src_dir.iterdir())
+    except OSError:
+        return []
+    out = []
+    for p in entries:
+        if p.stem != stem or not p.is_file():
+            continue
+        rel = p.relative_to(repo_root)
+        if legacy_sidecar_rel(rel) == Path(sc_rel):
+            out.append(rel)
+    return out
 
 
 def sidecar_path(file_path: Path, repo_root: Path) -> Path:
-    """Return the canonical .carta/sidecars/ path for a source file's sidecar."""
-    rel = file_path.relative_to(repo_root)
-    return repo_root / ".carta" / "sidecars" / _sidecar_rel(rel)
+    """Return the ``.carta/sidecars/`` path holding a source file's sidecar.
 
-
-def slug_from_filename(filename: str) -> str:
-    """Convert a filename (with extension) to a kebab-case slug of its stem.
-
-    Not unique: it drops the extension and the directory. New sidecars get
-    :func:`slug_for_path`; this stays for callers that want a display label.
+    The extension-preserving name, unless only a legacy-named sidecar exists and
+    it belongs to this file (see :func:`legacy_sidecar_owner`) — then that one,
+    so state written before #89 is read and updated in place until it is
+    renamed. Use :func:`canonical_sidecar_path` for the new name unconditionally.
     """
-    stem = Path(filename).stem
-    slug = re.sub(r"[^a-zA-Z0-9-]+", "-", stem)
-    slug = re.sub(r"-+", "-", slug).strip("-")
-    return slug.lower()
+    repo_root = Path(repo_root)
+    rel = Path(file_path).relative_to(repo_root)
+    sidecars_root = repo_root / ".carta" / "sidecars"
+    new = sidecars_root / sidecar_rel(rel)
+    if new.exists():
+        return new
+    legacy_rel = legacy_sidecar_rel(rel)
+    if legacy_rel is not None:
+        legacy = sidecars_root / legacy_rel
+        if legacy.is_file() and legacy_sidecar_owner(legacy, repo_root) == rel:
+            return legacy
+    return new
+
+
+def canonical_sidecar_path(file_path: Path, repo_root: Path) -> Path:
+    """The extension-preserving sidecar path for a source file (no legacy fallback)."""
+    repo_root = Path(repo_root)
+    return repo_root / ".carta" / "sidecars" / sidecar_rel(Path(file_path).relative_to(repo_root))
+
+
+def is_canonical_sidecar(sc_path: Path, current_path: str, repo_root: Path) -> bool:
+    """Whether ``sc_path`` is the sidecar of record for ``current_path``.
+
+    True at the extension-preserving name, or at the legacy name while no
+    extension-preserving sidecar exists for that source. False for misplaced
+    copies (e.g. a nested ``.carta/sidecars/.worktrees/...`` tree).
+    """
+    sidecars_root = Path(repo_root) / ".carta" / "sidecars"
+    try:
+        actual = Path(sc_path).relative_to(sidecars_root)
+    except ValueError:
+        return False
+    cp = Path(current_path)
+    new_rel = sidecar_rel(cp)
+    if actual == new_rel:
+        return True
+    return actual == legacy_sidecar_rel(cp) and not (sidecars_root / new_rel).exists()
 
 
 _SLUG_TEXT_MAX = 63  # readable part; total slug is at most this + 9 ("-" + 8 hex)
@@ -198,28 +301,20 @@ def iter_canonical_sidecars(repo_root: Path) -> Iterator[tuple[Path, dict]]:
     Walks ``.carta/sidecars/`` and yields only sidecars that:
       - parse to a mapping (corrupt/non-dict files are skipped),
       - carry a ``current_path``, and
-      - sit at the canonical location their ``current_path`` maps to — i.e.
-        their path under ``sidecars/`` equals ``sidecar_path(...)`` would
-        produce for that source.
+      - sit at the canonical location their ``current_path`` maps to (see
+        :func:`is_canonical_sidecar`: the extension-preserving name, or the
+        legacy name while no extension-preserving one exists).
 
     This skips misplaced/nested junk copies (e.g. an accidental
     ``.carta/sidecars/.worktrees/x/.carta/sidecars/foo.embed-meta.yaml`` whose
     ``current_path`` resolves to a real repo file it does not own), which would
     otherwise produce phantom duplicate entries in any sidecar scan.
     """
-    sidecars_root = repo_root / ".carta" / "sidecars"
     for sc_path in iter_sidecar_files(repo_root):
         data = read_sidecar(sc_path)
         if not isinstance(data, dict):
             continue
         current_path = data.get("current_path")
-        if not current_path:
-            continue
-        expected_rel = _sidecar_rel(Path(current_path))
-        try:
-            actual_rel = sc_path.relative_to(sidecars_root)
-        except ValueError:
-            continue
-        if actual_rel != expected_rel:
+        if not current_path or not is_canonical_sidecar(sc_path, current_path, repo_root):
             continue
         yield sc_path, data

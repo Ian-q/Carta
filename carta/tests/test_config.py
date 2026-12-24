@@ -221,3 +221,53 @@ def test_search_passages_per_result_default():
 
 def test_search_rerank_before_dedupe_default_on():
     assert DEFAULTS["search"]["rerank"]["before_dedupe"] is True
+
+
+# ---------------------------------------------------------------------------
+# #190: retired keys out of DEFAULTS, read-but-undeclared keys in
+# ---------------------------------------------------------------------------
+
+def test_retired_keys_absent_from_defaults():
+    embed = DEFAULTS["embed"]
+    assert "classification" not in embed
+    assert "preserve_tables" not in embed["chunking"]
+    cpr = DEFAULTS["cross_project_recall"]
+    assert set(cpr) == {"enabled", "project_filter"}
+
+
+def test_read_keys_declared_in_defaults_with_effective_values():
+    # The values the readers already fell back to (pipeline.py, scanner.py).
+    assert DEFAULTS["embed"]["max_generations"] == 2
+    assert DEFAULTS["embed"]["stale_alert_threshold"] == 0.30
+    assert DEFAULTS["anchor_docs"] == []
+
+
+def test_old_config_with_retired_keys_still_loads(tmp_path):
+    old = dict(MINIMAL_CONFIG)
+    old["embed"] = {"classification": {"text_threshold": 0.7, "visual_threshold": 0.4},
+                    "chunking": {"preserve_tables": True}}
+    old["cross_project_recall"] = {"enabled": False, "scope": ["quirk"],
+                                   "require_ollama_judge": True,
+                                   "default_search_scope": "repo",
+                                   "global_pool": {"enabled": True, "auto_promote": False}}
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(yaml.dump(old))
+    cfg = load_config(cfg_path)
+    assert cfg["embed"]["chunking"]["max_tokens"] == DEFAULTS["embed"]["chunking"]["max_tokens"]
+
+
+def test_retired_config_keys_lists_only_those_present():
+    from carta.config import retired_config_keys
+    assert retired_config_keys({"embed": {"chunking": {"max_tokens": 800}}}) == []
+    cfg = {"embed": {"classification": {"text_threshold": 0.7},
+                     "chunking": {"preserve_tables": True}},
+           "cross_project_recall": {"enabled": False, "global_pool": {"enabled": True},
+                                    "default_search_scope": "repo"}}
+    assert retired_config_keys(cfg) == [
+        "embed.classification",
+        "embed.chunking.preserve_tables",
+        "cross_project_recall.default_search_scope",
+        "cross_project_recall.global_pool",
+    ]
+    # Non-mapping values never raise.
+    assert retired_config_keys({"embed": None, "cross_project_recall": "x"}) == []

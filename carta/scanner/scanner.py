@@ -9,7 +9,7 @@ from typing import Optional
 
 import yaml
 
-from carta.embed.filetypes import INDUCTION_CHECK_SUFFIXES
+from carta.embed.filetypes import AUDIO_SUFFIXES, INDUCTION_CHECK_SUFFIXES
 from carta.graph.paths import ALWAYS_EXCLUDED_DIRS, is_excluded_rel
 from carta.embed.sidecar_walk import iter_sidecar_files
 
@@ -401,7 +401,7 @@ except Exception:
     get_embedding = None  # type: ignore[assignment]
     collection_name = None  # type: ignore[assignment]
 
-from carta.embed.induct import sidecar_path as get_sidecar_path, _sidecar_rel
+from carta.embed.induct import sidecar_path as get_sidecar_path, is_canonical_sidecar
 
 
 class RelatedSuggestUnavailable(Exception):
@@ -627,12 +627,7 @@ def _iter_sidecar_files(repo_root: Path, cfg: dict):
         if current_path:
             if is_excluded(repo_root / current_path, cfg, repo_root):
                 continue
-            expected_rel = _sidecar_rel(Path(current_path))
-            try:
-                actual_rel = p.relative_to(sidecars_root)
-            except ValueError:
-                continue
-            if actual_rel != expected_rel:
+            if not is_canonical_sidecar(p, current_path, repo_root):
                 continue  # stray/nested junk copy, not this source's canonical sidecar
         yield p
 
@@ -832,11 +827,15 @@ def check_embed_transcript_unprocessed(repo_root: Path, cfg: dict = None) -> lis
         if summary and summary.exists():
             continue
 
-        sidecar = repo_root / ".carta" / "sidecars" / inputs_dir.relative_to(repo_root) / f"{stem}.embed-meta.yaml"
-        if sidecar.exists():
-            data = parse_sidecar(sidecar)
-            if data and data.get("status") in ("integrated", "fulfilled"):
-                continue
+        # The audio input's sidecar: extension-preserving (#89) for each same-stem
+        # input, plus the legacy extension-stripped name.
+        sc_dir = repo_root / ".carta" / "sidecars" / inputs_dir.relative_to(repo_root)
+        sidecars = [get_sidecar_path(a, repo_root) for a in sorted(inputs_dir.iterdir())
+                    if a.stem == stem and a.suffix.lower() in AUDIO_SUFFIXES and a.is_file()]
+        sidecars.append(sc_dir / f"{stem}.embed-meta.yaml")
+        if any((d := parse_sidecar(sc)) and d.get("status") in ("integrated", "fulfilled")
+               for sc in sidecars if sc.exists()):
+            continue
 
         rel = str(transcript.relative_to(repo_root))
         issues.append({
@@ -875,17 +874,6 @@ def get_changed_since_hash(repo_root: Path, previous_hash: str, cfg: dict) -> li
             files = [f.strip() for f in result.stdout.splitlines() if f.strip()]
             changed.extend(f for f in files if not is_excluded(repo_root / f, cfg, repo_root))
     return changed
-
-
-def get_initial_commit_hash(repo_root: Path) -> Optional[str]:
-    """Return the hash of the very first commit in the repo, or None."""
-    result = subprocess.run(
-        ["git", "rev-list", "--max-parents=0", "HEAD"],
-        cwd=repo_root, capture_output=True, text=True,
-    )
-    if result.returncode != 0 or not result.stdout.strip():
-        return None
-    return result.stdout.strip().splitlines()[0].strip()
 
 
 def _load_previous_scan(scan_output_path: Path) -> Optional[dict]:

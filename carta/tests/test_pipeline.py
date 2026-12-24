@@ -9,10 +9,16 @@ from datetime import datetime, timezone
 import pytest
 import yaml
 
-from carta.embed.pipeline import run_embed_file, run_embed, discover_stale_files, migrate_sidecars, detect_orphaned_sidecars
+from carta.embed.pipeline import run_embed_file, run_embed, migrate_sidecars, detect_orphaned_sidecars
 from carta.embed.induct import sidecar_path as get_sidecar_path
 from carta.embed.lifecycle import compute_file_hash
 from carta.config import find_config
+
+
+def _reembed_sources(repo_root):
+    """The files run_embed re-embeds as changed: scan_staleness's REEMBED_KINDS."""
+    from carta.embed.staleness import REEMBED_KINDS, scan_staleness
+    return [e.source for e in scan_staleness(repo_root) if e.kind in REEMBED_KINDS]
 
 
 @pytest.fixture
@@ -409,8 +415,8 @@ class TestRunEmbedStaleAlert:
                                     # Note: This depends on implementation details; adjust if needed
 
 
-class TestDiscoverStaleFiles:
-    """discover_stale_files returns files whose content changed since embed —
+class TestReembedCandidates:
+    """run_embed's changed-file list holds files whose content changed since embed —
     current content hash differs from the sidecar's recorded file_hash (#39)."""
 
     def _sidecar(self, repo_root, rel, file_hash):
@@ -429,7 +435,7 @@ class TestDiscoverStaleFiles:
         changed.write_text("# new content")
         self._sidecar(repo_root, "docs/changed.md", "stalehash000")  # != real hash
 
-        assert discover_stale_files(repo_root) == [changed]
+        assert _reembed_sources(repo_root) == [changed]
 
     def test_skips_files_whose_hash_matches(self, temp_repo):
         repo_root, cfg = temp_repo
@@ -438,7 +444,7 @@ class TestDiscoverStaleFiles:
         same.write_text("# unchanged")
         self._sidecar(repo_root, "docs/same.md", compute_file_hash(same))
 
-        assert discover_stale_files(repo_root) == []
+        assert _reembed_sources(repo_root) == []
 
     def test_sidecar_without_hash_or_timestamps_is_unknown_so_stale(self, temp_repo):
         """#152: a sidecar with no file_hash used to be invisible. With no
@@ -450,13 +456,13 @@ class TestDiscoverStaleFiles:
         f.write_text("# content")
         self._sidecar(repo_root, "docs/nohash.md", None)
 
-        assert discover_stale_files(repo_root) == [f]
+        assert _reembed_sources(repo_root) == [f]
 
     def test_skips_when_source_missing(self, temp_repo):
         repo_root, cfg = temp_repo
         self._sidecar(repo_root, "docs/gone.md", "abc123")  # no source file written
 
-        assert discover_stale_files(repo_root) == []
+        assert _reembed_sources(repo_root) == []
 
 
 class TestVisionIntegration:
@@ -926,7 +932,7 @@ class TestMigrateSidecars:
 
         migrate_sidecars(repo_root)
 
-        expected = repo_root / ".carta" / "sidecars" / "docs" / "chip.embed-meta.yaml"
+        expected = repo_root / ".carta" / "sidecars" / "docs" / "chip.pdf.embed-meta.yaml"
         assert expected.exists()
         assert not old.exists()
 
@@ -962,7 +968,7 @@ class TestMigrateSidecars:
 
         migrate_sidecars(repo_root)
 
-        expected = repo_root / ".carta" / "sidecars" / "docs" / "manuals" / "sub" / "spec.embed-meta.yaml"
+        expected = repo_root / ".carta" / "sidecars" / "docs" / "manuals" / "sub" / "spec.pdf.embed-meta.yaml"
         assert expected.exists()
         assert not old.exists()
 
@@ -1063,7 +1069,6 @@ class TestRunEmbedStatusWriter:
         monkeypatch.setattr(pipeline, "_heal_sidecar_current_paths", lambda *a, **k: None)
         monkeypatch.setattr(pipeline, "detect_orphaned_sidecars", lambda *a, **k: [])
         monkeypatch.setattr(pipeline, "discover_pending_files", lambda *a, **k: [])
-        monkeypatch.setattr(pipeline, "discover_stale_files", lambda *a, **k: [])
         monkeypatch.setattr(pipeline, "ensure_collection", lambda *a, **k: None)
         monkeypatch.setattr(pipeline, "collection_name", lambda *a, **k: "t_doc")
         monkeypatch.setattr(pipeline, "QdrantClient", _FakeClient)
@@ -1313,7 +1318,6 @@ class TestRunEmbedExtractionFailedSummary:
              patch("carta.embed.pipeline.QdrantClient"), \
              patch("carta.embed.pipeline.ensure_collection"), \
              patch("carta.embed.pipeline.discover_pending_files", return_value=[file_info]), \
-             patch("carta.embed.pipeline.discover_stale_files", return_value=[]), \
              patch("carta.embed.pipeline._embed_one_file") as mock_embed, \
              patch("carta.embed.pipeline._update_sidecar"), \
              patch("builtins.print"):

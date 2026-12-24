@@ -17,10 +17,14 @@ Two optional per-query fields:
         expect: ["current-monitor-rev-b"]
         reject: ["current-monitor-rev-a"]   # plausible-but-wrong docs (a sibling part, a stale plan)
         tags: [pdf-deep, hard-negative] # free-form labels; metrics are broken down per tag
+        slice: vocab-mismatch           # a name or list of names; metrics per slice (by_slice)
 
 A reject VIOLATION is a reject doc ranked above the first expect hit within the
 top-k (or present in the top-k when no expect doc is). A path that matches an
 expect substring is never counted as a reject.
+
+``slice`` names the kind of query (see :mod:`carta.eval.compare`); ``by_slice`` gives
+recall and MRR per slice. A query without one is scored exactly as before.
 
 A set may declare what it searches with a top-level ``target``: ``docs`` (the
 default) or ``sessions``, the past-session collection ``carta recall`` reads. For
@@ -37,6 +41,8 @@ from typing import Callable, Optional
 
 import yaml
 
+from carta.eval.compare import parse_slices
+
 
 @dataclass
 class EvalQuery:
@@ -44,6 +50,7 @@ class EvalQuery:
     expect: list[str]
     reject: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
+    slices: list[str] = field(default_factory=list)
 
 
 def _clean(values) -> list[str]:
@@ -88,7 +95,8 @@ def load_eval_set(path: Path) -> list[EvalQuery]:
         if not q:
             raise ValueError(f"eval query #{i + 1} has no 'q' text")
         out.append(EvalQuery(q=q, expect=expect,
-                             reject=_clean(row.get("reject")), tags=_clean(row.get("tags"))))
+                             reject=_clean(row.get("reject")), tags=_clean(row.get("tags")),
+                             slices=parse_slices(row.get("slice"), f"eval query #{i + 1}")))
     return out
 
 
@@ -138,7 +146,7 @@ def compute_metrics(eval_queries: list[EvalQuery],
         violation = reject_rank is not None and (rank is None or reject_rank < rank)
         per_query.append({"q": eq.q, "first_hit_rank": rank,
                           "first_reject_rank": reject_rank, "reject_violation": violation,
-                          "tags": list(eq.tags)})
+                          "tags": list(eq.tags), "slices": list(eq.slices)})
     ranks = [row["first_hit_rank"] for row in per_query]
     recall, mrr = _summarise(ranks)
     by_tag: dict[str, dict] = {}
@@ -146,6 +154,13 @@ def compute_metrics(eval_queries: list[EvalQuery],
         tag_ranks = [row["first_hit_rank"] for row in per_query if tag in row["tags"]]
         t_recall, t_mrr = _summarise(tag_ranks)
         by_tag[tag] = {"n": len(tag_ranks), "recall_at_k": t_recall, "mrr": t_mrr}
+    by_slice: dict[str, dict] = {}
+    for name in sorted({s for eq in eval_queries for s in eq.slices}):
+        s_ranks = [row["first_hit_rank"] for row in per_query if name in row["slices"]]
+        s_recall, s_mrr = _summarise(s_ranks)
+        by_slice[name] = {"n": len(s_ranks), "recall_at_k": s_recall,
+                          "recall_at_1": _summarise([r if r == 1 else None for r in s_ranks])[0],
+                          "mrr": s_mrr}
     n = len(eval_queries)
     return {
         "n_queries": n,
@@ -157,8 +172,20 @@ def compute_metrics(eval_queries: list[EvalQuery],
         "n_with_reject": sum(bool(eq.reject) for eq in eval_queries),
         "reject_violations": sum(row["reject_violation"] for row in per_query),
         "by_tag": by_tag,
+        "by_slice": by_slice,
         "per_query": per_query,
     }
+
+
+def format_slices(metrics: dict) -> list[str]:
+    """Report lines for ``by_slice`` (none when no query has a slice)."""
+    k = metrics["k"]
+    if not metrics.get("by_slice"):
+        return []
+    return ["by slice:"] + [
+        f"  {name:<16} n={t['n']:<3}  recall@1={t['recall_at_1']:.3f}  "
+        f"recall@{k}={t['recall_at_k']:.3f}  MRR={t['mrr']:.3f}"
+        for name, t in metrics["by_slice"].items()]
 
 
 def run_eval(eval_path: Path,

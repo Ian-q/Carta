@@ -143,7 +143,6 @@ def _stale_judge(section_text: str, candidate: dict, cfg: dict):
     return bool(result["conflict"])
 
 
-ZERO_OID = "0" * 40
 # git's canonical empty-tree object — diffing EMPTY_TREE..<sha> lists every file at <sha>
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 

@@ -257,7 +257,7 @@ def test_carta_search_config_not_found():
         _restore_server_functions(server, originals)
 
 
-@pytest.mark.parametrize("scope", ["repo", "shared", "global"])
+@pytest.mark.parametrize("scope", ["repo", "shared"])
 def test_carta_search_forwards_scope(scope):
     server = _get_server_module()
     patches, originals = _patch_server_functions(
@@ -281,6 +281,23 @@ def test_carta_search_invalid_scope():
     try:
         result = server.carta_search("query", scope="invalid")
         assert result["error"] == "invalid_request"
+        patches["run_search"].assert_not_called()
+    finally:
+        _restore_server_functions(server, originals)
+
+
+def test_carta_search_global_scope_is_removed_with_a_clear_message():
+    """scope='global' searched carta_global_* collections nothing ever wrote (#190).
+    The old value is still accepted by the schema and answered with an explanation."""
+    server = _get_server_module()
+    patches, originals = _patch_server_functions(
+        server, _load_cfg=_TEST_CFG, _repo_root_from_cfg=_MOCK_REPO_ROOT,
+        run_search=_fake_run_search([]),
+    )
+    try:
+        result = server.carta_search("query", scope="global")
+        assert result["error"] == "invalid_request"
+        assert "removed" in result["detail"] and "'shared'" in result["detail"]
         patches["run_search"].assert_not_called()
     finally:
         _restore_server_functions(server, originals)

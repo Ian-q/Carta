@@ -20,6 +20,12 @@ def _write_sidecar(repo_root: Path, rel: str, **fields) -> Path:
     return sc
 
 
+def _reembed_sources(repo_root):
+    """The files run_embed re-embeds as changed: scan_staleness's REEMBED_KINDS."""
+    from carta.embed.staleness import REEMBED_KINDS, scan_staleness
+    return [e.source for e in scan_staleness(repo_root) if e.kind in REEMBED_KINDS]
+
+
 def _read(sc: Path) -> dict:
     return yaml.safe_load(sc.read_text())
 
@@ -105,8 +111,7 @@ class TestScanStaleness:
         _write_sidecar(tmp_path, "docs/data.csv", file_hash="0" * 64)
         assert [e.kind for e in scan_staleness(tmp_path)] == [CHANGED]
 
-    def test_discover_stale_files_includes_unknown_hashless(self, tmp_path):
-        from carta.embed.pipeline import discover_stale_files
+    def test_reembed_sources_include_unknown_hashless(self, tmp_path):
         changed = _src(tmp_path, "docs/changed.md")
         unknown = _src(tmp_path, "docs/unknown.md")
         untouched = _src(tmp_path, "docs/untouched.md")
@@ -114,7 +119,7 @@ class TestScanStaleness:
         _write_sidecar(tmp_path, "docs/unknown.md")
         _write_sidecar(tmp_path, "docs/untouched.md",
                        file_mtime=os.path.getmtime(untouched))
-        assert sorted(discover_stale_files(tmp_path)) == sorted([changed, unknown])
+        assert sorted(_reembed_sources(tmp_path)) == sorted([changed, unknown])
 
 
 # ---------------------------------------------------------------------------
@@ -170,7 +175,7 @@ class TestRunEmbedReembedsChanged:
         assert data["generation"] == 2
         assert data["status"] == "embedded"
         assert summary["reembedded"] == 1
-        assert pipeline.discover_stale_files(tmp_path) == []
+        assert _reembed_sources(tmp_path) == []
 
     def test_unchanged_file_is_not_reembedded(self, tmp_path, stub_pipeline):
         from carta.embed import pipeline

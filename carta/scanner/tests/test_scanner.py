@@ -1157,6 +1157,36 @@ def test_iter_sidecar_files_respects_extension_preserving_spreadsheet_sidecars(t
     assert yielded_names == ["data.csv.embed-meta.yaml", "note.embed-meta.yaml"]
 
 
+def test_iter_sidecar_files_prefers_extension_preserving_name_over_legacy(tmp_path):
+    """#89: a legacy (extension-stripped) sidecar is canonical only while no
+    extension-preserving sidecar exists for the same source."""
+    (tmp_path / "docs").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "docs" / "foo.md").write_text("# foo")
+    (tmp_path / "docs" / "foo.pdf").write_bytes(b"%PDF")
+    _write_sidecar(tmp_path, "docs/foo.embed-meta.yaml", "docs/foo.md")
+    _write_sidecar(tmp_path, "docs/foo.pdf.embed-meta.yaml", "docs/foo.pdf")
+    cfg = _minimal_cfg(tmp_path)
+    names = sorted(p.name for p in _iter_sidecar_files(tmp_path, cfg))
+    assert names == ["foo.embed-meta.yaml", "foo.pdf.embed-meta.yaml"]
+    _write_sidecar(tmp_path, "docs/foo.md.embed-meta.yaml", "docs/foo.md")
+    names = sorted(p.name for p in _iter_sidecar_files(tmp_path, cfg))
+    assert names == ["foo.md.embed-meta.yaml", "foo.pdf.embed-meta.yaml"]
+
+
+def test_check_embed_transcript_unprocessed_reads_extension_preserving_sidecar(tmp_path):
+    """#89: an audio input's sidecar named meeting.m4a.embed-meta.yaml is found."""
+    audio_in = tmp_path / "docs" / "audio" / "inputs"
+    audio_in.mkdir(parents=True)
+    transcripts = tmp_path / "docs" / "audio" / "transcripts"
+    transcripts.mkdir(parents=True)
+    (audio_in / "meeting.m4a").write_bytes(b"fake-audio")
+    sc_dir = tmp_path / ".carta" / "sidecars" / audio_in.relative_to(tmp_path)
+    sc_dir.mkdir(parents=True, exist_ok=True)
+    (sc_dir / "meeting.m4a.embed-meta.yaml").write_text("slug: meeting\nstatus: fulfilled\n")
+    (transcripts / "meeting.txt").write_text("Speaker 1: hello")
+    assert check_embed_transcript_unprocessed(tmp_path, _minimal_cfg(tmp_path)) == []
+
+
 class TestSpreadsheetInduction:
     def test_spreadsheets_flagged_for_induction(self, tmp_path):
         from carta.scanner.scanner import check_embed_induction_needed

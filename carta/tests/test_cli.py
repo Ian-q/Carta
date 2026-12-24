@@ -2,10 +2,8 @@ import subprocess
 import sys
 from pathlib import Path
 import os
-import shutil
 import pytest
 
-from carta.install.bootstrap import CARTA_RUNTIME_SRC
 
 def run_carta(args: list[str], cwd: Path = None) -> subprocess.CompletedProcess:
     repo_root = Path(__file__).resolve().parents[2]
@@ -35,29 +33,6 @@ def test_scan_requires_config(tmp_path):
     result = run_carta(["scan"], cwd=tmp_path)
     assert result.returncode != 0
     assert "config" in result.stderr.lower() or "config" in result.stdout.lower()
-
-
-def test_runtime_cli_direct_execution(tmp_path):
-    # Simulate what `carta init` does: copy the runtime into `.carta/carta`.
-    # Then run the runtime's CLI via `python .carta/carta/cli.py ...`.
-    dest = tmp_path / ".carta" / "carta"
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists():
-        shutil.rmtree(dest)
-    shutil.copytree(CARTA_RUNTIME_SRC, dest)
-
-    env = os.environ.copy()
-    env.pop("PYTHONPATH", None)
-
-    result = subprocess.run(
-        [sys.executable, str(dest / "cli.py"), "--version"],
-        capture_output=True,
-        text=True,
-        cwd=str(tmp_path),
-        env=env,
-        timeout=120,
-    )
-    assert result.returncode == 0, result.stderr
 
 
 class TestCmdDoctorInteractiveFix:
@@ -1461,3 +1436,42 @@ def test_flag_command_lifecycle(tmp_path):
     result = run_carta(["flag", "docs/missing.pdf", "--reason", "r"], cwd=tmp_path)
     assert result.returncode == 1
     assert "error" in result.stderr.lower()
+
+
+class TestDoctorRetiredConfigKeys:
+    """doctor names config keys Carta no longer reads (#190), in one line."""
+
+    def _write(self, tmp_path, extra):
+        import yaml
+        cfg_path = tmp_path / ".carta" / "config.yaml"
+        cfg_path.parent.mkdir(parents=True)
+        cfg_path.write_text(yaml.dump({"project_name": "p", "qdrant_url": "http://q", **extra}))
+        return cfg_path
+
+    def test_prints_one_line_naming_retired_keys(self, tmp_path, capsys):
+        from carta.cli import _doctor_retired_config_keys
+        cfg_path = self._write(tmp_path, {
+            "embed": {"classification": {"text_threshold": 0.7},
+                      "chunking": {"preserve_tables": True}}})
+        found = _doctor_retired_config_keys(cfg_path, quiet=False)
+        assert found == ["embed.classification", "embed.chunking.preserve_tables"]
+        out = capsys.readouterr().out.strip().splitlines()
+        assert len(out) == 1
+        assert "embed.classification" in out[0] and "embed.chunking.preserve_tables" in out[0]
+
+    def test_silent_when_clean_or_quiet(self, tmp_path, capsys):
+        from carta.cli import _doctor_retired_config_keys
+        assert _doctor_retired_config_keys(self._write(tmp_path, {}), quiet=False) == []
+        assert capsys.readouterr().out == ""
+
+    def test_quiet_returns_keys_without_printing(self, tmp_path, capsys):
+        from carta.cli import _doctor_retired_config_keys
+        cfg_path = self._write(tmp_path, {"cross_project_recall": {"scope": ["quirk"]}})
+        assert _doctor_retired_config_keys(cfg_path, quiet=True) == ["cross_project_recall.scope"]
+        assert capsys.readouterr().out == ""
+
+    def test_unreadable_config_never_raises(self, tmp_path):
+        from carta.cli import _doctor_retired_config_keys
+        cfg_path = tmp_path / "config.yaml"
+        cfg_path.write_text(": not yaml : [")
+        assert _doctor_retired_config_keys(cfg_path, quiet=False) == []

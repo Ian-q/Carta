@@ -114,7 +114,7 @@ class ColPaliEmbedder:
         ...     device="cuda",
         ...     cache_dir=Path(".carta/visual_cache/")
         ... )
-        >>> vectors, png_bytes = embedder.embed_pdf_page(Path("doc.pdf"), page_num=1)
+        >>> pages = embedder.embed_pdf_pages(Path("doc.pdf"), page_nums=[1])
     """
 
     _MODEL_CACHE: dict = {}  # Class-level cache: model_name -> (model, processor)
@@ -267,58 +267,6 @@ class ColPaliEmbedder:
 
         except Exception as exc:
             raise ColPaliError(f"Failed to embed page: {exc}") from exc
-
-    def embed_pdf_page(
-        self,
-        pdf_path: Path,
-        page_num: int,
-        dpi: int = DEFAULT_RENDER_DPI,
-    ) -> Tuple["np.ndarray", bytes]:
-        """Render and embed a single PDF page.
-
-        Args:
-            pdf_path: Path to the PDF file.
-            page_num: 1-indexed page number to embed.
-            dpi: Resolution for page rendering.
-
-        Returns:
-            Tuple of (vectors array, PNG bytes).
-
-        Raises:
-            ColPaliError: If PDF cannot be opened or page doesn't exist.
-            ImportError: If PyMuPDF is not available.
-        """
-        if fitz is None:
-            raise ImportError("PyMuPDF (fitz) is required for PDF page rendering")
-
-        with mupdf_quiet():
-            try:
-                doc = fitz.open(str(pdf_path))
-            except Exception as exc:
-                raise ColPaliError(f"Cannot open PDF {pdf_path}: {exc}") from exc
-
-            try:
-                if page_num < 1 or page_num > len(doc):
-                    raise ColPaliError(
-                        f"Page {page_num} out of range (PDF has {len(doc)} pages)"
-                    )
-
-                page = doc[page_num - 1]  # PyMuPDF uses 0-indexing
-                pix = page.get_pixmap(dpi=dpi)
-                png_bytes = pix.tobytes("png")
-
-                # Convert to PIL Image for embedding
-                image = Image.open(io.BytesIO(png_bytes))
-                if image.mode != "RGB":
-                    image = image.convert("RGB")
-
-                # Embed the page
-                vectors = self.embed_page(image)
-
-                return vectors, png_bytes
-
-            finally:
-                doc.close()
 
     def embed_pdf_pages(
         self,

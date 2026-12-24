@@ -27,6 +27,7 @@ import yaml
 from qdrant_client import QdrantClient
 
 from carta import __version__
+from carta.embed.induct import legacy_sidecar_rel, sidecar_rel
 from carta.embed.sidecar_walk import SIDECAR_SUFFIX, iter_sidecar_files, junk_reason
 
 VISUAL_SUFFIX = "_visual"
@@ -292,11 +293,34 @@ def _ignore_junk_sidecars(directory, names):
             if n == ".carta" or (n.endswith(SIDECAR_SUFFIX) and junk_reason(Path(n)))}
 
 
-def _copy_sidecars_non_destructive(src_dir: Path, dst_dir: Path) -> int:
+def _import_rel(src: Path, rel: Path) -> Path:
+    """Where a bundled sidecar lands: legacy extension-stripped names (bundles made
+    before #89) take the extension-preserving name their recorded ``current_path``
+    gives, so they neither duplicate nor shadow a local sidecar of the new name.
+    Contents are copied unchanged. Anything else keeps its bundled path."""
+    if not src.name.endswith(SIDECAR_SUFFIX):
+        return rel
+    try:
+        data = yaml.safe_load(src.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError, UnicodeDecodeError):
+        return rel
+    cp = data.get("current_path") if isinstance(data, dict) else None
+    if not isinstance(cp, str) or not cp:
+        return rel
+    if legacy_sidecar_rel(Path(cp)) == rel:
+        return sidecar_rel(Path(cp))
+    return rel
+
+
+def _copy_sidecars_non_destructive(src_dir: Path, dst_dir: Path,
+                                   rename_legacy: bool = False) -> int:
     """Copy sidecar (or companion) files from src to dst, skipping any that already exist locally.
 
     Nested ``.carta`` subtrees and junk-name sidecars (see
-    ``carta.embed.sidecar_walk``) are never copied. Returns the number of files written.
+    ``carta.embed.sidecar_walk``) are never copied. With ``rename_legacy``, a
+    legacy-named sidecar is written under its extension-preserving name (#89),
+    and skipped when either name already exists locally. Returns the number of
+    files written.
     """
     if not src_dir.exists():
         return 0
@@ -310,6 +334,10 @@ def _copy_sidecars_non_destructive(src_dir: Path, dst_dir: Path) -> int:
         dst = dst_dir / rel
         if dst.exists():
             continue
+        if rename_legacy:
+            dst = dst_dir / _import_rel(src, rel)
+            if dst.exists():
+                continue
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
         written += 1
@@ -426,7 +454,7 @@ def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
                 )
 
         sidecars_written = _copy_sidecars_non_destructive(
-            staging / "sidecars", carta_dir / "sidecars"
+            staging / "sidecars", carta_dir / "sidecars", rename_legacy=True
         )
         # Companions follow the same rule as sidecars: a local copy (regenerated
         # by a re-embed here) is never overwritten. Older bundles have none (#99).

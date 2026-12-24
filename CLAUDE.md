@@ -53,9 +53,9 @@ Carta is a semantic memory sidecar for Claude Code that gives agents automatic a
 ## Special Considerations
 - Package installed via `pipx`, `pip`, or `uvx` exposes `carta` command
 - Symlink checks in `carta/cli.py:_platformio_carta_paths_on_path()` to detect PlatformIO conflicts
-- Runtime copied to `.carta/carta/` during `carta init` for self-contained execution
+- `carta init` copies only the skills and hook scripts into the project; the package itself is not copied (the old `.carta/carta/` runtime copy is retired)
 - All embeddings use 768-dimensional vectors (nomic-embed-text standard)
-- Defined in `carta/embed/embed.py:17` and `carta/install/bootstrap.py:12`
+- Defined as `VECTOR_DIM` in `carta/embed/embed.py`
 
 ## Conventions
 
@@ -67,7 +67,7 @@ Carta is a semantic memory sidecar for Claude Code that gives agents automatic a
 - Public functions use verb-based snake_case: `find_config()`, `parse_frontmatter()`, `chunk_text()`, `is_excluded()`, `run_embed()`, `run_scan()`
 - Helper functions follow pattern: `is_*()`, `get_*()`, `check_*()`, `run_*()`
 - Local variables and parameters use snake_case: `repo_root`, `cfg_path`, `chunk_index`, `max_tokens`
-- Class variables and constants use UPPERCASE: `REQUIRED_FIELDS`, `DEFAULTS`, `VECTOR_DIM`, `DEFAULT_HOMELESS_ROOT_WHITELIST`, `CARTA_RUNTIME_SRC`
+- Class variables and constants use UPPERCASE: `REQUIRED_FIELDS`, `DEFAULTS`, `VECTOR_DIM`, `DEFAULT_HOMELESS_ROOT_WHITELIST`, `CARTA_PACKAGE_DIR`
 - Collection names use pattern: `{project_name}_{type_}` (e.g., `test-project_doc`)
 - Type hints used throughout for function parameters and returns: `def load_config(path: Path) -> dict:`
 - Optional types: `Optional[dict]`, `Optional[str]`
@@ -184,7 +184,7 @@ keeping the board honest.
 | `focus` | Deep retrieval scoped to **one file**: page-anchored passages, an outline (omit query), and table/figure pages as images. Two-step partner to `search` (locate → go deep) |
 | `audit` | Embed-pipeline **data integrity** check → JSON |
 | `doctor` | Diagnose environment (Qdrant/Ollama/models); `--fix` auto-installs. Also counts nested/junk sidecars (`sidecar_hygiene` in `--json`); `--fix` moves them to `.carta/quarantine/<ts>/` (never deletes); warns when that folder is not git-ignored |
-| `eval` | Score retrieval quality against an eval set |
+| `eval` | Score retrieval quality against an eval set; `slice:` on a query adds per-slice metrics, `--compare BASELINE.json` adds paired-bootstrap CIs vs a saved `--json` run |
 | `remember` | Capture a curated note (quirk / bug-note / helpful-note); `--about <file>` associates it with a source file |
 | `status` | System-wide status across registered projects (`~/.carta/registry.json`). Git worktrees of a project collapse into a `+N worktrees` count on its main row; `--worktrees` lists them |
 | `statusline` | Status-line widget output (embed progress) |
@@ -268,10 +268,17 @@ agent drafts → human approves → `carta claude-md record`); metadata lives ou
 
 Embedding state lives at `.carta/sidecars/<source-path-relative-to-repo>.embed-meta.yaml`
 — mirrors the source tree, **not** colocated beside the file (`carta/embed/induct.py::sidecar_path`).
+The name keeps the source extension (`docs/foo.md` → `docs/foo.md.embed-meta.yaml`), so same-stem
+files (`foo.md` + `foo.pdf`) never share a sidecar (#89).
 
-Spreadsheet sources (`.csv`/`.xlsx`) use extension-preserving sidecar names
-(`data.csv.embed-meta.yaml`) so same-stem files never collide; `.md`/`.pdf`
-keep the legacy extension-stripped names.
+`.md`/`.pdf` sidecars written before #89 carry the **legacy extension-stripped** name
+(`docs/foo.embed-meta.yaml`) and keep working without a re-embed: `sidecar_path` falls back to a
+legacy sidecar only when its recorded `current_path` names that file (or, with none recorded, it is
+the only same-stem source), and `is_canonical_sidecar` accepts it only while no new-name sidecar
+exists. `carta embed` (at start) and `carta doctor --fix` rename them in place
+(`carta/embed/sidecar_names.py`: contents, `sidecar_id` and point ids unchanged; never deletes or
+overwrites); ambiguous ones are left and listed by `carta doctor`. `carta import` writes legacy-named
+bundled sidecars under the new name. Spreadsheets (`.csv`/`.xlsx`) never had a stripped name.
 
 Walk sidecars only through `carta/embed/sidecar_walk.py::iter_sidecar_files` — never
 `rglob` `.carta/sidecars/`. It skips **nested junk** (any `.carta` segment below

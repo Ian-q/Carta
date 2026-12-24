@@ -18,7 +18,6 @@ def ollama_keep_alive() -> str:
 REQUIRED_FIELDS = ["project_name", "qdrant_url"]
 
 # Curated note types — routed to {project}_notes and labeled in search output.
-# Keep in sync with PROTECTED_DOC_TYPES in carta/embed/lifecycle.py (orphan-cleanup guard).
 NOTE_DOC_TYPES = ("quirk", "bug-note", "helpful-note")
 
 DEFAULTS = {
@@ -26,6 +25,9 @@ DEFAULTS = {
     "stale_threshold_days": 30,
     "needs_input_at_audit_count": 3,
     "anchor_doc": "CLAUDE.md",
+    # More anchor docs, beside anchor_doc: the scanner does not flag them as
+    # homeless markdown outside docs_root. Paths or basenames.
+    "anchor_docs": [],
     "excluded_paths": [
         "node_modules/", ".venv/", "*.tmp",
         ".planning/", ".worktrees/", ".claude/worktrees/", ".carta/", ".pio/",
@@ -102,11 +104,7 @@ DEFAULTS = {
         "ollama_model": "nomic-embed-text:latest",
         "ollama_vision_model": "qwen3-vl:8b",  # requires Ollama >=0.12.7
         "ocr_model": "glm-ocr:latest",  # NEW: for text/table extraction
-        "classification": {  # NEW: content classification thresholds
-            "text_threshold": 0.70,
-            "visual_threshold": 0.40,
-        },
-        "vision_routing": "auto",  # NEW: auto | ocr | vision | both
+        "vision_routing": "auto",  # auto | ocr | vision | off
         "vision_text_min_chars": 150,      # below → FLATTENED
         "vision_text_max_chars": 600,      # above → captions are cross-refs, skip
         "vision_flattened_min_yield": 50,  # GLM-OCR chars below this → LLaVA fallback
@@ -116,10 +114,15 @@ DEFAULTS = {
         "embedding_workers": 8,            # parallel text-embedding HTTP calls (1 = serial)
         "file_timeout_s": 600,  # seconds allowed per file; raise for large/dense PDFs
         "status_file": True,  # write .carta/embed-status.json for the status-line widget
+        # Generations kept in a sidecar's version_history when a changed file is
+        # re-embedded; older entries are dropped.
+        "max_generations": 2,
+        # After `carta embed`, warn when this fraction of the files it saw is still
+        # stale (changed since embedded, but not re-embedded this run).
+        "stale_alert_threshold": 0.30,
         "chunking": {
             "max_tokens": 800,
             "overlap_fraction": 0.15,
-            "preserve_tables": True,  # NEW: keep markdown tables whole
             # Prepend "{doc_title} > {section_heading}" to each chunk's EMBEDDING
             # input (not the stored excerpt) so vectors carry doc identity. Re-embed
             # required to take effect. Set false to opt out. (issue #19)
@@ -242,16 +245,10 @@ DEFAULTS = {
             "claude_md_nudge": True,
         },
     },
+    # MCP carta_search(scope="shared"): also search other projects' collections.
     "cross_project_recall": {
         "enabled": False,
-        "scope": ["quirk"],
-        "require_ollama_judge": True,
-        "project_filter": {"mode": "all", "projects": []},
-        "default_search_scope": "repo",  # "repo" | "shared" | "global"
-        "global_pool": {
-            "enabled": True,
-            "auto_promote": False,
-        },
+        "project_filter": {"mode": "all", "projects": []},  # mode: all | include | exclude
     },
     # The graph arm (carta/graph/): deterministic doc->source edges and the
     # `carta impact` reverse lookup. Unrelated to search.graph above, which only
@@ -363,6 +360,30 @@ def sessions_auto_enabled(cfg: dict) -> bool:
     if not (cfg.get("modules") or {}).get("session_memory", True):
         return False
     return (cfg.get("sessions") or {}).get("enabled", False) is True
+
+
+# Keys Carta once defined but never read (#190). Old configs still carry them;
+# load_config keeps accepting them, and `carta doctor` names them so they can go.
+RETIRED_CONFIG_KEYS = (
+    ("embed", "classification"),
+    ("embed", "chunking", "preserve_tables"),
+    ("cross_project_recall", "scope"),
+    ("cross_project_recall", "require_ollama_judge"),
+    ("cross_project_recall", "default_search_scope"),
+    ("cross_project_recall", "global_pool"),
+)
+
+
+def retired_config_keys(cfg: dict) -> list[str]:
+    """Dotted names of the RETIRED_CONFIG_KEYS present in *cfg*, in that order."""
+    found = []
+    for path in RETIRED_CONFIG_KEYS:
+        node = cfg
+        for part in path[:-1]:
+            node = node.get(part) if isinstance(node, dict) else None
+        if isinstance(node, dict) and path[-1] in node:
+            found.append(".".join(path))
+    return found
 
 
 def load_config(path: Path) -> dict:
@@ -531,15 +552,3 @@ def _deep_merge(base: dict, override: dict) -> dict:
         else:
             result[k] = v
     return result
-
-
-def get_search_scope(cfg: dict) -> str:
-    """Get the default search scope from config.
-    
-    Args:
-        cfg: Carta config dict
-    
-    Returns:
-        'repo', 'shared', or 'global'
-    """
-    return cfg.get("cross_project_recall", {}).get("default_search_scope", "repo")

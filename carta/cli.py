@@ -7,16 +7,6 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-# Allow running this file directly from a copied runtime directory like
-# `python .carta/carta/cli.py scan`.
-# When executed as a script, `sys.path[0]` becomes the script directory
-# (e.g. `.../.carta/carta`), but importing the `carta` package requires
-# its parent directory (e.g. `.../.carta`) to be on `sys.path`.
-if __name__ == "__main__" and __package__ is None:
-    package_parent = Path(__file__).resolve().parent.parent
-    if str(package_parent) not in sys.path:
-        sys.path.insert(0, str(package_parent))
-
 from carta import __version__
 from carta.config import find_config
 
@@ -721,7 +711,69 @@ def _doctor_sidecar_hygiene(repo_root: Path, fix: bool, quiet: bool) -> dict:
         out["error"] = str(e)
         if not quiet:
             print(f"\n🧹 Sidecar hygiene: check skipped ({e})")
+    out["legacy_names"] = _doctor_legacy_sidecar_names(repo_root, fix=fix, quiet=quiet)
     return out
+
+
+def _doctor_legacy_sidecar_names(repo_root: Path, fix: bool, quiet: bool) -> dict:
+    """Report (and with ``fix``, rename) legacy extension-stripped sidecar names (#89).
+
+    ``docs/foo.embed-meta.yaml`` predates extension-preserving names
+    (``docs/foo.md.embed-meta.yaml``). Readers still use it, so nothing is
+    broken; the rename (also run by ``carta embed``) only tidies it. Ambiguous
+    ones (no recorded source, several same-stem files) and ones whose new name
+    already exists are never moved — they are listed for a person to resolve.
+    """
+    from carta.embed.sidecar_names import migrate_sidecar_names
+
+    def rel(p: Path) -> str:
+        return p.relative_to(repo_root).as_posix()
+
+    out = {"to_rename": 0, "renamed": 0, "ambiguous": [], "conflicts": []}
+    try:
+        res = migrate_sidecar_names(repo_root, dry_run=not fix)
+    except OSError as e:
+        out["error"] = str(e)
+        return out
+    if fix:
+        out["renamed"] = len(res["renamed"])
+    else:
+        out["to_rename"] = len(res["renamed"])
+    out["ambiguous"] = [{"sidecar": rel(sc), "sources": [c.as_posix() for c in cands]}
+                        for sc, cands in res["ambiguous"]]
+    out["conflicts"] = [{"sidecar": rel(old), "existing": rel(new)}
+                        for old, new in res["conflicts"]]
+    if quiet:
+        return out
+    if out["renamed"]:
+        print(f"  → renamed {out['renamed']} legacy sidecar(s) to extension-preserving names")
+    if out["to_rename"]:
+        print(f"  ⚠️  {out['to_rename']} sidecar(s) use the legacy extension-stripped name "
+              f"(still read) → `carta embed` or `carta doctor --fix` renames them")
+    for a in out["ambiguous"]:
+        print(f"  ⚠️  ambiguous legacy sidecar {a['sidecar']}: it records no source and "
+              f"could belong to {', '.join(a['sources'])} — add a current_path to it "
+              f"(or rename it to <source>.embed-meta.yaml)")
+    for c in out["conflicts"]:
+        print(f"  ⚠️  legacy sidecar {c['sidecar']} left in place: {c['existing']} "
+              f"already exists and is the one used")
+    return out
+
+
+def _doctor_retired_config_keys(cfg_path: Path, quiet: bool) -> list[str]:
+    """Name config keys Carta no longer reads (#190) in one line; never raises.
+
+    They are harmless: load_config accepts them. The note only says they can go.
+    """
+    try:
+        from carta.config import load_config, retired_config_keys
+        found = retired_config_keys(load_config(cfg_path))
+    except Exception:
+        return []
+    if found and not quiet:
+        print(f"\nℹ️  Config keys no longer read (safe to delete from "
+              f".carta/config.yaml): {', '.join(found)}")
+    return found
 
 
 def _doctor_quarantine_ignored(repo_root: Path, quiet: bool) -> Optional[bool]:
@@ -808,6 +860,7 @@ def cmd_doctor(args):
                                           quiet=bool(args.json))
         hygiene["quarantine_ignored"] = _doctor_quarantine_ignored(
             cfg_path.parent.parent, quiet=bool(args.json))
+        _doctor_retired_config_keys(cfg_path, quiet=bool(args.json))
         try:
             from carta.config import load_config
             from carta.embed.integrity import scan_corpus_integrity
@@ -975,6 +1028,32 @@ def cmd_audit(args):
 EVAL_GATE_EXIT = 3  # `carta eval recall --min-hit5`: hit@5 below the floor
 
 
+def _eval_baseline(args):
+    """`--compare PATH`: the saved `--json` result to pair against (exit 2 if unreadable)."""
+    path = getattr(args, "compare", None)
+    if not path:
+        return None
+    from carta.eval.compare import load_baseline
+    try:
+        return load_baseline(Path(path))
+    except ValueError as e:
+        print(f"Error: --compare: {e}", file=sys.stderr)
+        sys.exit(2)
+
+
+def _eval_attach_compare(args, baseline, metrics):
+    """Add `compare` (paired bootstrap CIs, #157) to ``metrics``; return its text block."""
+    if baseline is None:
+        return None
+    from carta.eval.compare import compare_runs, format_compare
+    try:
+        metrics["compare"] = {"baseline_path": args.compare, **compare_runs(baseline, metrics)}
+    except ValueError as e:
+        print(f"Error: --compare: {e}", file=sys.stderr)
+        sys.exit(2)
+    return format_compare(metrics["compare"], args.compare)
+
+
 def cmd_eval_recall(args):
     """`carta eval recall <queries.yaml>`: hit@1, hit@5, MRR and per-source ranks.
 
@@ -994,6 +1073,7 @@ def cmd_eval_recall(args):
         print("Error: --min-hit5 is a fraction between 0 and 1", file=sys.stderr)
         sys.exit(2)
     queries = load_recall_queries(Path(args.recall_path))
+    baseline = _eval_baseline(args)
 
     cfg = load_config(find_config())
     use_hook = bool(getattr(args, "hook", False))
@@ -1013,6 +1093,7 @@ def cmd_eval_recall(args):
                          "queries": stats.get("queries", 0)}
     metrics["min_hit5"] = min_hit5
     metrics["passed"] = min_hit5 is None or metrics["hit_at_5"] >= min_hit5
+    compare_text = _eval_attach_compare(args, baseline, metrics)
 
     json_dest = getattr(args, "json", None)
     if json_dest == "-":
@@ -1025,6 +1106,8 @@ def cmd_eval_recall(args):
         if min_hit5 is not None:
             verdict = "PASS" if metrics["passed"] else "FAIL"
             print(f"gate: hit@5 {metrics['hit_at_5']:.3f} vs --min-hit5 {min_hit5:.3f}: {verdict}")
+        if compare_text:
+            print(compare_text)
         if json_dest:
             Path(json_dest).write_text(json.dumps(metrics, indent=2))
             print(f"metrics written to {json_dest}")
@@ -1075,7 +1158,7 @@ def _cmd_eval_substring(args, json_stream=None):
     import copy
     import json
     from carta.config import load_config
-    from carta.eval.harness import run_eval
+    from carta.eval.harness import format_slices, run_eval
     from carta.embed.pipeline import run_search
 
     cfg_path = find_config()
@@ -1085,10 +1168,17 @@ def _cmd_eval_substring(args, json_stream=None):
     # redirected the text report to stderr); otherwise the JSON goes to args.json.
     json_path = None if json_stream is not None else getattr(args, "json", None)
 
+    baseline = _eval_baseline(args)
     from carta.eval.harness import load_eval_target
     if getattr(args, "sessions", False) or load_eval_target(Path(args.eval_path)) == "sessions":
         from carta.sessions.recall import run_sessions_eval
-        metrics = run_sessions_eval(Path(args.eval_path), cfg, k=k, json_path=json_path)
+        metrics = run_sessions_eval(Path(args.eval_path), cfg, k=k,
+                                    json_path=None if baseline is not None else json_path)
+        if baseline is not None:
+            print(_eval_attach_compare(args, baseline, metrics))
+            if json_path:
+                Path(json_path).write_text(json.dumps(metrics, indent=2))
+                print(f"metrics written to {json_path}")
         if json_stream is not None:
             json_stream.write(json.dumps(metrics, indent=2) + "\n")
         return
@@ -1124,6 +1214,8 @@ def _cmd_eval_substring(args, json_stream=None):
         print("by tag:")
         for tag, t in metrics["by_tag"].items():
             print(f"  {tag:<16} n={t['n']:<3}  recall@{k}={t['recall_at_k']:.3f}  MRR={t['mrr']:.3f}")
+    for line in format_slices(metrics):
+        print(line)
     if rerank_requested:
         print(f"rerank: applied on {rerank_applied_count}/{query_count} queries")
         # Partial fail-open: a 0.8B reranker degrading on N/Q queries still prints a
@@ -1143,6 +1235,9 @@ def _cmd_eval_substring(args, json_stream=None):
         mark = row["first_hit_rank"] if row["first_hit_rank"] is not None else "MISS"
         flag = f"  (reject@{row['first_reject_rank']})" if row["reject_violation"] else ""
         print(f"  [{mark}] {row['q']}{flag}")
+    compare_text = _eval_attach_compare(args, baseline, metrics)
+    if compare_text:
+        print(compare_text)
 
     # A reranker that failed open on EVERY query is indistinguishable from a
     # working one in rank metrics alone — that's how 0.8.0 shipped broken.
@@ -1918,6 +2013,10 @@ def main():
     eval_p.add_argument("--min-hit5", type=float, default=None, metavar="FRACTION",
                         help="`eval recall` only: exit 3 when overall hit@5 is below this "
                              "(0-1), to gate CI or a scheduled run")
+    eval_p.add_argument("--compare", metavar="BASELINE_JSON", default=None,
+                        help="pair this run with a saved `--json` result of the same eval set "
+                             "and report each metric's paired-bootstrap 95%% CI on the "
+                             "per-query difference, overall and per `slice:` (seed 0)")
     eval_p.add_argument("--hook", action="store_true",
                         help="`eval recall` only: search docs with the proactive-recall "
                              "hook's config (no reranker, no ColPali) instead of "
