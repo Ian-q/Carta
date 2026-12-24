@@ -1475,3 +1475,16 @@ class TestDoctorRetiredConfigKeys:
         cfg_path = tmp_path / "config.yaml"
         cfg_path.write_text(": not yaml : [")
         assert _doctor_retired_config_keys(cfg_path, quiet=False) == []
+
+
+def test_every_subcommand_has_a_handler_and_every_handler_a_subcommand():
+    """main() dispatches through carta.cli.COMMANDS (#191): a parser entry with
+    no handler would print help and exit 1; a handler with no parser entry is
+    unreachable."""
+    import argparse
+
+    from carta import cli
+
+    parser = cli.build_parser()
+    sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    assert set(sub.choices) == set(cli.COMMANDS)

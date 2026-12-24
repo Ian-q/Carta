@@ -1880,7 +1880,8 @@ def cmd_hook(args):
     sys.exit(1)
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
+    """The ``carta`` argument parser: every subcommand and its flags."""
     parser = argparse.ArgumentParser(prog="carta")
     parser.add_argument("--version", action="version", version=f"carta {__version__}")
     sub = parser.add_subparsers(dest="command")
@@ -2191,6 +2192,38 @@ def main():
     from carta.sessions.cli import add_recall_parser as _add_recall_parser
     _add_sessions_parser(sub)
     _add_recall_parser(sub)
+    return parser
+
+
+# Subcommand -> handler. Each handler takes the parsed args; main() turns what
+# escapes it into an exit code.
+COMMANDS = {
+    "init": cmd_init,
+    "scan": cmd_scan,
+    "embed": cmd_embed,
+    "search": cmd_search,
+    "flag": cmd_flag,
+    "focus": cmd_focus,
+    "audit": cmd_audit,
+    "doctor": cmd_doctor,
+    "eval": cmd_eval,
+    "remember": cmd_remember,
+    "update": cmd_update,
+    "statusline": cmd_statusline,
+    "export": cmd_export,
+    "import": cmd_import,
+    "status": cmd_status,
+    "hook": cmd_hook,
+    "claude-md": cmd_claude_md,
+    "graph": cmd_graph,
+    "impact": cmd_impact,
+    "sessions": cmd_sessions,
+    "recall": cmd_recall,
+}
+
+
+def main():
+    parser = build_parser()
 
     # `graph replay` owns its options (it also runs as a module), so they are
     # passed through untouched; every other command rejects unknown arguments.
@@ -2200,36 +2233,12 @@ def main():
     elif extra:
         parser.error("unrecognized arguments: " + " ".join(extra))
 
-    dispatch = {
-        "init": cmd_init,
-        "scan": cmd_scan,
-        "embed": cmd_embed,
-        "search": cmd_search,
-        "flag": cmd_flag,
-        "focus": cmd_focus,
-        "audit": cmd_audit,
-        "doctor": cmd_doctor,
-        "eval": cmd_eval,
-        "remember": cmd_remember,
-        "update": cmd_update,
-        "statusline": cmd_statusline,
-        "export": cmd_export,
-        "import": cmd_import,
-        "status": cmd_status,
-        "hook": cmd_hook,
-        "claude-md": cmd_claude_md,
-        "graph": cmd_graph,
-        "impact": cmd_impact,
-        "sessions": cmd_sessions,
-        "recall": cmd_recall,
-    }
-
-    if args.command not in dispatch:
+    if args.command not in COMMANDS:
         parser.print_help()
         sys.exit(1)
 
     try:
-        dispatch[args.command](args)
+        COMMANDS[args.command](args)
     except KeyboardInterrupt:
         sys.exit(130)
     except FileNotFoundError as e:
