@@ -4,9 +4,16 @@ All notable changes to **carta-cc** are documented here. The format is loosely b
 
 ## [Unreleased]
 
+## [0.21.0] — 2026-12-24
+
+**A hardening release from a whole-repo audit: safer hooks and init, a sturdier embed pipeline, and tag-driven releases.** `carta embed` no longer reaches into git worktrees, honours `excluded_paths` when inducting, writes sidecars atomically and stops writing when it times out; `carta doctor` finds and quarantines junk and orphan sidecars; MCP search now ranks like `carta search`; and `carta init`, the prompt hook and session memory no longer trust content or endpoints from the repository being worked in.
+
+**Upgrading.** Python 3.11 or newer is required, and fastembed is now a core dependency. Projects with `sessions.enabled: true` stop indexing sessions automatically until you run `carta sessions approve` once per project on each machine. A project that set a non-default `search.hybrid.bm25_model` was indexed with the default model and should be re-embedded. If `carta init` ever removed your Carta plugin, reinstall it with `/plugin install carta-cc@carta-cc`.
+
 ### Added
 
 - **Eval slices and paired bootstrap CIs.** Eval queries in either format take an optional `slice:` (a name or a list), and metrics are also reported per slice (`by_slice`). `carta eval ... --compare BASELINE.json` pairs the run with a saved `--json` result query by query. For each metric it reports a bootstrap CI on both runs' means, the paired-bootstrap 95% CI on the per-query difference, and how many queries moved each way (`+8/-5`), overall and per slice. It uses the standard library only, with 10,000 resamples and seed 0 (#157).
+- **SessionStart catches up sessions that never reached SessionEnd (#193).** A crashed or killed session used to stay unindexed until a manual `--backfill`. A detached, rate-limited run (`sessions.catchup_min_interval_s`, default 3600) now indexes this project's transcripts that changed since they were last indexed — at most 20 per run, looking back at most 14 days. The hook-lock race that could make a queued run fail instead of waiting is also fixed.
 
 ### Security
 
@@ -14,6 +21,7 @@ All notable changes to **carta-cc** are documented here. The format is loosely b
 - **`carta init` installs skills only from the Carta package (#176).** It no longer installs from a `skills/` folder in the repo being initialised, which let an untrusted repo plant SKILL.md files in the global `~/.claude/skills`. Carta's own developers can set `CARTA_DEV_REPO_SKILLS=1` inside the Carta checkout to install its `skills/`.
 - **A repo cannot redirect skill copies into `~/.claude/skills` (#176).** When only the repo's own `.claude/settings*.json` turns the `carta-cc` plugin off, init copies skills into that repo's `.claude/skills` at most.
 - **The "remove earlier copies" hint only names genuine Carta copies (#176).** It prints `rm -r` only for skills Carta ships whose installed SKILL.md matches the packaged one; a same-named skill with other content is listed for you to check, never offered for removal.
+- **Automatic session indexing needs a per-machine approval.** A cloned repo could set `sessions.enabled: true` and point `qdrant_url` or Ollama at its own server, and the hooks would upload your transcripts there. Hook-driven indexing (Stop/SessionEnd, the SessionStart catch-up) now also needs `carta sessions approve`, stored in `~/.carta/sessions-approved.json`. Only bare `http(s)://host[:port]` addresses can be approved, any address change cancels the approval, hook runs connect to the stored approved address rather than the repo's string, and the catch-up never reaches transcripts from before the approval.
 
 ### Changed
 
@@ -30,6 +38,10 @@ All notable changes to **carta-cc** are documented here. The format is loosely b
 - **Dead code and never-read config keys removed.** Removed: `carta/vision/chunking.py` (only its own tests used it), about 15 functions that nothing called or only tests called, and the leftovers of the retired `.carta/carta/` runtime copy. The config keys `embed.classification.*`, `embed.chunking.preserve_tables` and the unused `cross_project_recall` keys (`scope`, `require_ollama_judge`, `default_search_scope`, `global_pool`) are gone from the defaults and the example config. Old configs that still contain them load as before, and `carta doctor` names any that remain in one line. (#190)
 - **Config keys Carta already read now appear in the defaults and docs.** `embed.max_generations` (2), `embed.stale_alert_threshold` (0.30) and `anchor_docs` ([]) are now in DEFAULTS, the README and the example config, with the values Carta already used. (#190)
 - **Search scope `global` removed.** Nothing ever wrote the `carta_global_*` collections it searched, so it always returned nothing. MCP `carta_search(scope="global")` now returns an `invalid_request` error that explains why and points to `repo` or `shared`. (#190)
+- **The embed pipeline is split into modules named for what they do.** `carta/embed/pipeline.py` (3,545 lines) is now `orchestrator.py` (`run_embed`, `run_embed_file`), `file_embed.py` (the per-file embed, its 500-line function broken into named stages), `visual_drain.py` (`carta embed --visual`), `discovery.py`, `sidecar_updates.py`, `colpali_scope.py` and `perf.py`. Search and focus move to `carta/search/` (`search.py`, `hybrid.py`, `focus.py`). `carta.embed.pipeline` still re-exports the old public names, so existing imports keep working, but a `mock.patch` on it no longer reaches anything: patch the module that looks the name up. Behaviour is unchanged. (#191)
+- **Qdrant clients come from one factory.** `carta/qdrant.py::make_client(url=..., timeout=...)` replaces 21 direct `QdrantClient(...)` constructions, with the same URL and timeout at every site. `sessions/brief.py` (no version probe) and `scanner/scanner.py` (qdrant-client is optional there) keep their own constructions, with a comment saying why, and a test fails if any other module builds a client directly. (#191)
+- **`carta` CLI: the parser and the dispatch are separate.** `build_parser()` defines every subcommand, and `main()` dispatches through a module-level `COMMANDS` table. Every command's `--help` output and exit code is unchanged. (#191)
+- **Docs match the code again, and a test keeps CLAUDE.md complete (#189).** CLAUDE.md's tables now cover every `carta` subcommand and all 7 MCP tools with their parameters, and `test_docs_surface.py` fails when one is missing. AGENTS.md points to CLAUDE.md. `config.yaml.example` matches the defaults, and the carta-init skill no longer claims init writes `.claude/settings.json`. Shipped and abandoned specs and plans moved to `docs/archive/superpowers/`, and HANDOFF and ROADMAP are current.
 
 ### Fixed
 
