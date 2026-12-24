@@ -535,7 +535,18 @@ def carta_embed(
 
 
 def _carta_embed_run(scope, path, force, cfg) -> dict:
-    """Run the scope-specific embed. The caller holds the single-writer embed lock."""
+    """Run the scope-specific embed. The caller holds the single-writer embed lock.
+
+    stdout is the MCP JSON-RPC transport, and the embed pipeline prints progress and
+    warnings to it (e.g. the ungated "0 extractable characters" warning). One stray
+    line corrupts the client's stream, so every scope runs with stdout sent to
+    stderr — not per scope, which is how `file` was once left unguarded (#177).
+    """
+    with contextlib.redirect_stdout(sys.stderr):
+        return _carta_embed_scoped(scope, path, force, cfg)
+
+
+def _carta_embed_scoped(scope, path, force, cfg) -> dict:
     # scope='file' path
     if scope == "file":
         if path is None:
@@ -568,10 +579,8 @@ def _carta_embed_run(scope, path, force, cfg) -> dict:
         try:
             repo_root = _repo_root_from_cfg()
             # Same code path as plain `carta embed` (#152), restricted to files
-            # changed since embed. stdout is the MCP transport: keep the
-            # pipeline's progress prints off it.
-            with contextlib.redirect_stdout(sys.stderr):
-                summary = run_embed(repo_root, cfg, verbose=False, stale_only=True)
+            # changed since embed.
+            summary = run_embed(repo_root, cfg, verbose=False, stale_only=True)
             out = {"status": "ok", "scope": "stale",
                    "reembedded": summary.get("reembedded", 0),
                    "hashes_backfilled": summary.get("hashes_backfilled", 0)}
@@ -589,8 +598,7 @@ def _carta_embed_run(scope, path, force, cfg) -> dict:
     if scope == "all":
         try:
             repo_root = _repo_root_from_cfg()
-            with contextlib.redirect_stdout(sys.stderr):
-                result = run_embed(repo_root, cfg, verbose=False)
+            result = run_embed(repo_root, cfg, verbose=False)
             return result
         except (ConfigError, FileNotFoundError) as e:
             return {"error": "service_unavailable", "detail": str(e)}

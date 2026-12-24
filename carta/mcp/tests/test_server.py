@@ -1135,3 +1135,35 @@ def test_hypothetical_embed_failure_is_reported_as_embedding_unavailable(monkeyp
     monkeypatch.setattr(hyde, "embed_hypothetical", boom)
     with pytest.raises(server.QueryEmbeddingError, match="hypothetical"):
         server._run_search_collection("q", _cfg(), "proj-a_doc", 5, hypothetical="h")
+
+
+# ---------------------------------------------------------------------------
+# carta_embed: stdout is the JSON-RPC transport — no scope may write to it (#177)
+# ---------------------------------------------------------------------------
+
+def _chatty(result):
+    """A pipeline stand-in that prints to stdout the way the real one does (the
+    ungated 'Warning:'/'Note:' lines in _embed_one_file), then returns `result`."""
+    def fake(*args, **kwargs):
+        print("Warning: notes.md: 0 extractable characters — skipped", flush=True)
+        return dict(result)
+    return fake
+
+
+@pytest.mark.parametrize("scope,path,patch_name,result", [
+    ("file", "docs/notes.md", "run_embed_file", {"status": "ok", "chunks": 0}),
+    ("stale", None, "run_embed", {"reembedded": 0, "hashes_backfilled": 0}),
+    ("all", None, "run_embed", {"embedded": 0, "skipped": 0, "errors": []}),
+])
+def test_carta_embed_writes_nothing_to_stdout(tmp_path, capsys, scope, path, patch_name, result):
+    server = _get_server_module()
+    (tmp_path / ".carta").mkdir()
+    with patch.object(server, "_load_cfg", return_value=_TEST_CFG), \
+         patch.object(server, "_repo_root_from_cfg", return_value=tmp_path), \
+         patch.object(server, patch_name, side_effect=_chatty(result)):
+        out = server.carta_embed(scope=scope, path=path)
+
+    captured = capsys.readouterr()
+    assert "error" not in out, out
+    assert captured.out == "", f"scope={scope} leaked onto the MCP stream: {captured.out!r}"
+    assert "0 extractable characters" in captured.err   # rerouted, not swallowed
