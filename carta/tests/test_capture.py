@@ -20,7 +20,7 @@ def _cfg():
 
 def _capture(tmp_path, text="The bench PSU must be on for CAN tests", **kw):
     kw.setdefault("note_type", "quirk")
-    with patch("carta.embed.pipeline.run_embed_file",
+    with patch("carta.embed.orchestrator.run_embed_file",
                return_value={"status": "ok", "chunks": 2}) as emb:
         out = capture_note(_cfg(), tmp_path, text, **kw)
     return out, emb
@@ -69,7 +69,7 @@ class TestCaptureNote:
             capture_note(_cfg(), tmp_path, "   ", note_type="quirk")
 
     def test_embed_failure_keeps_file_and_raises(self, tmp_path):
-        with patch("carta.embed.pipeline.run_embed_file",
+        with patch("carta.embed.orchestrator.run_embed_file",
                    side_effect=RuntimeError("qdrant down")):
             with pytest.raises(RuntimeError, match="carta embed"):
                 capture_note(_cfg(), tmp_path, "important fact", note_type="quirk")
@@ -79,7 +79,7 @@ class TestCaptureNote:
     def test_custom_dirs_from_config(self, tmp_path):
         cfg = _cfg()
         cfg["memory"]["quirks_dir"] = "docs/carta/quirks"
-        with patch("carta.embed.pipeline.run_embed_file",
+        with patch("carta.embed.orchestrator.run_embed_file",
                    return_value={"status": "ok", "chunks": 1}):
             out = capture_note(cfg, tmp_path, "fact", note_type="quirk")
         assert out["path"].startswith("docs/carta/quirks/")

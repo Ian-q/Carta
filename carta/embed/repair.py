@@ -26,7 +26,7 @@ from qdrant_client.models import FieldCondition, Filter, MatchValue
 from carta.config import collection_name
 from carta.embed.induct import read_sidecar, sidecar_path
 from carta.embed.integrity import scan_corpus_integrity
-from carta.embed.pipeline import run_embed_file
+from carta.embed.orchestrator import run_embed_file
 from carta.embed.visual_queue import VISUAL_TEXT_CHUNKS_KEY
 
 
@@ -50,7 +50,7 @@ def run_repair(repo_root: Path, cfg: dict, verbose: bool = True) -> dict:
     affected_set = set(report["affected_files"])
     visual_text_recorded = 0
     if report.get("visual_text_untracked"):
-        from carta.embed.pipeline import _update_sidecar
+        from carta.embed.sidecar_updates import _update_sidecar
         for rel, pages in report["visual_text_untracked"].items():
             if rel in affected_set:
                 continue
@@ -92,7 +92,7 @@ def run_repair(repo_root: Path, cfg: dict, verbose: bool = True) -> dict:
             # re-embed that writes no text (pages queued for OCR) leaves a true map.
             sc_file = sidecar_path(src, repo_root)
             if sc_file.exists():
-                from carta.embed.pipeline import _update_sidecar
+                from carta.embed.sidecar_updates import _update_sidecar
                 _update_sidecar(sc_file, {VISUAL_TEXT_CHUNKS_KEY: {}})
         if not src.exists():
             purged_only += 1
@@ -127,7 +127,7 @@ def run_repair(repo_root: Path, cfg: dict, verbose: bool = True) -> dict:
     stale_fixed = 0
     affected = set(report["affected_files"])
     if report["stuck_stale"]:
-        from carta.embed.pipeline import _update_sidecar
+        from carta.embed.sidecar_updates import _update_sidecar
         for rel in report["stuck_stale"]:
             if rel in affected:
                 continue  # re-embed above already rewrote it
@@ -154,7 +154,7 @@ def run_repair(repo_root: Path, cfg: dict, verbose: bool = True) -> dict:
     # ColPali embeddings aren't deterministically reproducible, but the visual
     # point IDs are idempotent, so `carta embed --visual` overwrites in place.
     if report.get("visual_count_mismatches"):
-        from carta.embed.pipeline import _update_sidecar
+        from carta.embed.sidecar_updates import _update_sidecar
         for rel in report["visual_count_mismatches"]:
             sc_path = sidecar_path(repo_root / rel, repo_root)
             sc = read_sidecar(sc_path) or {}

@@ -23,7 +23,7 @@ from carta.statusline import (
     _RESET, _DIM, _CYAN, _GREEN, _RED,
 )
 
-# The embed pipeline writes "embedded" on success (carta/embed/pipeline.py); "done"
+# The embed pipeline writes "embedded" on success (carta/embed/file_embed.py); "done"
 # is accepted for legacy/forward compatibility. Both roll up to the "done" count.
 _DONE_STATUSES = ("embedded", "done")
 _CORPUS_STATUSES = ("pending", "stale", "extraction_failed", "no_text_content")

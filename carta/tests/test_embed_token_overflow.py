@@ -87,7 +87,7 @@ class TestUnembeddableChunkDoesNotPoisonDoc:
         """One chunk Ollama can never embed must not leave the doc 'partial'
         forever: the rest is kept, the gap recorded in the sidecar."""
         from carta.embed.embed import EmbedInputTooLong
-        from carta.embed.pipeline import _embed_one_file
+        from carta.embed.file_embed import _embed_one_file
 
         doc = tmp_path / "docs" / "a.md"
         doc.parent.mkdir(parents=True)
@@ -104,7 +104,7 @@ class TestUnembeddableChunkDoesNotPoisonDoc:
         with patch("carta.embed.embed.get_embedding", side_effect=fake_get_embedding), \
              patch("carta.embed.embed.ensure_collection"), \
              patch("carta.embed.embed.collection_is_hybrid", return_value=False), \
-             patch("carta.embed.pipeline.delete_other_points") as dop:
+             patch("carta.embed.file_embed.delete_other_points") as dop:
             count, updates = _embed_one_file(
                 doc, info, {**CFG, "embed": {**CFG["embed"], "embedding_workers": 1}},
                 client, tmp_path, 200, 0.0)
@@ -119,7 +119,7 @@ class TestUnembeddableChunkDoesNotPoisonDoc:
     def test_transient_failure_still_partial(self, tmp_path):
         """Only the typed too-long error is forgiven; a transient error keeps the
         doc re-pickable."""
-        from carta.embed.pipeline import _embed_one_file
+        from carta.embed.file_embed import _embed_one_file
 
         doc = tmp_path / "docs" / "a.md"
         doc.parent.mkdir(parents=True)
@@ -135,7 +135,7 @@ class TestUnembeddableChunkDoesNotPoisonDoc:
         with patch("carta.embed.embed.get_embedding", side_effect=fake_get_embedding), \
              patch("carta.embed.embed.ensure_collection"), \
              patch("carta.embed.embed.collection_is_hybrid", return_value=False), \
-             patch("carta.embed.pipeline.delete_other_points"):
+             patch("carta.embed.file_embed.delete_other_points"):
             _count, updates = _embed_one_file(
                 doc, info, {**CFG, "embed": {**CFG["embed"], "embedding_workers": 1}},
                 MagicMock(), tmp_path, 200, 0.0)

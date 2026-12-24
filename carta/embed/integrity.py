@@ -20,7 +20,7 @@ from carta.embed.staleness import (
 )
 from carta.embed.visual_queue import VISUAL_FAILED_KEY, VISUAL_TEXT_CHUNKS_KEY
 
-# Payload `source` of the points the `--visual` drain writes (pipeline.VISUAL_DRAIN_SOURCE;
+# Payload `source` of the points the `--visual` drain writes (visual_drain.VISUAL_DRAIN_SOURCE;
 # not imported from there — integrity must not pull in the embed pipeline).
 _DRAIN_SOURCE = "visual_drainer"
 
@@ -213,7 +213,7 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
     stale_enrichments: list[str] = []
     orphaned_enrichments: list[dict] = []
 
-    from carta.embed.pipeline import _colpali_path_in_scope  # lazy: pipeline is heavy
+    from carta.embed.colpali_scope import _colpali_path_in_scope
     colpali_scopes = list((cfg.get("embed", {}) or {}).get("colpali_scoped_paths") or [])
 
     def colpali_scopes_match(rel: str) -> bool:

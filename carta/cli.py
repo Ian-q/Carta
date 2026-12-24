@@ -120,7 +120,7 @@ def cmd_scan(args):
 
 def cmd_embed(args):
     from carta.config import load_config
-    from carta.embed.pipeline import run_embed, run_embed_file
+    from carta.embed.orchestrator import run_embed, run_embed_file
     from carta.embed.lock import acquire as _acquire_embed_lock, EmbedLockHeld
     from carta.ui import Progress
     import time
@@ -186,7 +186,7 @@ def cmd_embed(args):
     # --visual: slow pass-2 drainer — OCR text + ColPali per pending page, then exit.
     # `is True` (not `if args.visual`) — rejects truthy MagicMocks in tests.
     if getattr(args, "visual", False) is True:
-        from carta.embed.pipeline import run_visual_embed
+        from carta.embed.visual_drain import run_visual_embed
         repo_root = cfg_path.parent.parent
         retry_failed = getattr(args, "retry_failed", False) is True
         summary = run_visual_embed(repo_root, cfg, verbose=True, retry_failed=retry_failed)

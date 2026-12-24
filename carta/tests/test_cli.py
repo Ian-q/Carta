@@ -1176,7 +1176,7 @@ def test_cmd_embed_exits_nonzero_on_failed_or_partial(tmp_path):
          patch("carta.config.load_config", return_value=cfg), \
          patch("carta.registry.register_project"), \
          patch("carta.cli._maybe_tune_workers", side_effect=lambda c, skip=False: c), \
-         patch("carta.embed.pipeline.run_embed", return_value=summary), \
+         patch("carta.embed.orchestrator.run_embed", return_value=summary), \
          patch("carta.cli._notify_if_update"):
         with pytest.raises(SystemExit) as exc:
             cli.cmd_embed(args)

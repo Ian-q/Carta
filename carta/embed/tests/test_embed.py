@@ -19,7 +19,9 @@ from carta.embed.induct import (
 )
 from carta.embed.embed import _point_id_versioned, ensure_collection, get_embedding, upsert_chunks
 from carta.embed.parse import extract_pdf_text
-from carta.embed.pipeline import discover_pending_files, is_lfs_pointer, run_embed, _heal_sidecar_current_paths
+from carta.embed.discovery import discover_pending_files, is_lfs_pointer
+from carta.embed.orchestrator import run_embed
+from carta.embed.sidecar_updates import _heal_sidecar_current_paths
 from carta.search.search import run_search
 
 
@@ -559,9 +561,9 @@ def test_discover_pending_files_skips_embedded(tmp_path):
 # pipeline.py — run_embed (mocked Qdrant + Ollama)
 # ---------------------------------------------------------------------------
 
-@patch("carta.embed.pipeline.extract_pdf_text")
-@patch("carta.embed.pipeline.upsert_chunks")
-@patch("carta.embed.pipeline.QdrantClient")
+@patch("carta.embed.file_embed.extract_pdf_text")
+@patch("carta.embed.file_embed.upsert_chunks")
+@patch("carta.embed.orchestrator.QdrantClient")
 def test_run_embed_returns_summary(mock_qdrant_cls, mock_upsert, mock_extract, tmp_path):
     import yaml as _yaml
 
@@ -585,7 +587,7 @@ def test_run_embed_returns_summary(mock_qdrant_cls, mock_upsert, mock_extract, t
     assert result["errors"] == []
 
 
-@patch("carta.embed.pipeline.QdrantClient")
+@patch("carta.embed.orchestrator.QdrantClient")
 def test_run_embed_qdrant_unreachable(mock_qdrant_cls, tmp_path):
     mock_qdrant_cls.side_effect = Exception("connection refused")
     result = run_embed(tmp_path, MINIMAL_CFG)
@@ -600,7 +602,7 @@ def test_run_embed_qdrant_unreachable(mock_qdrant_cls, tmp_path):
 # "needs induction" but never embeddable without an explicit path).
 
 def test_iter_inductable_files_matches_extensions_case_insensitively(tmp_path):
-    from carta.embed.pipeline import _iter_inductable_files
+    from carta.embed.discovery import _iter_inductable_files
 
     docs = tmp_path / "docs"
     (docs / "sub").mkdir(parents=True)
@@ -667,10 +669,10 @@ _NO_HEADER_CFG = {
 }
 
 
-@patch("carta.embed.pipeline.QdrantClient")
-@patch("carta.embed.pipeline.upsert_chunks")
-@patch("carta.embed.pipeline.chunk_text")
-@patch("carta.embed.pipeline.extract_markdown_text")
+@patch("carta.embed.orchestrator.QdrantClient")
+@patch("carta.embed.file_embed.upsert_chunks")
+@patch("carta.embed.file_embed.chunk_text")
+@patch("carta.embed.file_embed.extract_markdown_text")
 def test_run_embed_total_persist_failure_not_marked_embedded(
     mock_extract, mock_chunk, mock_upsert, mock_qdrant_cls, tmp_path
 ):
@@ -694,10 +696,10 @@ def test_run_embed_total_persist_failure_not_marked_embedded(
     assert updated["status"] == "embed_failed"
 
 
-@patch("carta.embed.pipeline.QdrantClient")
-@patch("carta.embed.pipeline.upsert_chunks")
-@patch("carta.embed.pipeline.chunk_text")
-@patch("carta.embed.pipeline.extract_markdown_text")
+@patch("carta.embed.orchestrator.QdrantClient")
+@patch("carta.embed.file_embed.upsert_chunks")
+@patch("carta.embed.file_embed.chunk_text")
+@patch("carta.embed.file_embed.extract_markdown_text")
 def test_run_embed_partial_persist_not_marked_embedded(
     mock_extract, mock_chunk, mock_upsert, mock_qdrant_cls, tmp_path
 ):
@@ -720,10 +722,10 @@ def test_run_embed_partial_persist_not_marked_embedded(
     assert updated["status"] == "partial"
 
 
-@patch("carta.embed.pipeline.QdrantClient")
-@patch("carta.embed.pipeline.upsert_chunks")
-@patch("carta.embed.pipeline.chunk_text")
-@patch("carta.embed.pipeline.extract_markdown_text")
+@patch("carta.embed.orchestrator.QdrantClient")
+@patch("carta.embed.file_embed.upsert_chunks")
+@patch("carta.embed.file_embed.chunk_text")
+@patch("carta.embed.file_embed.extract_markdown_text")
 def test_run_embed_renames_legacy_sidecar_and_keeps_its_state(
     mock_extract, mock_chunk, mock_upsert, mock_qdrant_cls, tmp_path
 ):
@@ -744,7 +746,7 @@ def test_run_embed_renames_legacy_sidecar_and_keeps_its_state(
     legacy.write_text(_yaml.dump({"slug": "spec", "doc_type": "spec", "status": "pending",
                                   "current_path": "docs/spec.md", "sidecar_id": "sid-legacy"}))
 
-    with patch("carta.embed.pipeline.extract_pdf_text", return_value=([], {})):
+    with patch("carta.embed.file_embed.extract_pdf_text", return_value=([], {})):
         run_embed(tmp_path, _NO_HEADER_CFG)
 
     assert not legacy.exists()
@@ -897,9 +899,9 @@ def test_run_embed_zero_timeout_means_unbounded_not_instant_timeout(tmp_path, mo
         _time.sleep(0.2)  # outlives a join(0) so the bug would flag it timed-out
         return 1, {"status": "embedded", "chunk_count": 1}
 
-    monkeypatch.setattr("carta.embed.pipeline._embed_one_file", _slow_embed)
+    monkeypatch.setattr("carta.embed.orchestrator._embed_one_file", _slow_embed)
     cfg = {**_NO_HEADER_CFG, "embed": {**_NO_HEADER_CFG["embed"], "file_timeout_s": 0}}
-    with patch("carta.embed.pipeline.QdrantClient", return_value=MagicMock()):
+    with patch("carta.embed.orchestrator.QdrantClient", return_value=MagicMock()):
         result = run_embed(tmp_path, cfg)
 
     assert result["timed_out"] == [], "0 must not instantly time out every file"
@@ -1010,9 +1012,9 @@ def test_generate_sidecar_stub_includes_current_path(tmp_path):
 # pipeline.py — verbose suppression (PIPE-04)
 # ---------------------------------------------------------------------------
 
-@patch("carta.embed.pipeline.extract_pdf_text")
-@patch("carta.embed.pipeline.upsert_chunks")
-@patch("carta.embed.pipeline.QdrantClient")
+@patch("carta.embed.file_embed.extract_pdf_text")
+@patch("carta.embed.file_embed.upsert_chunks")
+@patch("carta.embed.orchestrator.QdrantClient")
 def test_run_embed_verbose_false_no_stdout(mock_qdrant_cls, mock_upsert, mock_extract, tmp_path, capsys):
     """run_embed(verbose=False) must produce zero stdout output."""
     mock_client = MagicMock()
@@ -1024,9 +1026,9 @@ def test_run_embed_verbose_false_no_stdout(mock_qdrant_cls, mock_upsert, mock_ex
     assert captured.out == ""
 
 
-@patch("carta.embed.pipeline.extract_pdf_text")
-@patch("carta.embed.pipeline.upsert_chunks")
-@patch("carta.embed.pipeline.QdrantClient")
+@patch("carta.embed.file_embed.extract_pdf_text")
+@patch("carta.embed.file_embed.upsert_chunks")
+@patch("carta.embed.orchestrator.QdrantClient")
 def test_run_embed_verbose_true_has_stdout(mock_qdrant_cls, mock_upsert, mock_extract, tmp_path, capsys):
     """run_embed(verbose=True) must produce stdout output."""
     import yaml as _yaml
@@ -1053,7 +1055,7 @@ def test_run_embed_verbose_true_has_stdout(mock_qdrant_cls, mock_upsert, mock_ex
 # pipeline.py — per-file timeout (PIPE-02)
 # ---------------------------------------------------------------------------
 
-@patch("carta.embed.pipeline.QdrantClient")
+@patch("carta.embed.orchestrator.QdrantClient")
 def test_embed_one_file_timeout(mock_qdrant_cls, tmp_path, monkeypatch):
     """A file that exceeds FILE_TIMEOUT_S is skipped; pipeline continues."""
     import yaml as _yaml
@@ -1063,7 +1065,7 @@ def test_embed_one_file_timeout(mock_qdrant_cls, tmp_path, monkeypatch):
     mock_client.collection_exists.return_value = True
 
     # Monkeypatch FILE_TIMEOUT_S to 1 second
-    monkeypatch.setattr("carta.embed.pipeline.FILE_TIMEOUT_S", 1)
+    monkeypatch.setattr("carta.embed.orchestrator.FILE_TIMEOUT_S", 1)
 
     # Monkeypatch _embed_one_file to sleep longer than timeout
     import time as _time
@@ -1072,7 +1074,7 @@ def test_embed_one_file_timeout(mock_qdrant_cls, tmp_path, monkeypatch):
         _time.sleep(5)
         return (0, {})
 
-    monkeypatch.setattr("carta.embed.pipeline._embed_one_file", _slow_embed)
+    monkeypatch.setattr("carta.embed.orchestrator._embed_one_file", _slow_embed)
 
     doc_dir = tmp_path / "docs"
     doc_dir.mkdir()
@@ -1086,7 +1088,7 @@ def test_embed_one_file_timeout(mock_qdrant_cls, tmp_path, monkeypatch):
     assert result["timed_out"] == ["slow.pdf"]
 
 
-@patch("carta.embed.pipeline.QdrantClient")
+@patch("carta.embed.orchestrator.QdrantClient")
 def test_run_embed_respects_cfg_file_timeout_s(mock_qdrant_cls, tmp_path, monkeypatch):
     """cfg['embed']['file_timeout_s'] overrides FILE_TIMEOUT_S — supports --timeout flag."""
     import yaml as _yaml
@@ -1102,7 +1104,7 @@ def test_run_embed_respects_cfg_file_timeout_s(mock_qdrant_cls, tmp_path, monkey
         _time.sleep(5)
         return (0, {})
 
-    monkeypatch.setattr("carta.embed.pipeline._embed_one_file", _slow_embed)
+    monkeypatch.setattr("carta.embed.orchestrator._embed_one_file", _slow_embed)
 
     doc_dir = tmp_path / "docs"
     doc_dir.mkdir()
@@ -1226,7 +1228,7 @@ def test_sidecar_file_type_pdf(tmp_path):
 
 def test_supported_extensions_includes_md():
     """Pipeline must support .md files."""
-    from carta.embed.pipeline import _SUPPORTED_EXTENSIONS
+    from carta.embed.discovery import _SUPPORTED_EXTENSIONS
     assert ".md" in _SUPPORTED_EXTENSIONS
 
 
@@ -1446,7 +1448,7 @@ def test_visual_point_id_unique_per_page():
 import json as _json
 import os as _os
 
-from carta.embed.pipeline import _resolve_perf_log_path, _build_perf_context, _summarize_vision_strategies, _write_perf_log_entry
+from carta.embed.perf import _resolve_perf_log_path, _build_perf_context, _summarize_vision_strategies, _write_perf_log_entry
 
 
 def test_resolve_perf_log_path_unset_returns_none(tmp_path, monkeypatch):

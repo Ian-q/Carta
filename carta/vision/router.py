@@ -250,7 +250,7 @@ class SmartRouter:
                              it once the file is fully embedded.
 
         Returns:
-            List of chunk dicts compatible with pipeline.py expectations.
+            List of chunk dicts compatible with carta/embed/file_embed.py expectations.
         """
         if fitz is None:
             raise RuntimeError("PyMuPDF (fitz) not available")
@@ -641,7 +641,7 @@ class SmartRouter:
             "text": text,
             "model_used": model_used,
             "page_class": page_class_str,
-            "content_type": page_class_str,  # consumed by pipeline._build_vision_metadata
+            "content_type": page_class_str,  # consumed by file_embed._build_vision_metadata
         }
 
     def _note_failure(self, page_num: int, model: str, image_index: int, exc: Exception) -> None:

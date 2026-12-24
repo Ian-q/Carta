@@ -1,5 +1,5 @@
 from carta.vision.classifier import PageClass
-import carta.embed.pipeline
+import carta.embed.file_embed
 from carta.embed.visual_queue import VISUAL_PENDING_KEY
 
 
@@ -7,33 +7,33 @@ def test_mark_collects_image_heavy_pages_when_enabled():
     cfg = {"embed": {"two_pass_visual": True}}
     page_classes = [PageClass.PURE_TEXT, PageClass.TEXT_WITH_IMAGES,
                     PageClass.STRUCTURED_TEXT, PageClass.FLATTENED]
-    updates = carta.embed.pipeline._mark_or_collect_visual_pages(page_classes, cfg)
+    updates = carta.embed.file_embed._mark_or_collect_visual_pages(page_classes, cfg)
     assert updates[VISUAL_PENDING_KEY] == [2, 4]  # 1-indexed image-heavy pages
 
 
 def test_mark_noop_when_disabled():
     cfg = {"embed": {"two_pass_visual": False}}
     page_classes = [PageClass.TEXT_WITH_IMAGES, PageClass.FLATTENED]
-    assert carta.embed.pipeline._mark_or_collect_visual_pages(page_classes, cfg) == {}
+    assert carta.embed.file_embed._mark_or_collect_visual_pages(page_classes, cfg) == {}
 
 
 def test_mark_noop_when_no_image_heavy_pages():
     cfg = {"embed": {"two_pass_visual": True}}
     page_classes = [PageClass.PURE_TEXT, PageClass.STRUCTURED_TEXT]
-    assert carta.embed.pipeline._mark_or_collect_visual_pages(page_classes, cfg) == {}
+    assert carta.embed.file_embed._mark_or_collect_visual_pages(page_classes, cfg) == {}
 
 
 # VECTOR_DRAWING (vector-CAD pages) is image-heavy too — it must be queued for
 # the OCR/vision drain just like TEXT_WITH_IMAGES/FLATTENED (Task 5).
 
 def test_vector_drawing_is_in_image_heavy_set():
-    assert PageClass.VECTOR_DRAWING in carta.embed.pipeline._IMAGE_HEAVY
+    assert PageClass.VECTOR_DRAWING in carta.embed.file_embed._IMAGE_HEAVY
 
 
 def test_mark_collects_vector_drawing_pages():
     cfg = {"embed": {"two_pass_visual": True}}
     page_classes = [PageClass.PURE_TEXT, PageClass.VECTOR_DRAWING, PageClass.STRUCTURED_TEXT]
-    updates = carta.embed.pipeline._mark_or_collect_visual_pages(page_classes, cfg)
+    updates = carta.embed.file_embed._mark_or_collect_visual_pages(page_classes, cfg)
     assert updates[VISUAL_PENDING_KEY] == [2]
 
 
@@ -55,7 +55,7 @@ def test_mark_queues_out_of_scope_source_when_scopes_set():
     """Out-of-scope sources are still queued for the OCR/vision drain — only the
     ColPali embed step (at drain time) respects colpali_scoped_paths."""
     page_classes = [PageClass.TEXT_WITH_IMAGES, PageClass.FLATTENED]
-    updates = carta.embed.pipeline._mark_or_collect_visual_pages(
+    updates = carta.embed.file_embed._mark_or_collect_visual_pages(
         page_classes, _SCOPED_CFG, "docs/reference/patents/US123.pdf"
     )
     assert updates[VISUAL_PENDING_KEY] == [1, 2]
@@ -63,7 +63,7 @@ def test_mark_queues_out_of_scope_source_when_scopes_set():
 
 def test_mark_queues_in_scope_source_when_scopes_set():
     page_classes = [PageClass.TEXT_WITH_IMAGES, PageClass.FLATTENED]
-    updates = carta.embed.pipeline._mark_or_collect_visual_pages(
+    updates = carta.embed.file_embed._mark_or_collect_visual_pages(
         page_classes, _SCOPED_CFG, "docs/reference/datasheets/part.pdf"
     )
     assert updates[VISUAL_PENDING_KEY] == [1, 2]
@@ -73,7 +73,7 @@ def test_mark_no_scopes_queues_regardless_of_path():
     """Empty/absent colpali_scoped_paths = no restriction (backward compatible)."""
     cfg = {"embed": {"two_pass_visual": True}}
     page_classes = [PageClass.TEXT_WITH_IMAGES]
-    updates = carta.embed.pipeline._mark_or_collect_visual_pages(
+    updates = carta.embed.file_embed._mark_or_collect_visual_pages(
         page_classes, cfg, "anywhere/patents/US999.pdf"
     )
     assert updates[VISUAL_PENDING_KEY] == [1]

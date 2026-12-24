@@ -176,7 +176,7 @@ def test_migration_skips_misplaced_and_orphan_sidecars(tmp_path):
 # --- heal (sidecars missing current_path) ----------------------------------
 
 def test_heal_fills_current_path_from_extension_preserving_name(tmp_path):
-    from carta.embed.pipeline import _heal_sidecar_current_paths
+    from carta.embed.sidecar_updates import _heal_sidecar_current_paths
     _src(tmp_path, "docs/foo.md")
     _src(tmp_path, "docs/foo.pdf")
     sc = _sc(tmp_path, "docs/foo.pdf.embed-meta.yaml", {"slug": "foo"})
@@ -185,7 +185,7 @@ def test_heal_fills_current_path_from_extension_preserving_name(tmp_path):
 
 
 def test_heal_does_not_guess_owner_of_ambiguous_legacy_sidecar(tmp_path):
-    from carta.embed.pipeline import _heal_sidecar_current_paths
+    from carta.embed.sidecar_updates import _heal_sidecar_current_paths
     _src(tmp_path, "docs/foo.md")
     _src(tmp_path, "docs/foo.pdf")
     sc = _sc(tmp_path, "docs/foo.embed-meta.yaml", {"slug": "foo"})

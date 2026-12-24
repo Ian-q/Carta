@@ -54,54 +54,54 @@ class TestRunEmbedFileFailureWindow:
     def test_embed_exception_does_not_stale_flag_previous_points(self, tmp_path):
         """A failure inside the embed step must leave the previous generation's
         points untouched — no stale flag without a replacement written."""
-        from carta.embed.pipeline import run_embed_file
+        from carta.embed.orchestrator import run_embed_file
         doc = tmp_path / "docs" / "a.md"
         doc.parent.mkdir(parents=True)
         doc.write_text("# Title\n\nbody text for the widget manual\n")
         cfg_path = _setup_repo(tmp_path)
         self._prior_sidecar(tmp_path, doc)
 
-        with patch("carta.embed.pipeline.find_config", return_value=cfg_path), \
-             patch("carta.embed.pipeline.QdrantClient"), \
-             patch("carta.embed.pipeline.ensure_collection"), \
-             patch("carta.embed.pipeline.mark_sidecar_stale") as mark, \
-             patch("carta.embed.pipeline._embed_one_file",
+        with patch("carta.embed.orchestrator.find_config", return_value=cfg_path), \
+             patch("carta.embed.orchestrator.QdrantClient"), \
+             patch("carta.embed.orchestrator.ensure_collection"), \
+             patch("carta.embed.sidecar_updates.mark_sidecar_stale") as mark, \
+             patch("carta.embed.orchestrator._embed_one_file",
                    side_effect=RuntimeError("ollama down")):
             with pytest.raises(RuntimeError):
                 run_embed_file(doc, CFG)
         mark.assert_not_called()
 
     def test_extraction_failed_does_not_stale_flag_previous_points(self, tmp_path):
-        from carta.embed.pipeline import run_embed_file
+        from carta.embed.orchestrator import run_embed_file
         doc = tmp_path / "docs" / "a.md"
         doc.parent.mkdir(parents=True)
         doc.write_text("")
         cfg_path = _setup_repo(tmp_path)
         self._prior_sidecar(tmp_path, doc)
 
-        with patch("carta.embed.pipeline.find_config", return_value=cfg_path), \
-             patch("carta.embed.pipeline.QdrantClient"), \
-             patch("carta.embed.pipeline.ensure_collection"), \
-             patch("carta.embed.pipeline.mark_sidecar_stale") as mark:
+        with patch("carta.embed.orchestrator.find_config", return_value=cfg_path), \
+             patch("carta.embed.orchestrator.QdrantClient"), \
+             patch("carta.embed.orchestrator.ensure_collection"), \
+             patch("carta.embed.sidecar_updates.mark_sidecar_stale") as mark:
             run_embed_file(doc, CFG)
         mark.assert_not_called()
 
     def test_successful_embed_stale_flags_only_older_generations(self, tmp_path):
         """Once replacement points exist, the older generation is flagged — and the
         flag must exclude the generation just written."""
-        from carta.embed.pipeline import run_embed_file
+        from carta.embed.orchestrator import run_embed_file
         doc = tmp_path / "docs" / "a.md"
         doc.parent.mkdir(parents=True)
         doc.write_text("# Title\n\nbody text for the widget manual\n")
         cfg_path = _setup_repo(tmp_path)
         self._prior_sidecar(tmp_path, doc)
 
-        with patch("carta.embed.pipeline.find_config", return_value=cfg_path), \
-             patch("carta.embed.pipeline.QdrantClient"), \
-             patch("carta.embed.pipeline.ensure_collection"), \
-             patch("carta.embed.pipeline.delete_other_points"), \
-             patch("carta.embed.pipeline.upsert_chunks", return_value=1), \
-             patch("carta.embed.pipeline.mark_sidecar_stale") as mark:
+        with patch("carta.embed.orchestrator.find_config", return_value=cfg_path), \
+             patch("carta.embed.orchestrator.QdrantClient"), \
+             patch("carta.embed.orchestrator.ensure_collection"), \
+             patch("carta.embed.file_embed.delete_other_points"), \
+             patch("carta.embed.file_embed.upsert_chunks", return_value=1), \
+             patch("carta.embed.sidecar_updates.mark_sidecar_stale") as mark:
             result = run_embed_file(doc, CFG)
         assert result["status"] == "ok"
         mark.assert_called_once()
@@ -111,19 +111,19 @@ class TestRunEmbedFileFailureWindow:
         """The stale flag runs after the new points exist; if it raises, the
         embed must still report ok and the sidecar must still be updated."""
         from carta.embed.induct import read_sidecar
-        from carta.embed.pipeline import run_embed_file
+        from carta.embed.orchestrator import run_embed_file
         doc = tmp_path / "docs" / "a.md"
         doc.parent.mkdir(parents=True)
         doc.write_text("# Title\n\nbody text for the widget manual\n")
         cfg_path = _setup_repo(tmp_path)
         sc = self._prior_sidecar(tmp_path, doc)
 
-        with patch("carta.embed.pipeline.find_config", return_value=cfg_path), \
-             patch("carta.embed.pipeline.QdrantClient"), \
-             patch("carta.embed.pipeline.ensure_collection"), \
-             patch("carta.embed.pipeline.delete_other_points"), \
-             patch("carta.embed.pipeline.upsert_chunks", return_value=1), \
-             patch("carta.embed.pipeline.mark_sidecar_stale",
+        with patch("carta.embed.orchestrator.find_config", return_value=cfg_path), \
+             patch("carta.embed.orchestrator.QdrantClient"), \
+             patch("carta.embed.orchestrator.ensure_collection"), \
+             patch("carta.embed.file_embed.delete_other_points"), \
+             patch("carta.embed.file_embed.upsert_chunks", return_value=1), \
+             patch("carta.embed.sidecar_updates.mark_sidecar_stale",
                    side_effect=RuntimeError("qdrant hiccup")):
             result = run_embed_file(doc, CFG)
         assert result["status"] == "ok"
@@ -137,7 +137,7 @@ class TestRunEmbedFileFailureWindow:
         skipped as 'already embedded' just because its old stamps still match."""
         import os
         from carta.embed.lifecycle import compute_file_hash
-        from carta.embed.pipeline import run_embed_file
+        from carta.embed.orchestrator import run_embed_file
         doc = tmp_path / "docs" / "a.md"
         doc.parent.mkdir(parents=True)
         doc.write_text("# Title\n\nbody text for the widget manual\n")
@@ -153,11 +153,11 @@ class TestRunEmbedFileFailureWindow:
             "file_mtime": os.path.getmtime(str(doc)),
         })
 
-        with patch("carta.embed.pipeline.find_config", return_value=cfg_path), \
-             patch("carta.embed.pipeline.QdrantClient"), \
-             patch("carta.embed.pipeline.ensure_collection"), \
-             patch("carta.embed.pipeline.delete_other_points"), \
-             patch("carta.embed.pipeline.upsert_chunks", return_value=1) as up:
+        with patch("carta.embed.orchestrator.find_config", return_value=cfg_path), \
+             patch("carta.embed.orchestrator.QdrantClient"), \
+             patch("carta.embed.orchestrator.ensure_collection"), \
+             patch("carta.embed.file_embed.delete_other_points"), \
+             patch("carta.embed.file_embed.upsert_chunks", return_value=1) as up:
             result = run_embed_file(doc, CFG)
         assert result["status"] == "ok", result
         assert up.called
@@ -165,7 +165,7 @@ class TestRunEmbedFileFailureWindow:
     def test_embedded_status_still_takes_fast_path(self, tmp_path):
         import os
         from carta.embed.lifecycle import compute_file_hash
-        from carta.embed.pipeline import run_embed_file
+        from carta.embed.orchestrator import run_embed_file
         doc = tmp_path / "docs" / "a.md"
         doc.parent.mkdir(parents=True)
         doc.write_text("# Title\n\nbody\n")
@@ -176,8 +176,8 @@ class TestRunEmbedFileFailureWindow:
             "file_hash": compute_file_hash(doc),
             "file_mtime": os.path.getmtime(str(doc)),
         })
-        with patch("carta.embed.pipeline.find_config", return_value=cfg_path), \
-             patch("carta.embed.pipeline.upsert_chunks") as up:
+        with patch("carta.embed.orchestrator.find_config", return_value=cfg_path), \
+             patch("carta.embed.file_embed.upsert_chunks") as up:
             result = run_embed_file(doc, CFG)
         assert result["status"] == "skipped"
         up.assert_not_called()

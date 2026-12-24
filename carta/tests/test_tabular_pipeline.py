@@ -24,7 +24,7 @@ def _mk_docs(tmp_path):
 
 
 def _embed(tmp_path, rel):
-    from carta.embed.pipeline import _embed_one_file
+    from carta.embed.file_embed import _embed_one_file
     fp = tmp_path / rel
     info = {"slug": fp.stem, "doc_type": "unknown", "generation": 1}
     calls = {}
@@ -33,8 +33,8 @@ def _embed(tmp_path, rel):
         calls["chunks"] = enriched
         return len([c for c in enriched if (c.get("text") or "").strip()])
 
-    with patch("carta.embed.pipeline.upsert_chunks", side_effect=fake_upsert), \
-         patch("carta.embed.pipeline.delete_other_points"):
+    with patch("carta.embed.file_embed.upsert_chunks", side_effect=fake_upsert), \
+         patch("carta.embed.file_embed.delete_other_points"):
         count, updates = _embed_one_file(fp, info, CFG, MagicMock(), tmp_path, 400, 0.15)
     return count, updates, calls
 
@@ -92,15 +92,15 @@ class TestSpreadsheetDispatch:
 
     def test_missing_openpyxl_single_file_stays_repickable(self, tmp_path):
         import yaml
-        from carta.embed.pipeline import run_embed_file
+        from carta.embed.orchestrator import run_embed_file
         docs = _mk_docs(tmp_path)
         wb = docs / "wb.xlsx"
         wb.write_bytes(b"PK\x03\x04")
         cfg_path = tmp_path / ".carta" / "config.yaml"
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        with patch("carta.embed.pipeline.find_config", return_value=cfg_path), \
-             patch("carta.embed.pipeline.QdrantClient"), \
-             patch("carta.embed.pipeline.ensure_collection"), \
+        with patch("carta.embed.orchestrator.find_config", return_value=cfg_path), \
+             patch("carta.embed.orchestrator.QdrantClient"), \
+             patch("carta.embed.orchestrator.ensure_collection"), \
              patch.dict(sys.modules, {"openpyxl": None}):
             result = run_embed_file(wb, CFG)
         assert result["status"] == "skipped"
@@ -114,7 +114,7 @@ class TestSpreadsheetDispatch:
 
 class TestSpreadsheetDiscovery:
     def test_iter_inductable_includes_spreadsheets_excludes_carta(self, tmp_path):
-        from carta.embed.pipeline import _iter_inductable_files
+        from carta.embed.discovery import _iter_inductable_files
         docs = _mk_docs(tmp_path)
         (docs / "a.csv").write_text("x\n")
         (docs / "b.XLSX").write_bytes(b"PK")

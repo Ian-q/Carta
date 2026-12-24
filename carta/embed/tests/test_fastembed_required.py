@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from carta.embed import embed as embed_mod
-import carta.embed.pipeline
+import carta.embed.orchestrator
 import carta.search.hybrid
 
 
@@ -154,13 +154,13 @@ def test_run_embed_reports_refusal_instead_of_traceback(tmp_path, monkeypatch, c
     summary['errors'] and on stderr, before touching any sidecar."""
     client = MagicMock()
     client.collection_exists.return_value = False
-    monkeypatch.setattr("carta.embed.pipeline.QdrantClient", lambda **kw: client)
+    monkeypatch.setattr("carta.embed.orchestrator.QdrantClient", lambda **kw: client)
     monkeypatch.setattr("carta.embed.embed._fastembed_available", lambda: False)
-    monkeypatch.setattr("carta.embed.pipeline.migrate_sidecars", lambda *a, **k: None)
-    monkeypatch.setattr("carta.embed.pipeline._warn_junk_sidecars", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.orchestrator.migrate_sidecars", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.orchestrator._warn_junk_sidecars", lambda *a, **k: None)
     cfg = {"project_name": "demo", "qdrant_url": "http://x", "docs_root": "docs/",
            "embed": {"ollama_model": "m", "ollama_url": "http://x"}}
-    summary = carta.embed.pipeline.run_embed(tmp_path, cfg)
+    summary = carta.embed.orchestrator.run_embed(tmp_path, cfg)
     assert summary["errors"] and "fastembed" in summary["errors"][0]
     assert "fastembed" in capsys.readouterr().err
     client.create_collection.assert_not_called()

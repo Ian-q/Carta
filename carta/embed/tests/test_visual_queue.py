@@ -5,16 +5,16 @@ from carta.embed.visual_queue import (
 
 
 def test_pipeline_imports_queue_summary_and_format_summary_line():
-    """Confirm run_embed imports and uses queue_summary + format_summary_line from pipeline."""
+    """Confirm run_embed imports and uses queue_summary + format_summary_line from carta.embed.visual_queue."""
     import inspect
-    import carta.embed.pipeline
+    import carta.embed.orchestrator
 
     # Both names must be importable from the module (live references, not just names in source)
-    assert callable(carta.embed.pipeline.queue_summary), "queue_summary not imported into pipeline"
-    assert callable(carta.embed.pipeline.format_summary_line), "format_summary_line not imported into pipeline"
+    assert callable(carta.embed.orchestrator.queue_summary), "queue_summary not imported into the orchestrator"
+    assert callable(carta.embed.orchestrator.format_summary_line), "format_summary_line not imported into the orchestrator"
 
     # run_embed must reference queue_summary somewhere in its source
-    source = inspect.getsource(carta.embed.pipeline.run_embed)
+    source = inspect.getsource(carta.embed.orchestrator.run_embed)
     assert "queue_summary" in source
     assert "format_summary_line" in source
     assert "visual_queue" in source

@@ -9,7 +9,9 @@ from datetime import datetime, timezone
 import pytest
 import yaml
 
-from carta.embed.pipeline import run_embed_file, run_embed, migrate_sidecars, detect_orphaned_sidecars
+from carta.embed.orchestrator import run_embed_file, run_embed
+from carta.embed.sidecar_updates import migrate_sidecars
+from carta.embed.discovery import detect_orphaned_sidecars
 from carta.embed.induct import sidecar_path as get_sidecar_path
 from carta.embed.lifecycle import compute_file_hash
 from carta.config import find_config
@@ -93,10 +95,10 @@ class TestRunEmbedFileMinimalPath:
             yaml.dump(sidecar, f)
 
         # Mock find_config to return the test config path
-        with patch("carta.embed.pipeline.find_config") as mock_find_cfg:
-            with patch("carta.embed.pipeline.QdrantClient") as mock_client_cls:
-                with patch("carta.embed.pipeline.ensure_collection"):
-                    with patch("carta.embed.pipeline.needs_rehash", return_value=False) as mock_needs:
+        with patch("carta.embed.orchestrator.find_config") as mock_find_cfg:
+            with patch("carta.embed.orchestrator.QdrantClient") as mock_client_cls:
+                with patch("carta.embed.orchestrator.ensure_collection"):
+                    with patch("carta.embed.orchestrator.needs_rehash", return_value=False) as mock_needs:
                         mock_client_cls.return_value = mock_qdrant
                         mock_find_cfg.return_value = repo_root / ".carta" / "config.yaml"
 
@@ -142,11 +144,11 @@ class TestRunEmbedFileMinimalPath:
         current_mtime = os.path.getmtime(str(test_file))
         current_hash = "abc123"  # Same hash
 
-        with patch("carta.embed.pipeline.find_config") as mock_find_cfg:
-            with patch("carta.embed.pipeline.QdrantClient") as mock_client_cls:
-                with patch("carta.embed.pipeline.ensure_collection"):
-                    with patch("carta.embed.pipeline.needs_rehash", return_value=True):
-                        with patch("carta.embed.pipeline.compute_file_hash", return_value=current_hash):
+        with patch("carta.embed.orchestrator.find_config") as mock_find_cfg:
+            with patch("carta.embed.orchestrator.QdrantClient") as mock_client_cls:
+                with patch("carta.embed.orchestrator.ensure_collection"):
+                    with patch("carta.embed.orchestrator.needs_rehash", return_value=True):
+                        with patch("carta.embed.orchestrator.compute_file_hash", return_value=current_hash):
                             mock_client_cls.return_value = mock_qdrant
                             mock_find_cfg.return_value = repo_root / ".carta" / "config.yaml"
 
@@ -203,13 +205,13 @@ class TestRunEmbedFileMinimalPath:
 
         current_mtime = os.path.getmtime(str(test_file))
 
-        with patch("carta.embed.pipeline.find_config") as mock_find_cfg:
-            with patch("carta.embed.pipeline.QdrantClient") as mock_client_cls:
-                with patch("carta.embed.pipeline.ensure_collection"):
-                    with patch("carta.embed.pipeline.needs_rehash", return_value=True):
-                        with patch("carta.embed.pipeline.compute_file_hash", return_value=new_hash):
-                            with patch("carta.embed.pipeline._embed_one_file", return_value=(5, {})):
-                                with patch("carta.embed.pipeline.mark_sidecar_stale") as mock_mark_stale:
+        with patch("carta.embed.orchestrator.find_config") as mock_find_cfg:
+            with patch("carta.embed.orchestrator.QdrantClient") as mock_client_cls:
+                with patch("carta.embed.orchestrator.ensure_collection"):
+                    with patch("carta.embed.orchestrator.needs_rehash", return_value=True):
+                        with patch("carta.embed.orchestrator.compute_file_hash", return_value=new_hash):
+                            with patch("carta.embed.orchestrator._embed_one_file", return_value=(5, {})):
+                                with patch("carta.embed.sidecar_updates.mark_sidecar_stale") as mock_mark_stale:
                                     mock_client_cls.return_value = mock_qdrant
                                     mock_find_cfg.return_value = repo_root / ".carta" / "config.yaml"
 
@@ -275,13 +277,13 @@ class TestRunEmbedFileMinimalPath:
         with open(sc_path, "w") as f:
             yaml.dump(sidecar, f)
 
-        with patch("carta.embed.pipeline.find_config") as mock_find_cfg:
-            with patch("carta.embed.pipeline.QdrantClient") as mock_client_cls:
-                with patch("carta.embed.pipeline.ensure_collection"):
-                    with patch("carta.embed.pipeline.needs_rehash", return_value=True):
-                        with patch("carta.embed.pipeline.compute_file_hash", return_value=new_hash):
-                            with patch("carta.embed.pipeline._embed_one_file", return_value=(5, {})):
-                                with patch("carta.embed.pipeline.mark_sidecar_stale"):
+        with patch("carta.embed.orchestrator.find_config") as mock_find_cfg:
+            with patch("carta.embed.orchestrator.QdrantClient") as mock_client_cls:
+                with patch("carta.embed.orchestrator.ensure_collection"):
+                    with patch("carta.embed.orchestrator.needs_rehash", return_value=True):
+                        with patch("carta.embed.orchestrator.compute_file_hash", return_value=new_hash):
+                            with patch("carta.embed.orchestrator._embed_one_file", return_value=(5, {})):
+                                with patch("carta.embed.sidecar_updates.mark_sidecar_stale"):
                                     mock_client_cls.return_value = mock_qdrant
                                     mock_find_cfg.return_value = repo_root / ".carta" / "config.yaml"
 
@@ -331,13 +333,13 @@ class TestRunEmbedFileMinimalPath:
         with open(sc_path, "w") as f:
             yaml.dump(sidecar, f)
 
-        with patch("carta.embed.pipeline.find_config") as mock_find_cfg:
-            with patch("carta.embed.pipeline.QdrantClient") as mock_client_cls:
-                with patch("carta.embed.pipeline.ensure_collection"):
-                    with patch("carta.embed.pipeline.needs_rehash", return_value=True):
-                        with patch("carta.embed.pipeline.compute_file_hash", return_value=new_hash):
-                            with patch("carta.embed.pipeline._embed_one_file", return_value=(5, {})):
-                                with patch("carta.embed.pipeline.mark_sidecar_stale") as mock_mark_stale:
+        with patch("carta.embed.orchestrator.find_config") as mock_find_cfg:
+            with patch("carta.embed.orchestrator.QdrantClient") as mock_client_cls:
+                with patch("carta.embed.orchestrator.ensure_collection"):
+                    with patch("carta.embed.orchestrator.needs_rehash", return_value=True):
+                        with patch("carta.embed.orchestrator.compute_file_hash", return_value=new_hash):
+                            with patch("carta.embed.orchestrator._embed_one_file", return_value=(5, {})):
+                                with patch("carta.embed.sidecar_updates.mark_sidecar_stale") as mock_mark_stale:
                                     mock_client_cls.return_value = mock_qdrant
                                     mock_find_cfg.return_value = repo_root / ".carta" / "config.yaml"
 
@@ -385,12 +387,12 @@ class TestRunEmbedStaleAlert:
             with open(sc_path, "w") as f:
                 yaml.dump(sidecar, f)
 
-        with patch("carta.embed.pipeline.find_config") as mock_find_cfg:
-            with patch("carta.embed.pipeline.QdrantClient") as mock_client_cls:
-                with patch("carta.embed.pipeline.ensure_collection"):
-                    with patch("carta.embed.pipeline.discover_pending_files") as mock_discover:
-                        with patch("carta.embed.pipeline._embed_one_file") as mock_embed:
-                            with patch("carta.embed.pipeline.check_stale_alert") as mock_alert:
+        with patch("carta.embed.orchestrator.find_config") as mock_find_cfg:
+            with patch("carta.embed.orchestrator.QdrantClient") as mock_client_cls:
+                with patch("carta.embed.orchestrator.ensure_collection"):
+                    with patch("carta.embed.orchestrator.discover_pending_files") as mock_discover:
+                        with patch("carta.embed.orchestrator._embed_one_file") as mock_embed:
+                            with patch("carta.embed.orchestrator.check_stale_alert") as mock_alert:
                                 with patch("builtins.print") as mock_print:
                                     mock_client_cls.return_value = mock_qdrant
                                     mock_find_cfg.return_value = repo_root / ".carta" / "config.yaml"
@@ -484,12 +486,12 @@ class TestVisionIntegration:
         test_pdf.write_bytes(b"%PDF-1.4\n...")  # Minimal PDF header
 
         # Mock the embedding pipeline
-        with patch("carta.embed.pipeline.QdrantClient") as mock_client_cls:
-            with patch("carta.embed.pipeline.extract_pdf_text", return_value=[{"page": 1, "text": "Sample text"}]):
-                with patch("carta.embed.pipeline.chunk_text", return_value=[{"text": "Chunk 1", "page": 1}]):
+        with patch("carta.embed.orchestrator.QdrantClient") as mock_client_cls:
+            with patch("carta.embed.file_embed.extract_pdf_text", return_value=[{"page": 1, "text": "Sample text"}]):
+                with patch("carta.embed.file_embed.chunk_text", return_value=[{"text": "Chunk 1", "page": 1}]):
                     with patch("carta.vision.router.extract_image_descriptions_intelligent") as mock_vision:
-                        with patch("carta.embed.pipeline.upsert_chunks", return_value=0):
-                            with patch("carta.embed.pipeline.write_sidecar"):
+                        with patch("carta.embed.file_embed.upsert_chunks", return_value=0):
+                            with patch("carta.embed.orchestrator.write_sidecar"):
                                 # Vision returns 2 image chunks with Phase 999.4 metadata
                                 mock_vision.return_value = [
                                     {"page_num": 1, "image_index": 0, "doc_type": "image_description", "text": "Chart showing data", "model_used": "llava", "content_type": "visual", "confidence": 0.9, "has_tables": False},
@@ -497,7 +499,7 @@ class TestVisionIntegration:
                                 ]
                                 mock_client_cls.return_value = mock_qdrant
 
-                                from carta.embed.pipeline import _embed_one_file
+                                from carta.embed.file_embed import _embed_one_file
 
                                 file_info = {"mtime": 0.0, "hash": "abc"}
                                 chunk_count, sidecar = _embed_one_file(
@@ -532,20 +534,20 @@ class TestVisionIntegration:
         test_pdf = docs_dir / "test.pdf"
         test_pdf.write_bytes(b"%PDF-1.4\n...")
 
-        with patch("carta.embed.pipeline.QdrantClient") as mock_client_cls:
-            with patch("carta.embed.pipeline.extract_pdf_text", return_value=[{"page": 1, "text": "Text content"}]):
-                with patch("carta.embed.pipeline.chunk_text", return_value=[{"text": "Chunk", "page": 1, "chunk_index": 0}]):
+        with patch("carta.embed.orchestrator.QdrantClient") as mock_client_cls:
+            with patch("carta.embed.file_embed.extract_pdf_text", return_value=[{"page": 1, "text": "Text content"}]):
+                with patch("carta.embed.file_embed.chunk_text", return_value=[{"text": "Chunk", "page": 1, "chunk_index": 0}]):
                     with patch("carta.vision.router.extract_image_descriptions_intelligent") as mock_vision:
                         # 1 text chunk persisted (chunk_text yields 1) so text embedding
                         # genuinely succeeds — the point of this test is vision fail-open,
                         # not a persistence failure (which is now its own status).
-                        with patch("carta.embed.pipeline.upsert_chunks", return_value=1):
-                            with patch("carta.embed.pipeline.write_sidecar"):
+                        with patch("carta.embed.file_embed.upsert_chunks", return_value=1):
+                            with patch("carta.embed.orchestrator.write_sidecar"):
                                 # Vision model unavailable: returns empty (fail-open)
                                 mock_vision.return_value = []
                                 mock_client_cls.return_value = mock_qdrant
 
-                                from carta.embed.pipeline import _embed_one_file
+                                from carta.embed.file_embed import _embed_one_file
 
                                 file_info = {"mtime": 0.0, "hash": "abc"}
                                 chunk_count, sidecar = _embed_one_file(
@@ -716,7 +718,7 @@ class TestVisionProgressWiring:
 
     def test_vision_events_not_written_to_sidecar(self, tmp_path):
         """_vision_events must be popped from sidecar_updates before _update_sidecar."""
-        from carta.embed.pipeline import run_embed
+        from carta.embed.orchestrator import run_embed
         from unittest.mock import patch, Mock
 
         repo_root = tmp_path
@@ -752,11 +754,11 @@ class TestVisionProgressWiring:
         mock_client = Mock()
         mock_client.get_collections.return_value = Mock()
 
-        with patch("carta.embed.pipeline.QdrantClient", return_value=mock_client), \
-             patch("carta.embed.pipeline.ensure_collection"), \
-             patch("carta.embed.pipeline._heal_sidecar_current_paths"), \
-             patch("carta.embed.pipeline._update_sidecar", side_effect=fake_update_sidecar), \
-             patch("carta.embed.pipeline._embed_one_file", return_value=(
+        with patch("carta.embed.orchestrator.QdrantClient", return_value=mock_client), \
+             patch("carta.embed.orchestrator.ensure_collection"), \
+             patch("carta.embed.orchestrator._heal_sidecar_current_paths"), \
+             patch("carta.embed.orchestrator._update_sidecar", side_effect=fake_update_sidecar), \
+             patch("carta.embed.orchestrator._embed_one_file", return_value=(
                  5,
                  {"status": "embedded", "chunk_count": 5, "_vision_events": [
                      {"page": 1, "page_class": "pure_text", "model_used": "skip", "char_count": 0}
@@ -768,7 +770,7 @@ class TestVisionProgressWiring:
 
     def test_vision_done_called_with_events(self, tmp_path):
         """progress.vision_done() is called when _vision_events is non-empty."""
-        from carta.embed.pipeline import run_embed
+        from carta.embed.orchestrator import run_embed
         from unittest.mock import patch, Mock, MagicMock
 
         repo_root = tmp_path
@@ -805,11 +807,11 @@ class TestVisionProgressWiring:
         mock_client = Mock()
         mock_client.get_collections.return_value = Mock()
 
-        with patch("carta.embed.pipeline.QdrantClient", return_value=mock_client), \
-             patch("carta.embed.pipeline.ensure_collection"), \
-             patch("carta.embed.pipeline._heal_sidecar_current_paths"), \
-             patch("carta.embed.pipeline._update_sidecar"), \
-             patch("carta.embed.pipeline._embed_one_file", return_value=(
+        with patch("carta.embed.orchestrator.QdrantClient", return_value=mock_client), \
+             patch("carta.embed.orchestrator.ensure_collection"), \
+             patch("carta.embed.orchestrator._heal_sidecar_current_paths"), \
+             patch("carta.embed.orchestrator._update_sidecar"), \
+             patch("carta.embed.orchestrator._embed_one_file", return_value=(
                  5,
                  {"status": "embedded", "chunk_count": 5, "_vision_events": vision_events},
              )):
@@ -819,7 +821,7 @@ class TestVisionProgressWiring:
 
     def test_vision_done_not_called_when_events_empty(self, tmp_path):
         """progress.vision_done() is NOT called when events list is empty or absent."""
-        from carta.embed.pipeline import run_embed
+        from carta.embed.orchestrator import run_embed
         from unittest.mock import patch, Mock, MagicMock
 
         repo_root = tmp_path
@@ -853,11 +855,11 @@ class TestVisionProgressWiring:
         mock_client = Mock()
         mock_client.get_collections.return_value = Mock()
 
-        with patch("carta.embed.pipeline.QdrantClient", return_value=mock_client), \
-             patch("carta.embed.pipeline.ensure_collection"), \
-             patch("carta.embed.pipeline._heal_sidecar_current_paths"), \
-             patch("carta.embed.pipeline._update_sidecar"), \
-             patch("carta.embed.pipeline._embed_one_file", return_value=(
+        with patch("carta.embed.orchestrator.QdrantClient", return_value=mock_client), \
+             patch("carta.embed.orchestrator.ensure_collection"), \
+             patch("carta.embed.orchestrator._heal_sidecar_current_paths"), \
+             patch("carta.embed.orchestrator._update_sidecar"), \
+             patch("carta.embed.orchestrator._embed_one_file", return_value=(
                  3,
                  {"status": "embedded", "chunk_count": 3},  # no _vision_events key
              )):
@@ -867,7 +869,7 @@ class TestVisionProgressWiring:
 
     def test_run_embed_file_does_not_write_vision_events_to_sidecar(self, tmp_path):
         """_vision_events must not appear in sidecar when using run_embed_file()."""
-        from carta.embed.pipeline import run_embed_file
+        from carta.embed.orchestrator import run_embed_file
         from unittest.mock import patch, Mock
         import yaml
 
@@ -904,11 +906,11 @@ class TestVisionProgressWiring:
 
         mock_client = Mock()
 
-        with patch("carta.embed.pipeline.find_config", return_value=repo_root / ".carta" / "config.yaml"), \
-             patch("carta.embed.pipeline.QdrantClient", return_value=mock_client), \
-             patch("carta.embed.pipeline.ensure_collection"), \
-             patch("carta.embed.pipeline._update_sidecar", side_effect=fake_update_sidecar), \
-             patch("carta.embed.pipeline._embed_one_file", return_value=(
+        with patch("carta.embed.orchestrator.find_config", return_value=repo_root / ".carta" / "config.yaml"), \
+             patch("carta.embed.orchestrator.QdrantClient", return_value=mock_client), \
+             patch("carta.embed.orchestrator.ensure_collection"), \
+             patch("carta.embed.orchestrator._update_sidecar", side_effect=fake_update_sidecar), \
+             patch("carta.embed.orchestrator._embed_one_file", return_value=(
                  3,
                  {"status": "embedded", "chunk_count": 3, "_vision_events": [
                      {"page": 1, "page_class": "pure_text", "model_used": "skip", "char_count": 0}
@@ -1064,18 +1066,19 @@ class TestRunEmbedStatusWriter:
             def __init__(self, *a, **k): pass
             def get_collections(self): return None
 
-        monkeypatch.setattr("carta.embed.pipeline.migrate_sidecars", lambda *a, **k: None)
-        monkeypatch.setattr("carta.embed.pipeline._heal_sidecar_current_paths", lambda *a, **k: None)
-        monkeypatch.setattr("carta.embed.pipeline.detect_orphaned_sidecars", lambda *a, **k: [])
-        monkeypatch.setattr("carta.embed.pipeline.discover_pending_files", lambda *a, **k: [])
-        monkeypatch.setattr("carta.embed.pipeline.ensure_collection", lambda *a, **k: None)
-        monkeypatch.setattr("carta.embed.pipeline.collection_name", lambda *a, **k: "t_doc")
-        monkeypatch.setattr("carta.embed.pipeline.QdrantClient", _FakeClient)
+        monkeypatch.setattr("carta.embed.orchestrator.migrate_sidecars", lambda *a, **k: None)
+        monkeypatch.setattr("carta.embed.orchestrator._heal_sidecar_current_paths", lambda *a, **k: None)
+        monkeypatch.setattr("carta.embed.orchestrator.detect_orphaned_sidecars", lambda *a, **k: [])
+        monkeypatch.setattr("carta.embed.orchestrator.discover_pending_files", lambda *a, **k: [])
+        monkeypatch.setattr("carta.embed.orchestrator.ensure_collection", lambda *a, **k: None)
+        monkeypatch.setattr("carta.embed.orchestrator.collection_name", lambda *a, **k: "t_doc")
+        monkeypatch.setattr("carta.embed.sidecar_updates.collection_name", lambda *a, **k: "t_doc")
+        monkeypatch.setattr("carta.embed.orchestrator.QdrantClient", _FakeClient)
 
     def test_run_embed_writes_status_done(self, tmp_path, monkeypatch):
         """run_embed should leave a phase=done status file when status_file is on."""
         import json
-        import carta.embed.pipeline
+        import carta.embed.orchestrator
         from carta.embed.status import STATUS_FILENAME
 
         (tmp_path / ".carta").mkdir()
@@ -1083,7 +1086,7 @@ class TestRunEmbedStatusWriter:
 
         cfg = {"qdrant_url": "http://x", "embed": {"status_file": True},
                "modules": {}, "docs_root": "docs/"}
-        carta.embed.pipeline.run_embed(tmp_path, cfg, verbose=False, progress=None)
+        carta.embed.orchestrator.run_embed(tmp_path, cfg, verbose=False, progress=None)
 
         data = json.loads((tmp_path / ".carta" / STATUS_FILENAME).read_text())
         assert data["phase"] == "done"
@@ -1091,7 +1094,7 @@ class TestRunEmbedStatusWriter:
 
     def test_run_embed_status_disabled(self, tmp_path, monkeypatch):
         """run_embed should NOT write status file when status_file is False."""
-        import carta.embed.pipeline
+        import carta.embed.orchestrator
         from carta.embed.status import STATUS_FILENAME
 
         (tmp_path / ".carta").mkdir()
@@ -1099,31 +1102,31 @@ class TestRunEmbedStatusWriter:
 
         cfg = {"qdrant_url": "http://x", "embed": {"status_file": False},
                "modules": {}, "docs_root": "docs/"}
-        carta.embed.pipeline.run_embed(tmp_path, cfg, verbose=False, progress=None)
+        carta.embed.orchestrator.run_embed(tmp_path, cfg, verbose=False, progress=None)
         assert not (tmp_path / ".carta" / STATUS_FILENAME).exists()
 
     def test_run_embed_status_failed_on_exception(self, tmp_path, monkeypatch):
         """run_embed should write phase=failed when an exception escapes the loop body."""
         import json
         from pathlib import Path
-        import carta.embed.pipeline
+        import carta.embed.orchestrator
         from carta.embed.status import STATUS_FILENAME
 
         (tmp_path / ".carta").mkdir()
         self._stub_pipeline(monkeypatch)
         # One pending file so the loop body is entered.
-        monkeypatch.setattr("carta.embed.pipeline.discover_pending_files",
+        monkeypatch.setattr("carta.embed.orchestrator.discover_pending_files",
             lambda *a, **k: [{"file_path": tmp_path / "doc.md",
                               "sidecar_path": tmp_path / "doc.embed-meta.yaml"}],
         )
         # Raise inside the loop body at is_lfs_pointer — first call after file_start.
-        monkeypatch.setattr("carta.embed.pipeline.is_lfs_pointer",
+        monkeypatch.setattr("carta.embed.orchestrator.is_lfs_pointer",
             lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")),
         )
         cfg = {"qdrant_url": "http://x", "embed": {"status_file": True},
                "modules": {}, "docs_root": "docs/"}
         with pytest.raises(RuntimeError):
-            carta.embed.pipeline.run_embed(tmp_path, cfg, verbose=False, progress=None)
+            carta.embed.orchestrator.run_embed(tmp_path, cfg, verbose=False, progress=None)
         data = json.loads((tmp_path / ".carta" / STATUS_FILENAME).read_text())
         assert data["phase"] == "failed"
 
@@ -1311,12 +1314,12 @@ class TestRunEmbedExtractionFailedSummary:
         file_info = {"slug": "scan", "doc_type": "unknown",
                      "file_path": doc, "sidecar_path": sc_path}
 
-        with patch("carta.embed.pipeline.find_config") as mock_find_cfg, \
-             patch("carta.embed.pipeline.QdrantClient"), \
-             patch("carta.embed.pipeline.ensure_collection"), \
-             patch("carta.embed.pipeline.discover_pending_files", return_value=[file_info]), \
-             patch("carta.embed.pipeline._embed_one_file") as mock_embed, \
-             patch("carta.embed.pipeline._update_sidecar"), \
+        with patch("carta.embed.orchestrator.find_config") as mock_find_cfg, \
+             patch("carta.embed.orchestrator.QdrantClient"), \
+             patch("carta.embed.orchestrator.ensure_collection"), \
+             patch("carta.embed.orchestrator.discover_pending_files", return_value=[file_info]), \
+             patch("carta.embed.orchestrator._embed_one_file") as mock_embed, \
+             patch("carta.embed.orchestrator._update_sidecar"), \
              patch("builtins.print"):
             mock_find_cfg.return_value = repo_root / ".carta" / "config.yaml"
             mock_embed.return_value = (0, {"status": "extraction_failed",
@@ -1682,7 +1685,7 @@ class TestTextSource:
 
 class TestHealExtensionPreservingSidecars:
     def test_heal_resolves_csv_sidecar_missing_current_path(self, tmp_path):
-        from carta.embed.pipeline import _heal_sidecar_current_paths
+        from carta.embed.sidecar_updates import _heal_sidecar_current_paths
         src = tmp_path / "docs" / "data.csv"
         src.parent.mkdir(parents=True)
         src.write_text("a,b\n1,2\n")
@@ -1694,7 +1697,7 @@ class TestHealExtensionPreservingSidecars:
         assert yaml.safe_load(sc.read_text())["current_path"] == "docs/data.csv"
 
     def test_heal_does_not_adopt_spreadsheet_under_legacy_name(self, tmp_path):
-        from carta.embed.pipeline import _heal_sidecar_current_paths
+        from carta.embed.sidecar_updates import _heal_sidecar_current_paths
         src = tmp_path / "docs" / "data.csv"
         src.parent.mkdir(parents=True)
         src.write_text("a,b\n1,2\n")
@@ -1709,7 +1712,7 @@ class TestHealExtensionPreservingSidecars:
 class TestRunEmbedNoTextContentCounting:
     def test_no_text_content_counted_in_summary(self, tmp_path):
         from unittest.mock import patch
-        from carta.embed.pipeline import run_embed
+        from carta.embed.orchestrator import run_embed
         src = tmp_path / "docs" / "ids.csv"
         src.parent.mkdir(parents=True)
         src.write_text("MsgID\n0x100\n")
@@ -1718,9 +1721,9 @@ class TestRunEmbedNoTextContentCounting:
         (sc_dir / "ids.csv.embed-meta.yaml").write_text(
             "current_path: docs/ids.csv\nstatus: pending\nslug: ids\ndoc_type: unknown\n")
         cfg = {"project_name": "p", "qdrant_url": "http://localhost:6333", "embed": {}}
-        with patch("carta.embed.pipeline.QdrantClient"), \
-             patch("carta.embed.pipeline.ensure_collection"), \
-             patch("carta.embed.pipeline._embed_one_file",
+        with patch("carta.embed.orchestrator.QdrantClient"), \
+             patch("carta.embed.orchestrator.ensure_collection"), \
+             patch("carta.embed.orchestrator._embed_one_file",
                    return_value=(0, {"status": "no_text_content"})):
             summary = run_embed(tmp_path, cfg)
         assert summary["no_text_content"] == 1

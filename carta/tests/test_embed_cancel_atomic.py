@@ -58,22 +58,22 @@ def test_upsert_chunks_checks_cancel_before_writing(monkeypatch):
 
 
 def test_embed_one_file_cancelled_before_start_writes_nothing(tmp_path, monkeypatch):
-    import carta.embed.pipeline
+    import carta.embed.file_embed
 
     f = _md(tmp_path)
     upsert = Mock(return_value=1)
-    monkeypatch.setattr("carta.embed.pipeline.upsert_chunks", upsert)
+    monkeypatch.setattr("carta.embed.file_embed.upsert_chunks", upsert)
     ev = threading.Event()
     ev.set()
     with pytest.raises(EmbedCancelled):
-        carta.embed.pipeline._embed_one_file(f, {"slug": "widget", "doc_type": "guide"}, _cfg(),
+        carta.embed.file_embed._embed_one_file(f, {"slug": "widget", "doc_type": "guide"}, _cfg(),
                                  Mock(), tmp_path, 400, 0.15, cancel_event=ev)
     upsert.assert_not_called()
 
 
 def test_embed_one_file_skips_cleanup_delete_once_cancelled(tmp_path, monkeypatch):
     """Cancelled during the upsert: the stale-point sweep must not run."""
-    import carta.embed.pipeline
+    import carta.embed.file_embed
 
     f = _md(tmp_path)
     ev = threading.Event()
@@ -83,10 +83,10 @@ def test_embed_one_file_skips_cleanup_delete_once_cancelled(tmp_path, monkeypatc
         return len([c for c in chunks if (c.get("text") or "").strip()])
 
     deleted = Mock()
-    monkeypatch.setattr("carta.embed.pipeline.upsert_chunks", fake_upsert)
-    monkeypatch.setattr("carta.embed.pipeline.delete_other_points", deleted)
+    monkeypatch.setattr("carta.embed.file_embed.upsert_chunks", fake_upsert)
+    monkeypatch.setattr("carta.embed.file_embed.delete_other_points", deleted)
     with pytest.raises(EmbedCancelled):
-        carta.embed.pipeline._embed_one_file(f, {"slug": "widget", "doc_type": "guide"}, _cfg(),
+        carta.embed.file_embed._embed_one_file(f, {"slug": "widget", "doc_type": "guide"}, _cfg(),
                                  Mock(), tmp_path, 400, 0.15, cancel_event=ev)
     deleted.assert_not_called()
 
@@ -96,20 +96,20 @@ def _stub_run_embed(monkeypatch, work):
         def __init__(self, *a, **k): pass
         def get_collections(self): return None
 
-    monkeypatch.setattr("carta.embed.pipeline.migrate_sidecars", lambda *a, **k: None)
-    monkeypatch.setattr("carta.embed.pipeline._heal_sidecar_current_paths", lambda *a, **k: None)
-    monkeypatch.setattr("carta.embed.pipeline.detect_orphaned_sidecars", lambda *a, **k: [])
-    monkeypatch.setattr("carta.embed.pipeline.discover_pending_files", lambda *a, **k: work)
-    monkeypatch.setattr("carta.embed.pipeline.scan_staleness", lambda *a, **k: [])
-    monkeypatch.setattr("carta.embed.pipeline.ensure_collection", lambda *a, **k: None)
-    monkeypatch.setattr("carta.embed.pipeline.QdrantClient", _FakeClient)
-    monkeypatch.setattr("carta.embed.pipeline._resolve_perf_log_path", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.orchestrator.migrate_sidecars", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.orchestrator._heal_sidecar_current_paths", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.orchestrator.detect_orphaned_sidecars", lambda *a, **k: [])
+    monkeypatch.setattr("carta.embed.orchestrator.discover_pending_files", lambda *a, **k: work)
+    monkeypatch.setattr("carta.embed.orchestrator.scan_staleness", lambda *a, **k: [])
+    monkeypatch.setattr("carta.embed.orchestrator.ensure_collection", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.orchestrator.QdrantClient", _FakeClient)
+    monkeypatch.setattr("carta.embed.orchestrator._resolve_perf_log_path", lambda *a, **k: None)
 
 
 def test_run_embed_waits_for_timed_out_worker_to_stop(tmp_path, monkeypatch):
     """run_embed must not return (and so the caller must not drop the embed
     lock) while an abandoned worker is still running."""
-    import carta.embed.pipeline
+    import carta.embed.orchestrator
 
     (tmp_path / ".carta").mkdir()
     f = _md(tmp_path)
@@ -128,8 +128,8 @@ def test_run_embed_waits_for_timed_out_worker_to_stop(tmp_path, monkeypatch):
         seen["stopped_at"] = time.monotonic()
         raise EmbedCancelled()
 
-    monkeypatch.setattr("carta.embed.pipeline._embed_one_file", slow_worker)
-    summary = carta.embed.pipeline.run_embed(tmp_path, _cfg(file_timeout_s=0.05))
+    monkeypatch.setattr("carta.embed.orchestrator._embed_one_file", slow_worker)
+    summary = carta.embed.orchestrator.run_embed(tmp_path, _cfg(file_timeout_s=0.05))
     returned_at = time.monotonic()
     assert summary["timed_out"] == ["widget.md"]
     assert seen.get("cancel_seen") is True
@@ -141,7 +141,7 @@ def test_late_worker_cannot_write_into_next_files_result(tmp_path, monkeypatch, 
     """A timed-out worker that finishes while the NEXT file is embedding must
     write only to its own result holder: the next file must not be recorded as
     an error (or a cancel) it never raised."""
-    import carta.embed.pipeline
+    import carta.embed.orchestrator
 
     (tmp_path / ".carta").mkdir()
     docs = tmp_path / "docs"
@@ -174,8 +174,8 @@ def test_late_worker_cannot_write_into_next_files_result(tmp_path, monkeypatch, 
         time.sleep(0.1)                 # let A's late write land first
         return 1, {"status": "embedded"}
 
-    monkeypatch.setattr("carta.embed.pipeline._embed_one_file", fake)
-    summary = carta.embed.pipeline.run_embed(tmp_path, _cfg(file_timeout_s=0.5))
+    monkeypatch.setattr("carta.embed.orchestrator._embed_one_file", fake)
+    summary = carta.embed.orchestrator.run_embed(tmp_path, _cfg(file_timeout_s=0.5))
     assert summary["timed_out"] == ["alpha.md"]
     assert summary["errors"] == []
     assert summary["embedded"] == 1
@@ -184,7 +184,7 @@ def test_late_worker_cannot_write_into_next_files_result(tmp_path, monkeypatch, 
 def test_run_embed_join_is_bounded_when_a_worker_hangs(tmp_path, monkeypatch):
     """One worker stuck in a call that never returns must not block the run
     forever: run_embed waits at most the cancel grace, then reports it."""
-    import carta.embed.pipeline
+    import carta.embed.orchestrator
 
     (tmp_path / ".carta").mkdir()
     f = _md(tmp_path)
@@ -198,12 +198,12 @@ def test_run_embed_join_is_bounded_when_a_worker_hangs(tmp_path, monkeypatch):
         release.wait(30)                # a stuck Ollama/vision call
         raise EmbedCancelled()
 
-    monkeypatch.setattr("carta.embed.pipeline._embed_one_file", hung)
-    monkeypatch.setattr("carta.embed.pipeline.UPSERT_CLIENT_TIMEOUT_S", 0.1)
-    monkeypatch.setattr("carta.embed.pipeline.CANCEL_GRACE_MARGIN_S", 0.1)
+    monkeypatch.setattr("carta.embed.orchestrator._embed_one_file", hung)
+    monkeypatch.setattr("carta.embed.orchestrator.UPSERT_CLIENT_TIMEOUT_S", 0.1)
+    monkeypatch.setattr("carta.embed.orchestrator.CANCEL_GRACE_MARGIN_S", 0.1)
     t0 = time.monotonic()
     try:
-        summary = carta.embed.pipeline.run_embed(
+        summary = carta.embed.orchestrator.run_embed(
             tmp_path, _cfg(file_timeout_s=0.05, cancel_grace_s=0.3))
         took = time.monotonic() - t0
     finally:
@@ -214,14 +214,14 @@ def test_run_embed_join_is_bounded_when_a_worker_hangs(tmp_path, monkeypatch):
 
 
 def test_cancel_grace_defaults_cover_an_in_flight_qdrant_write():
-    import carta.embed.pipeline
+    import carta.embed.orchestrator
     from carta.embed.embed import UPSERT_CLIENT_TIMEOUT_S
 
-    assert carta.embed.pipeline._cancel_grace_s(_cfg()) > UPSERT_CLIENT_TIMEOUT_S
+    assert carta.embed.orchestrator._cancel_grace_s(_cfg()) > UPSERT_CLIENT_TIMEOUT_S
     # A configured grace can lengthen the wait, never cut it below the bound
     # on one Qdrant request already in flight.
-    assert carta.embed.pipeline._cancel_grace_s(_cfg(cancel_grace_s=2)) > UPSERT_CLIENT_TIMEOUT_S
-    assert carta.embed.pipeline._cancel_grace_s(_cfg(cancel_grace_s=500)) == 500
+    assert carta.embed.orchestrator._cancel_grace_s(_cfg(cancel_grace_s=2)) > UPSERT_CLIENT_TIMEOUT_S
+    assert carta.embed.orchestrator._cancel_grace_s(_cfg(cancel_grace_s=500)) == 500
 
 
 def test_delete_other_points_checks_cancel_before_each_attempt():
@@ -248,29 +248,29 @@ def test_delete_other_points_checks_cancel_before_each_attempt():
 
 
 def test_visual_orphan_sweep_is_cancellable():
-    import carta.embed.pipeline
+    import carta.embed.file_embed
 
     ev = threading.Event()
     ev.set()
     client = Mock()
     with pytest.raises(EmbedCancelled):
-        carta.embed.pipeline._delete_visual_orphans(client, _cfg(), "docs/invented.pdf", [1],
+        carta.embed.file_embed._delete_visual_orphans(client, _cfg(), "docs/invented.pdf", [1],
                                         cancel_event=ev)
     client.delete.assert_not_called()
 
 
 def test_embed_one_file_sweep_receives_the_cancel_event(tmp_path, monkeypatch):
-    import carta.embed.pipeline
+    import carta.embed.file_embed
 
     f = _md(tmp_path)
     ev = threading.Event()
     seen = {}
-    monkeypatch.setattr("carta.embed.pipeline.upsert_chunks",
+    monkeypatch.setattr("carta.embed.file_embed.upsert_chunks",
                         lambda chunks, cfg, client=None, cancel_event=None, **kw:
                         len([c for c in chunks if (c.get("text") or "").strip()]))
-    monkeypatch.setattr("carta.embed.pipeline.delete_other_points",
+    monkeypatch.setattr("carta.embed.file_embed.delete_other_points",
                         lambda *a, **kw: seen.update(kw))
-    carta.embed.pipeline._embed_one_file(f, {"slug": "widget", "doc_type": "guide"}, _cfg(),
+    carta.embed.file_embed._embed_one_file(f, {"slug": "widget", "doc_type": "guide"}, _cfg(),
                              Mock(), tmp_path, 400, 0.15, cancel_event=ev)
     assert seen.get("cancel_event") is ev
 
@@ -319,7 +319,7 @@ def test_vision_router_writes_no_checkpoint_once_cancelled(tmp_path, monkeypatch
 
 
 def test_colpali_writes_no_page_cache_once_cancelled(tmp_path, monkeypatch):
-    import carta.embed.pipeline
+    import carta.embed.file_embed
     from carta.embed import colpali
 
     pdf = tmp_path / "docs" / "invented.pdf"
@@ -340,7 +340,7 @@ def test_colpali_writes_no_page_cache_once_cancelled(tmp_path, monkeypatch):
     monkeypatch.setattr(colpali, "is_colpali_available", lambda: True)
     monkeypatch.setattr(colpali, "ColPaliEmbedder", FakeEmbedder)
     with pytest.raises(EmbedCancelled):
-        carta.embed.pipeline._embed_visual_pages_colpali(
+        carta.embed.file_embed._embed_visual_pages_colpali(
             pdf, {"slug": "invented"}, _cfg(), Mock(), tmp_path, cancel_event=ev)
     assert saved == []
 
@@ -350,7 +350,7 @@ def test_colpali_writes_no_page_cache_once_cancelled(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_update_sidecar_refuses_to_overwrite_unreadable_sidecar(tmp_path):
-    from carta.embed.pipeline import _update_sidecar
+    from carta.embed.sidecar_updates import _update_sidecar
     from carta.embed.sidecar_io import SidecarUnreadable
 
     sc = tmp_path / "a.embed-meta.yaml"
@@ -363,7 +363,7 @@ def test_update_sidecar_refuses_to_overwrite_unreadable_sidecar(tmp_path):
 
 
 def test_update_sidecar_creates_missing_sidecar(tmp_path):
-    from carta.embed.pipeline import _update_sidecar
+    from carta.embed.sidecar_updates import _update_sidecar
 
     sc = tmp_path / "a.embed-meta.yaml"
     _update_sidecar(sc, {"status": "pending"})
@@ -371,7 +371,7 @@ def test_update_sidecar_creates_missing_sidecar(tmp_path):
 
 
 def test_update_sidecar_merges_and_keeps_existing_fields(tmp_path):
-    from carta.embed.pipeline import _update_sidecar
+    from carta.embed.sidecar_updates import _update_sidecar
 
     sc = tmp_path / "a.embed-meta.yaml"
     sc.write_text(yaml.dump({"sidecar_id": "abc", "current_path": "docs/a.md",
@@ -385,7 +385,7 @@ def test_update_sidecar_merges_and_keeps_existing_fields(tmp_path):
 def test_sidecar_write_failure_leaves_previous_file_intact(tmp_path, monkeypatch):
     """A crash mid-dump must not leave a truncated sidecar (or a temp file)."""
     from carta.embed import sidecar_io
-    from carta.embed.pipeline import _update_sidecar
+    from carta.embed.sidecar_updates import _update_sidecar
 
     sc = tmp_path / "a.embed-meta.yaml"
     original = yaml.dump({"sidecar_id": "abc", "current_path": "docs/a.md"})
@@ -447,7 +447,7 @@ def test_flag_file_refuses_to_replace_unreadable_sidecar(tmp_path):
 
 def test_run_embed_reports_unreadable_sidecar_and_continues(tmp_path, monkeypatch):
     """The per-file sidecar write refusing must not abort the whole run."""
-    import carta.embed.pipeline
+    import carta.embed.orchestrator
 
     (tmp_path / ".carta").mkdir()
     f = _md(tmp_path)
@@ -456,9 +456,9 @@ def test_run_embed_reports_unreadable_sidecar_and_continues(tmp_path, monkeypatc
     sc.write_text("current_path: [docs/widget.md\n")
     work = [{"file_path": f, "sidecar_path": sc, "slug": "widget", "doc_type": "guide"}]
     _stub_run_embed(monkeypatch, work)
-    monkeypatch.setattr("carta.embed.pipeline._embed_one_file",
+    monkeypatch.setattr("carta.embed.orchestrator._embed_one_file",
                         lambda *a, **k: (1, {"status": "embedded"}))
-    summary = carta.embed.pipeline.run_embed(tmp_path, _cfg())
+    summary = carta.embed.orchestrator.run_embed(tmp_path, _cfg())
     assert summary["embedded"] == 0
     assert any(str(sc) in e for e in summary["errors"])
     assert sc.read_text() == "current_path: [docs/widget.md\n"

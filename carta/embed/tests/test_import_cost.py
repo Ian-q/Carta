@@ -26,6 +26,11 @@ import sys
 import pytest
 
 
+def _is_colpali(module: str) -> bool:
+    """True for carta.embed.colpali (and anything under it), not colpali_scope."""
+    return module == "carta.embed.colpali" or module.startswith("carta.embed.colpali.")
+
+
 def _module_level_colpali_imports(module_name: str) -> list[tuple[int, str]]:
     """Return (lineno, imported_name) for every MODULE-LEVEL colpali import.
 
@@ -38,22 +43,29 @@ def _module_level_colpali_imports(module_name: str) -> list[tuple[int, str]]:
 
     offenders: list[tuple[int, str]] = []
     for node in tree.body:
-        if isinstance(node, ast.ImportFrom) and node.module and "colpali" in node.module:
+        if isinstance(node, ast.ImportFrom) and node.module and _is_colpali(node.module):
             offenders.append((node.lineno, node.module))
         elif isinstance(node, ast.Import):
             for alias in node.names:
-                if "colpali" in alias.name:
+                if _is_colpali(alias.name):
                     offenders.append((node.lineno, alias.name))
     return offenders
 
 
 # The modules the hook loads to run a search, plus the embed pipeline's
-# compatibility module (which re-exports run_search).
+# compatibility module (which re-exports run_search) and every module it imports.
 _HOOK_PATH_MODULES = [
     "carta.search.search",
     "carta.search.hybrid",
     "carta.search.focus",
     "carta.embed.pipeline",
+    "carta.embed.orchestrator",
+    "carta.embed.file_embed",
+    "carta.embed.visual_drain",
+    "carta.embed.discovery",
+    "carta.embed.sidecar_updates",
+    "carta.embed.colpali_scope",
+    "carta.embed.perf",
 ]
 
 
@@ -97,6 +109,9 @@ def test_no_monkeypatch_targets_a_missing_module_attribute():
         "search": "carta.search.search",
         "hybrid": "carta.search.hybrid",
         "focus": "carta.search.focus",
+        "orchestrator": "carta.embed.orchestrator",
+        "file_embed": "carta.embed.file_embed",
+        "visual_drain": "carta.embed.visual_drain",
         "embed": "carta.embed.embed",
         "hook": "carta.hook.hook",
         "scoped": "carta.search.scoped",
