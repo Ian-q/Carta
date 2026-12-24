@@ -320,11 +320,12 @@ wants, not what you agreed to: a cloned repo could set `sessions.enabled: true` 
    two URLs. If the config later names a different Qdrant or Ollama, the approval no longer
    counts until you run `carta sessions approve` again, and an index run started by a hook
    re-checks against the config it actually loads, so an edit made while it waits cannot
-   redirect it. `carta sessions approve --revoke` withdraws it. A URL the prompt could not show
-   faithfully (control or non-ASCII characters, backslashes, `user@` userinfo, a `#fragment`,
-   an unusual host, port 0, or anything but `http(s)://host`) is refused rather than approved.
-   The prompt shows `scheme://host:port` with the port the client will really use: a Qdrant URL
-   without a port means 6333, an Ollama URL without one means 80/443.
+   redirect it. `carta sessions approve --revoke` withdraws it. Only bare origins can be approved
+   (`http(s)://host[:port]`, at most a trailing `/`): a path, query, fragment, `user@`,
+   backslash, `%`, control or non-ASCII character, or an unusual host is refused. The prompt
+   shows the origin with the port the client really uses (a Qdrant URL without a port means
+   6333, an Ollama URL without one means 80/443), and hook-started indexing connects to that
+   stored origin rather than to the config string.
 
 Without both, the hooks index nothing and contact nothing; the SessionStart hook prints one line
 saying how to approve. The SessionStart catch-up looks back at most 14 days (less if

@@ -73,22 +73,21 @@ def _default_port(service: str, scheme: str) -> int:
 
 
 def _check_url(name: str, raw, service: str = OLLAMA) -> str:
-    """``raw`` in canonical form, or ``EndpointError``.
+    """``raw`` as a canonical bare origin ``scheme://host:port``, or ``EndpointError``.
 
     The approval prompt shows these URLs to a person who decides on what they see,
-    and the URL comes from a file the repository's author wrote. So anything that
-    could make the text shown, or the host checked, differ from the endpoint used
-    is refused: control or non-printable characters (terminal escapes, newlines,
-    bidi overrides), any whitespace or non-ASCII (look-alike hosts), backslashes,
-    userinfo (``trusted@evil``), a fragment, a host outside ``[A-Za-z0-9.-]`` (or a
-    bracketed IPv6 literal without a zone), port 0, anything but http(s), and any
-    URL that urllib3's parser (the one qdrant-client and requests use) reads with a
-    different scheme, host or port than ``urllib.parse``.
-
-    Canonical form: ``scheme://host:port`` with the port the consumer would use
-    made explicit (``service``: Qdrant defaults to 6333, Ollama to the scheme's
-    port), then the path and query, no trailing slash. Approval equality compares
-    this form, so ``http://h`` and ``http://h:6333`` are one Qdrant endpoint.
+    and the URL comes from a file the repository's author wrote. Every parser
+    quirk between this check and the HTTP clients is a way to approve one host and
+    reach another (e.g. qdrant-client urljoins ``http://ok:6333//evil:6333/x`` to
+    ``evil``). So only a bare origin is accepted: ``scheme://host[:port]`` with at
+    most one trailing ``/``, and no path, query, fragment, userinfo, backslash or
+    ``%``; a host in ``[A-Za-z0-9.-]`` or a bracketed IPv6 literal; port not 0; no
+    whitespace, control, non-printable or non-ASCII characters; http(s) only; and
+    urllib3's ``parse_url`` (what qdrant-client and requests use) must agree on
+    scheme, host and port. The port each consumer uses when none is given is made
+    explicit (Qdrant 6333, Ollama the scheme's), so ``http://h`` and
+    ``http://h:6333`` are one Qdrant endpoint. Hook-started indexing then talks to
+    this canonical origin, not to the config string (``check_bound``).
     """
     import ipaddress
     from urllib.parse import urlsplit
@@ -97,18 +96,27 @@ def _check_url(name: str, raw, service: str = OLLAMA) -> str:
     if any(not (33 <= ord(ch) <= 126) for ch in raw.strip()):
         raise EndpointError(f"{name} contains whitespace, control, non-printable or "
                             f"non-ASCII characters: {raw!r}")
-    url = _norm(raw)
+    url = raw.strip()
+    if url.endswith("/"):
+        url = url[:-1]                  # one trailing slash, no more
     if "\\" in url:
         raise EndpointError(f"{name} must not contain a backslash: {raw!r}")
     if "@" in url:
         raise EndpointError(f"{name} must not carry userinfo (user@host): {raw!r}")
     if "#" in url:
         raise EndpointError(f"{name} must not carry a fragment (#...): {raw!r}")
+    if "?" in url:
+        raise EndpointError(f"{name} must not carry a query (?...): {raw!r}")
+    if "%" in url:
+        raise EndpointError(f"{name} must not contain '%': {raw!r}")
     try:
         parts = urlsplit(url)
         port = parts.port               # raises on a malformed port
     except ValueError as e:
         raise EndpointError(f"{name} is not a valid URL ({e}): {raw!r}") from None
+    if parts.path or parts.query or parts.fragment:
+        raise EndpointError(f"{name} must be a bare origin (scheme://host[:port]) with "
+                            f"no path: {raw!r}")
     if parts.scheme not in ("http", "https"):
         raise EndpointError(f"{name} must be an http:// or https:// URL: {raw!r}")
     host = parts.hostname or ""
@@ -141,8 +149,7 @@ def _check_url(name: str, raw, service: str = OLLAMA) -> str:
         raise EndpointError(f"{name} parses differently in the HTTP client: {raw!r}")
     if port is None:
         port = _default_port(service, parts.scheme)
-    canon = f"{parts.scheme}://{shown_host}:{port}{parts.path.rstrip('/')}"
-    return canon + (f"?{parts.query}" if parts.query else "")
+    return f"{parts.scheme}://{shown_host}:{port}"
 
 
 def endpoints(cfg: dict) -> dict:
@@ -241,21 +248,37 @@ def approved_at(cfg: dict, repo_root: Path | str) -> float | None:
     return float(rec["approved_at"]) if state == APPROVED else None
 
 
-def check_bound(cfg: dict, repo_root: Path | str, expected: tuple[str, str]) -> str | None:
-    """For the index run a hook started: ``None`` when ``cfg`` (the config this
-    process loaded and will index with) is approved AND names exactly the
-    endpoints ``expected`` (those the hook approved before spawning it); else why
-    not. Binds the consent check to the config actually used, so a config edited
-    between the hook's check and this run cannot redirect the upload."""
+def check_bound(cfg: dict, repo_root: Path | str,
+                expected: tuple[str, str]) -> tuple[dict | None, str | None]:
+    """For an index run a hook started: ``(cfg_to_index_with, None)`` when ``cfg``
+    (the config this process just loaded) is approved and names exactly the
+    endpoints ``expected`` (those the hook checked before spawning it), else
+    ``(None, why)``.
+
+    The returned config is a copy whose ``qdrant_url`` and Ollama URLs are the
+    canonical origins stored in the approval, not the repository's strings: the
+    repository config is only compared with the approval, so no difference between
+    this validator and an HTTP client's URL parser can send data elsewhere.
+    """
+    import copy
     try:
         cur = endpoints(cfg)
     except EndpointError as e:
-        return str(e)
+        return None, str(e)
     if (cur["qdrant"], cur["ollama"]) != tuple(expected):
-        return "the project's endpoints changed after the hook checked its approval"
-    if approved_at(cfg, repo_root) is None:
-        return "automatic session indexing is not approved for this project's endpoints"
-    return None
+        return None, "the project's endpoints changed after the hook checked its approval"
+    try:
+        state, rec = status(cfg, repo_root)
+    except Exception as e:
+        return None, str(e)
+    if state != APPROVED or (rec["qdrant"], rec["ollama"]) != tuple(expected):
+        return None, "automatic session indexing is not approved for this project's endpoints"
+    bound = copy.deepcopy(cfg)
+    bound["qdrant_url"] = rec["qdrant"]
+    embed = bound.setdefault("embed", {})
+    # Both Ollama keys (written, not read: see carta.config's URL helpers).
+    embed.update({"ollama_url": rec["ollama"], "ingest_ollama_url": rec["ollama"]})
+    return bound, None
 
 
 def approve(cfg: dict, repo_root: Path | str, *, now: float | None = None) -> dict:

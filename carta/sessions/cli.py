@@ -162,10 +162,10 @@ def _cmd_approve(args) -> None:
     print(f"Project:  {shown_key}")
     print("Session transcripts of this project (your prompts, the assistant's final "
           "replies, files and commits named) will be embedded and stored at:")
-    print(f"  Qdrant: {consent.origin(ep['qdrant'], consent.QDRANT)}")
-    print(f"          full URL: {consent.safe_text(ep['qdrant'])}")
-    print(f"  Ollama: {consent.origin(ep['ollama'], consent.OLLAMA)}")
-    print(f"          full URL: {consent.safe_text(ep['ollama'])}")
+    print(f"  Qdrant: {ep['qdrant']}")
+    print(f"  Ollama: {ep['ollama']}")
+    print("Automatic indexing connects to exactly these origins (the config is only "
+          "compared with them).")
     if not sessions_auto_enabled(cfg):
         print("Note: sessions.enabled is not true in this project's config, so the hooks "
               "stay off until it is.")
@@ -251,12 +251,14 @@ def _cmd_index(args) -> None:
     from carta.sessions import consent
     expected = getattr(args, "approved_endpoints", None)
     if expected is not None:
-        # Started by a hook: the consent check and the upload use this one cfg.
-        why = consent.check_bound(cfg, repo_root, tuple(expected))
-        if why:
+        # Started by a hook: check the config just loaded against the approval, then
+        # index with the approved origins themselves.
+        bound, why = consent.check_bound(cfg, repo_root, tuple(expected))
+        if bound is None:
             print(f"Refused: {why}. Nothing indexed (run `carta sessions approve`).",
                   file=sys.stderr)
             sys.exit(1)
+        cfg = bound                     # talk to the approved origins, not config strings
     if not args.dry_run:
         print(f"Sessions index destination: Qdrant {consent.show(cfg.get('qdrant_url'), consent.QDRANT)}, "
               f"Ollama {consent.show(ingest_ollama_url(cfg), consent.OLLAMA)}", file=sys.stderr, flush=True)

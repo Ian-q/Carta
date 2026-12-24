@@ -440,6 +440,13 @@ def test_index_with_approved_endpoints_refuses_unless_bound(project, monkeypatch
     "http://local_host:6333",                                # outside [A-Za-z0-9.-]
     "http://[fe80::1%25en0]:6333",                           # IPv6 zone
     "http://[not-ipv6]:6333",
+    "http://localhost:6333//evil.example:6333/x",            # qdrant-client urljoin -> evil
+    "http://localhost:6333/x/..//evil.example:6333/y",
+    "http://localhost:6333/prefix",                          # any path
+    "http://localhost:6333//",
+    "http://localhost:6333?x=1",                             # query
+    "http://localhost:6333/?api-key=1",
+    "http://user@localhost:6333",
 ])
 def test_unapprovable_endpoints_are_refused(url):
     with pytest.raises(consent.EndpointError):
@@ -490,13 +497,13 @@ def test_cli_approve_refuses_a_spoofing_url(project, monkeypatch, capsys):
     assert consent.status(_load(project), project["root"])[0] == consent.MISSING
 
 
-def test_cli_approve_shows_the_origin_and_escapes_the_full_url(project, monkeypatch, capsys):
-    _rewrite(project, qdrant_url="https://qdrant.example/some/path")
+def test_cli_approve_shows_the_canonical_origin(project, monkeypatch, capsys):
+    _rewrite(project, qdrant_url="https://qdrant.example/")
     monkeypatch.chdir(project["root"])
     _main(["sessions", "approve", "--yes"], monkeypatch)
-    out = capsys.readouterr().out
-    assert "Qdrant: https://qdrant.example:6333" in out
-    assert "full URL: https://qdrant.example:6333/some/path" in out
+    assert "Qdrant: https://qdrant.example:6333\n" in capsys.readouterr().out
+    rec = consent.load_approvals()[consent.project_key(project["root"])]
+    assert rec["qdrant"] == "https://qdrant.example:6333"
 
 
 def test_approval_does_not_cover_a_config_turned_unapprovable(project):
@@ -512,3 +519,40 @@ def test_manual_index_escapes_the_destination(project, monkeypatch, recorded_ind
     _main(["sessions", "index", "--session", str(project["transcript"])], monkeypatch)
     err = capsys.readouterr().err
     assert "\x1b" not in err and "(invalid)" in err
+
+
+# ---------------------------------------------------------------------------
+# Hook-started indexing talks to the approved origin, not the config string
+# ---------------------------------------------------------------------------
+
+def test_bound_index_uses_the_approved_origins(project, monkeypatch, recorded_index):
+    _rewrite(project, qdrant_url="http://127.0.0.1/", ingest_ollama_url="http://127.0.0.1")
+    _approve(project)
+    monkeypatch.chdir(project["root"])
+    assert hk.index_locked(str(project["transcript"]), run=hk._default_index) == 0
+    (cfg,) = recorded_index
+    assert cfg["qdrant_url"] == "http://127.0.0.1:6333"
+    from carta.config import ingest_ollama_url, query_ollama_url
+    assert ingest_ollama_url(cfg) == query_ollama_url(cfg) == "http://127.0.0.1:80"
+
+
+def test_the_hook_built_qdrant_client_gets_exactly_the_approved_origin(project, monkeypatch):
+    """End to end through run_index: the client factory sees the stored origin."""
+    _rewrite(project, qdrant_url="http://127.0.0.1")
+    rec = _approve(project)
+    monkeypatch.chdir(project["root"])
+    seen = []
+
+    def factory(*, url, timeout):
+        seen.append(url)
+        raise RuntimeError("stop here")
+    monkeypatch.setattr("carta.sessions.index.make_client", factory)
+    assert hk.index_locked(str(project["transcript"]), run=hk._default_index) == 1
+    assert seen == [rec["qdrant"]] == ["http://127.0.0.1:6333"]
+    from qdrant_client import QdrantClient
+    assert QdrantClient(url=seen[0], timeout=1)._client.rest_uri == "http://127.0.0.1:6333"
+
+
+def test_ollama_portless_default(project):
+    _rewrite(project, ingest_ollama_url="https://gpu.example/")
+    assert consent.endpoints(_load(project))["ollama"] == "https://gpu.example:443"

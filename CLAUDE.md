@@ -238,10 +238,11 @@ checkout and recording the Qdrant URL, the session-embedding Ollama URL (`ingest
 the time (`carta/sessions/consent.py`). The children bind the check to the config they index
 with: they run `carta sessions index --session <t> --approved-endpoints <qdrant> <ollama>`
 (hidden flag), which reloads the config and refuses unless it is approved for exactly those, and
-the catch-up re-checks before every transcript. Endpoints with control/non-ASCII characters,
-backslashes, userinfo, a fragment, a host outside `[A-Za-z0-9.-]` (or bracketed IPv6), port 0, no
-http(s) host, or that urllib3 parses differently cannot be approved; approval compares a canonical
-form with the port each client really uses (Qdrant 6333, Ollama the scheme's). An endpoint change voids it; the catch-up never indexes
+the catch-up re-checks before every transcript. Session endpoints must be bare origins
+(`scheme://host[:port]`; no path, query, fragment, userinfo, backslash or `%`; strict host;
+urllib3 must parse it the same), stored canonically with the port each client uses (Qdrant 6333,
+Ollama the scheme's), and the hook-started index run connects to the **stored** origins, only
+comparing the config with them. An endpoint change voids it; the catch-up never indexes
 transcripts modified before the approval. Unapproved, the hooks contact nothing and SessionStart
 prints one line saying how to approve. `carta sessions index` run by hand is not gated (it prints
 the destination); `carta doctor` shows the approval.
