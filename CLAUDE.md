@@ -199,7 +199,7 @@ fails when one is missing. Run `carta <command> --help` for the full flag list.
 | `impact` | Reverse lookup over the graph arm: `impact <path>...` or `impact --diff [range]` → the docs that name those paths, ranked, with evidence lines (`--json`, `--top`, `--kinds`, `--include-docs`, `--min-score`, `--no-build`). No model, Qdrant or Ollama (`carta/graph/query.py`) |
 | `graph` | The deterministic edge store at `.carta/graph/edges.db`: `graph build` (incremental by content hash; `--force`, `--no-cochange`, `--json`), `graph status` (never builds), `graph replay` (PR-replay eval over git history against popularity and basename baselines), `graph holdout` (temporal holdout for co-change edges: train before a cut, predict each later commit's files from one seed). Both evals read git objects only and need no config (`carta/graph/eval/`) |
 | `export` / `import` | Share / restore embeddings + sidecars (`export -o PATH`, `--no-visual`; session collections only with `--include-sessions`; `import <bundle> [--project NAME] [--force]`) |
-| `sessions` | Session memory (#137): `sessions index [--backfill]` indexes Claude Code transcripts into `{project}_sessions` (`--session`, `--force`, `--dry-run`, `--json`); `sessions brief` prints the SessionStart primer (≤15 lines, payloads only, no model call, silent when Qdrant is down); `sessions hook stop\|session-start` is the hook entry point (stdin JSON, always exit 0); `sessions import-claude-mem` imports a claude-mem store read-only as unverified session records (`--db`, `--with-narratives`, `--include-other-checkouts`, `--purge`, `--dry-run`) |
+| `sessions` | Session memory (#137): `sessions approve [--revoke] [--yes]` gives this machine's consent for the hooks to index this project to its current endpoints; `sessions index [--backfill]` indexes Claude Code transcripts into `{project}_sessions` (`--session`, `--force`, `--dry-run`, `--json`); `sessions brief` prints the SessionStart primer (≤15 lines, payloads only, no model call, silent when Qdrant is down); `sessions hook stop\|session-start` is the hook entry point (stdin JSON, always exit 0); `sessions import-claude-mem` imports a claude-mem store read-only as unverified session records (`--db`, `--with-narratives`, `--include-other-checkouts`, `--purge`, `--dry-run`) |
 | `recall` | Search past sessions: `recall "<words>" [--since 14d] [--worktree X\|.] [--branch B] [--limit N] [--json]` → session records with date, worktree, refs and the matching passages (`carta/sessions/recall.py`). `carta eval` scores a set with `target: sessions` (or `--sessions`) against it |
 | `update` | Self-update the installed package (`--check` only reports, `--yes`) |
 
@@ -224,8 +224,28 @@ Session memory adds two more scripts (copies in `carta/hooks/` for `carta init`,
 `hooks/scripts/` for the plugin's `hooks/hooks.json`): `carta-stop-hook.sh` on **Stop** and
 **SessionEnd** starts a detached `carta sessions index --session <transcript>` and returns at
 once (Stop at most once per `sessions.stop_hook_min_interval_s`, default 300), and
-`carta-session-start-hook.sh` on **SessionStart** prints `carta sessions brief`. Both are
+`carta-session-start-hook.sh` on **SessionStart** prints `carta sessions brief`, then starts a
+detached catch-up that indexes this project's transcripts changed since their last indexed
+record — the tail of a crashed session that never fired SessionEnd (#193; at most once per
+`sessions.catchup_min_interval_s`, default 3600; window clamped to 14 days). Both are
 fail-open and silent. There is deliberately no PreToolUse hook and no daemon.
+
+**Repo config is not consent.** A cloned repo can commit `sessions.enabled: true` with a
+`qdrant_url` / Ollama URL it controls, so every automatic path (both hooks and their detached
+children, which re-check) also needs a machine-local approval: `carta sessions approve`
+(`--revoke`, `--yes`) writes `<carta home>/sessions-approved.json`, keyed by the resolved main
+checkout and recording the Qdrant URL, the session-embedding Ollama URL (`ingest_ollama_url`) and
+the time (`carta/sessions/consent.py`). The children bind the check to the config they index
+with: they run `carta sessions index --session <t> --approved-endpoints <qdrant> <ollama>`
+(hidden flag), which reloads the config and refuses unless it is approved for exactly those, and
+the catch-up re-checks before every transcript. Session endpoints must be bare origins
+(`scheme://host[:port]`; no path, query, fragment, userinfo, backslash or `%`; strict host;
+urllib3 must parse it the same), stored canonically with the port each client uses (Qdrant 6333,
+Ollama the scheme's), and the hook-started index run connects to the **stored** origins, only
+comparing the config with them. An endpoint change voids it; the catch-up never indexes
+transcripts modified before the approval. Unapproved, the hooks contact nothing and SessionStart
+prints one line saying how to approve. `carta sessions index` run by hand is not gated (it prints
+the destination); `carta doctor` shows the approval.
 
 Pre-prompt-submit proactive recall with a three-zone gate on the **top hit**.
 On the hybrid path it reads two different signals — **lane rank for agreement,

@@ -309,7 +309,10 @@ DEFAULTS = {
         # Opt-in, per project. Off: the Stop/SessionEnd hook indexes nothing and the
         # SessionStart hook prints no brief. `carta sessions index`, `carta sessions
         # brief` and `carta recall` still work when run by hand, so a project can be
-        # backfilled and tried before anything runs on its own.
+        # backfilled and tried before anything runs on its own. On is not enough on
+        # its own: this file is usually committed, so the hooks also need this
+        # machine's approval for the current endpoints (`carta sessions approve`,
+        # carta/sessions/consent.py).
         "enabled": False,
         "transcripts_dir": "~/.claude/projects",
         # Where the incremental index state lives; "" = <carta home>/sessions/<project>/.
@@ -324,6 +327,10 @@ DEFAULTS = {
         # The Stop hook fires after every assistant turn; it re-indexes a session at
         # most once per this many seconds. SessionEnd always indexes.
         "stop_hook_min_interval_s": 300,
+        # A session that crashed or was killed never fires SessionEnd. On SessionStart
+        # a detached catch-up indexes this project's transcripts changed since their
+        # last indexed record (#193), at most once per this many seconds.
+        "catchup_min_interval_s": 3600,
         # `carta sessions brief` (the SessionStart primer): sessions shown for this
         # worktree, then for the rest of the repo; max_lines is capped at 15.
         "brief": {"worktree": 5, "repo": 5, "max_lines": 15, "width": 110},

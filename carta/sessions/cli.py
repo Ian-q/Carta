@@ -5,6 +5,7 @@ added without touching the main dispatcher.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -13,7 +14,13 @@ from pathlib import Path
 def add_parser(sub) -> None:
     """Register ``sessions`` on the top-level subparsers."""
     p = sub.add_parser(
-        "sessions", help="Session memory: index Claude Code transcripts for recall")
+        "sessions", help="Session memory: index Claude Code transcripts for recall",
+        description="Session memory: index Claude Code transcripts for recall. The hooks "
+                    "index automatically only when the repo config sets "
+                    "sessions.enabled: true AND this machine approved the project and "
+                    "its endpoints with `carta sessions approve` (repo config alone is "
+                    "not consent: it could point at someone else's Qdrant). Commands run "
+                    "by hand are not gated.")
     ssub = p.add_subparsers(dest="sessions_action")
     ip = ssub.add_parser(
         "index", help="Index new or changed transcripts of this project into "
@@ -31,6 +38,10 @@ def add_parser(sub) -> None:
     ip.add_argument("--dry-run", action="store_true",
                     help="Build the records and list them; write nothing")
     ip.add_argument("--json", action="store_true", help="Print the summary as JSON")
+    # Internal, for the hooks' detached children: refuse unless the config this run
+    # loads is approved for exactly these endpoints (carta.sessions.consent.check_bound).
+    ip.add_argument("--approved-endpoints", nargs=2, metavar=("QDRANT", "OLLAMA"),
+                    default=None, help=argparse.SUPPRESS)
 
     bp = ssub.add_parser(
         "brief", help="Recent sessions of this worktree, then this repo (at most 15 lines; "
@@ -46,6 +57,14 @@ def add_parser(sub) -> None:
     hp.add_argument("event", choices=["stop", "session-start"],
                     help="stop: index the ended session in the background (Stop, "
                          "SessionEnd); session-start: print the brief")
+    ap = ssub.add_parser(
+        "approve", help="Allow the hooks to index this project's sessions automatically, "
+                        "to the Qdrant and Ollama its config names now (machine-local; "
+                        "a later endpoint change voids it)")
+    ap.add_argument("--revoke", action="store_true",
+                    help="Withdraw this project's approval")
+    ap.add_argument("--yes", "-y", action="store_true",
+                    help="Do not ask for confirmation")
     _add_import_claude_mem_parser(ssub)
     p.set_defaults(sessions_usage=p.format_usage())
 
@@ -103,6 +122,8 @@ def run(args) -> None:
         _cmd_index(args)
     elif action == "brief":
         _cmd_brief(args)
+    elif action == "approve":
+        _cmd_approve(args)
     elif action == "import-claude-mem":
         from carta.sessions.claude_mem import run_cli
         run_cli(args)
@@ -113,6 +134,56 @@ def run(args) -> None:
         print(getattr(args, "sessions_usage", "usage: carta sessions index"), end="",
               file=sys.stderr)
         sys.exit(1)
+
+
+def _cmd_approve(args) -> None:
+    """``carta sessions approve [--revoke] [--yes]``: record (or withdraw) this
+    machine's consent to automatic session indexing of this project."""
+    from carta.config import find_config, load_config, sessions_auto_enabled
+    from carta.sessions import consent
+
+    cfg_path = find_config()
+    cfg = load_config(cfg_path)
+    root = cfg_path.parent.parent
+    key = consent.project_key(root)
+    shown_key = consent.safe_text(key)
+    if args.revoke:
+        if consent.revoke(root):
+            print(f"Revoked automatic session indexing for {shown_key}.")
+        else:
+            print(f"No approval to revoke for {shown_key}.")
+        return
+
+    try:
+        ep = consent.endpoints(cfg)
+    except consent.EndpointError as e:
+        print(f"Error: cannot approve: {e}", file=sys.stderr)
+        sys.exit(1)
+    print(f"Project:  {shown_key}")
+    print("Session transcripts of this project (your prompts, the assistant's final "
+          "replies, files and commits named) will be embedded and stored at:")
+    print(f"  Qdrant: {ep['qdrant']}")
+    print(f"  Ollama: {ep['ollama']}")
+    print("Automatic indexing connects to exactly these origins (the config is only "
+          "compared with them).")
+    if not sessions_auto_enabled(cfg):
+        print("Note: sessions.enabled is not true in this project's config, so the hooks "
+              "stay off until it is.")
+    if not args.yes:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            print("Error: not a terminal; re-run with --yes to approve.", file=sys.stderr)
+            sys.exit(1)
+        try:
+            answer = input("Approve? [y/N]: ").strip().lower()
+        except (EOFError, OSError):
+            answer = ""
+        if answer not in ("y", "yes"):
+            print("Not approved.")
+            sys.exit(1)
+    consent.approve(cfg, root)
+    print(f"Approved. Recorded in {consent.approvals_path()}. Sessions modified before "
+          f"now are not caught up automatically; run `carta sessions index --backfill` "
+          f"for those.")
 
 
 def _cmd_brief(args) -> None:
@@ -176,6 +247,21 @@ def _cmd_index(args) -> None:
         print(f"Error: transcript not found: {session_file}", file=sys.stderr)
         sys.exit(1)
 
+    from carta.config import ingest_ollama_url
+    from carta.sessions import consent
+    expected = getattr(args, "approved_endpoints", None)
+    if expected is not None:
+        # Started by a hook: check the config just loaded against the approval, then
+        # index with the approved origins themselves.
+        bound, why = consent.check_bound(cfg, repo_root, tuple(expected))
+        if bound is None:
+            print(f"Refused: {why}. Nothing indexed (run `carta sessions approve`).",
+                  file=sys.stderr)
+            sys.exit(1)
+        cfg = bound                     # talk to the approved origins, not config strings
+    if not args.dry_run:
+        print(f"Sessions index destination: Qdrant {consent.show(cfg.get('qdrant_url'), consent.QDRANT)}, "
+              f"Ollama {consent.show(ingest_ollama_url(cfg), consent.OLLAMA)}", file=sys.stderr, flush=True)
     lock = state_path(cfg).parent / "index.lock"
     try:
         with embed_lock(lock):

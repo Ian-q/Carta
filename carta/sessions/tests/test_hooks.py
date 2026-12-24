@@ -21,6 +21,14 @@ SCRIPT_DIRS = [REPO / "carta" / "hooks", REPO / "hooks" / "scripts"]
 DEAD = "http://127.0.0.1:9"      # discard port: connection refused at once
 
 
+def _approve(root: Path, now: float = 1.0) -> None:
+    """This machine's consent (carta.sessions.consent), which the hooks need on top
+    of sessions.enabled; CARTA_HOME is a throwaway dir (conftest)."""
+    from carta.config import load_config
+    from carta.sessions import consent
+    consent.approve(load_config(root / ".carta" / "config.yaml"), root, now=now)
+
+
 @pytest.fixture
 def project(tmp_path):
     root = tmp_path / "widgets"
@@ -31,6 +39,7 @@ def project(tmp_path):
            "sessions": {"enabled": True, "state_dir": str(state),
                         "transcripts_dir": str(tmp_path / "t")}}
     (root / ".carta" / "config.yaml").write_text(yaml.safe_dump(cfg))
+    _approve(root)
     transcript = standard_session(str(root)).write(tmp_path / "t" / "x" / "sess-alpha.jsonl")
     return {"root": root, "state": state / "widgets", "transcript": transcript,
             "cfg_path": root / ".carta" / "config.yaml"}
@@ -89,7 +98,8 @@ def test_background_index_runs_under_the_project_lock(project, monkeypatch):
 
     assert hk.index_locked(str(project["transcript"]), run=fake_index) == 0
     assert seen == {"locked": True,
-                    "argv": ["sessions", "index", "--session", str(project["transcript"])]}
+                    "argv": ["sessions", "index", "--session", str(project["transcript"]),
+                             "--approved-endpoints", DEAD, DEAD]}
 
 
 def test_background_index_gives_up_when_the_lock_stays_held(project, monkeypatch):
@@ -306,6 +316,7 @@ def test_session_start_prints_the_brief(project, monkeypatch):
         seen.update(cwd=cwd, exclude=exclude_session)
         return ["Past sessions", "This worktree x:", "  2026-03-02  something"]
     monkeypatch.setattr("carta.sessions.brief.safe_brief", fake_brief)
+    monkeypatch.setattr(hk, "spawn_detached", lambda *a: None)   # the catch-up (#193)
     out = io.StringIO()
     hk.run_hook("session-start", io.StringIO(json.dumps(
         {"session_id": "s-now", "cwd": str(project["root"]), "source": "resume"})), out)
@@ -313,7 +324,8 @@ def test_session_start_prints_the_brief(project, monkeypatch):
     assert seen == {"cwd": str(project["root"]), "exclude": "s-now"}
 
 
-def test_session_start_with_qdrant_down_prints_nothing(project):
+def test_session_start_with_qdrant_down_prints_nothing(project, monkeypatch):
+    monkeypatch.setattr(hk, "spawn_detached", lambda *a: None)   # the catch-up (#193)
     out = io.StringIO()
     hk.run_hook("session-start", io.StringIO(json.dumps(
         {"session_id": "s", "cwd": str(project["root"])})), out)
