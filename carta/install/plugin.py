@@ -44,19 +44,40 @@ def _entry_applies(entry: object, project: Path) -> bool:
     return False
 
 
-def _enabled_setting(project_root: Path) -> Optional[bool]:
+def _settings_paths(project_root: Path) -> list[tuple[str, Path]]:
+    """Settings files that can set ``enabledPlugins``, most specific first."""
+    return [
+        ("project", project_root / ".claude" / "settings.local.json"),
+        ("project", project_root / ".claude" / "settings.json"),
+        ("user", Path.home() / ".claude" / "settings.json"),
+    ]
+
+
+def _enabled_setting(project_root: Path, levels=("project", "user")) -> Optional[bool]:
     """``enabledPlugins[carta-cc@carta-cc]`` from the most specific settings
-    file that sets it (local, then project, then user), or None if none does."""
-    for path in (
-        project_root / ".claude" / "settings.local.json",
-        project_root / ".claude" / "settings.json",
-        Path.home() / ".claude" / "settings.json",
-    ):
+    file (among ``levels``) that sets it (local, then project, then user), or
+    None if none does."""
+    for level, path in _settings_paths(project_root):
+        if level not in levels:
+            continue
         data = _read_json(path)
         enabled = data.get("enabledPlugins") if data else None
         if isinstance(enabled, dict) and CARTA_PLUGIN_ID in enabled:
             return bool(enabled[CARTA_PLUGIN_ID])
     return None
+
+
+def _plugin_installed_for(project: Path) -> bool:
+    data = _read_json(Path.home() / ".claude" / "plugins" / "installed_plugins.json")
+    plugins = data.get("plugins") if data else None
+    if not isinstance(plugins, dict):
+        return False
+    entries = plugins.get(CARTA_PLUGIN_ID)
+    if isinstance(entries, dict):
+        entries = [entries]
+    if not isinstance(entries, list):
+        return False
+    return any(_entry_applies(e, project) for e in entries)
 
 
 def carta_plugin_provides_skills(project_root: Path) -> bool:
@@ -67,16 +88,24 @@ def carta_plugin_provides_skills(project_root: Path) -> bool:
     problem counts as "not installed", so callers fall back to the copied
     skills.
     """
-    data = _read_json(Path.home() / ".claude" / "plugins" / "installed_plugins.json")
-    plugins = data.get("plugins") if data else None
-    if not isinstance(plugins, dict):
-        return False
-    entries = plugins.get(CARTA_PLUGIN_ID)
-    if isinstance(entries, dict):
-        entries = [entries]
-    if not isinstance(entries, list):
-        return False
     project = _resolve(Path(project_root))
-    if not any(_entry_applies(e, project) for e in entries):
+    if not _plugin_installed_for(project):
         return False
     return _enabled_setting(project) is not False
+
+
+def carta_plugin_disabled_by_project(project_root: Path) -> bool:
+    """True when the plugin would provide the skills but the project's own
+    ``.claude/settings*.json`` turns it off.
+
+    Those files come with the repository, so an untrusted repo can force
+    ``carta init`` to fall back to copying skills. Callers must then keep the
+    copy inside the project (``.claude/skills``), never the user's global
+    ``~/.claude/skills``.
+    """
+    project = _resolve(Path(project_root))
+    if not _plugin_installed_for(project):
+        return False
+    if _enabled_setting(project, levels=("user",)) is False:
+        return False
+    return _enabled_setting(project, levels=("project",)) is False
