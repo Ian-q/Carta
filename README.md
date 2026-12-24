@@ -239,6 +239,11 @@ last_reviewed: 2026-03-20
 
 ## Skills
 
+`carta init` copies the skills into `~/.claude/skills` (or `.claude/skills`) for pip/pipx/uvx
+installs. When the `carta-cc` plugin is installed it skips the copy, since the plugin already
+provides them as `/carta-cc:<name>`, and prints the `rm -r` command for any copies an earlier
+init left behind (it never deletes them itself).
+
 | Skill | What it does |
 |-------|-------------|
 | `/carta-init` | Bootstrap Carta in a new project (generates `.carta/config.yaml`) |
@@ -1012,7 +1017,8 @@ data-quality issues — no Ollama calls required:
   `.carta/sidecars/` that ended up under the main one, e.g.
   `.carta/sidecars/.worktrees/feature-x/.carta/sidecars/…`) and sidecars for lock/metadata
   files such as `~$book.xlsx`. Every reader already ignores them; `carta doctor --fix` moves
-  them to `.carta/quarantine/<timestamp>/`, keeping their paths. Nothing is deleted.
+  them to `.carta/quarantine/<timestamp>/`, keeping their paths. Nothing is deleted. Doctor warns
+  when `.carta/quarantine/` exists but is not git-ignored (`carta init` adds it to `.gitignore`).
 
 Findings are included in `carta doctor`'s JSON output alongside the existing environment checks.
 

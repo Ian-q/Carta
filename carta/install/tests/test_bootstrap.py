@@ -463,3 +463,88 @@ def test_update_gitignore_ignores_the_graph_edge_store(tmp_path):
     from carta.install.bootstrap import _update_gitignore
     _update_gitignore(tmp_path)
     assert ".carta/graph/" in (tmp_path / ".gitignore").read_text().splitlines()
+
+
+def test_update_gitignore_ignores_the_quarantine(tmp_path):
+    """`carta doctor --fix` moves junk sidecars to .carta/quarantine/ (#174):
+    a project that commits .carta/sidecars/ must not see them as untracked."""
+    (tmp_path / ".gitignore").write_text("node_modules/\n")
+    from carta.install.bootstrap import _update_gitignore
+    _update_gitignore(tmp_path)
+    assert ".carta/quarantine/" in (tmp_path / ".gitignore").read_text().splitlines()
+
+
+# ---------------------------------------------------------------------------
+# Skills: plugin users already have them (#176)
+# ---------------------------------------------------------------------------
+
+def _install_carta_plugin(home: Path) -> None:
+    plugins = home / ".claude" / "plugins"
+    plugins.mkdir(parents=True, exist_ok=True)
+    (plugins / "installed_plugins.json").write_text(json.dumps({
+        "version": 2,
+        "plugins": {"carta-cc@carta-cc": [{"installPath": "/nowhere", "version": "0.20.1"}]},
+    }))
+
+
+def _run_init(project, *, interactive):
+    from carta.install.bootstrap import run_bootstrap
+    with _mock_passing_preflight(), \
+         patch("carta.install.bootstrap._register_hooks"), \
+         patch("carta.install.bootstrap._create_qdrant_collections", return_value=True), \
+         patch("carta.install.bootstrap._is_interactive", return_value=interactive), \
+         patch("carta.install.bootstrap._prompt_skills_choice", return_value="G") as prompt:
+        run_bootstrap(project)
+    return prompt
+
+
+def test_carta_plugin_installed_detection(fake_home):
+    from carta.install.bootstrap import _carta_plugin_installed
+    assert _carta_plugin_installed() is False
+    (fake_home / ".claude/plugins").mkdir(parents=True)
+    (fake_home / ".claude/plugins/installed_plugins.json").write_text("{not json")
+    assert _carta_plugin_installed() is False
+    (fake_home / ".claude/plugins/installed_plugins.json").write_text(json.dumps({
+        "version": 2, "plugins": {"other@market": [{}]}}))
+    assert _carta_plugin_installed() is False
+    _install_carta_plugin(fake_home)
+    assert _carta_plugin_installed() is True
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+def test_init_skips_skill_copies_when_plugin_installed(fake_home, tmp_path, capsys, interactive):
+    _install_carta_plugin(fake_home)
+    project = tmp_path / "proj"
+    project.mkdir()
+    prompt = _run_init(project, interactive=interactive)
+    assert not (fake_home / ".claude" / "skills").exists()
+    assert not (project / ".claude" / "skills").exists()
+    assert not prompt.called
+    out = capsys.readouterr().out
+    assert "carta-cc plugin" in out and "skipp" in out.lower()
+
+
+def test_init_points_at_earlier_copies_without_deleting_them(fake_home, tmp_path, capsys):
+    _install_carta_plugin(fake_home)
+    project = tmp_path / "proj"
+    project.mkdir()
+    old_global = fake_home / ".claude" / "skills" / "doc-search" / "SKILL.md"
+    old_project = project / ".claude" / "skills" / "doc-audit" / "SKILL.md"
+    unrelated = fake_home / ".claude" / "skills" / "my-own-skill" / "SKILL.md"
+    for p in (old_global, old_project, unrelated):
+        p.parent.mkdir(parents=True)
+        p.write_text("old copy")
+    _run_init(project, interactive=False)
+    assert old_global.read_text() == "old copy"
+    assert old_project.read_text() == "old copy"
+    out = capsys.readouterr().out
+    assert f"rm -r {old_global.parent}" in out
+    assert f"rm -r {old_project.parent}" in out
+    assert "my-own-skill" not in out
+
+
+def test_init_still_copies_skills_without_plugin(fake_home, tmp_path):
+    project = tmp_path / "proj"
+    project.mkdir()
+    _run_init(project, interactive=False)
+    assert (fake_home / ".claude" / "skills" / "doc-search" / "SKILL.md").is_file()

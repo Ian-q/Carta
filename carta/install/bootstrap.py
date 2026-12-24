@@ -1,4 +1,5 @@
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -126,6 +127,52 @@ def _install_skills(choice: str, project_root: Path) -> tuple[int, int, str]:
     return (copied, already, display)
 
 
+CARTA_PLUGIN_ID = "carta-cc@carta-cc"
+
+
+def _carta_plugin_installed() -> bool:
+    """True when Claude Code lists the carta-cc plugin as installed.
+
+    Reads ``~/.claude/plugins/installed_plugins.json``. Any read or parse
+    problem counts as "not installed", so init falls back to copying skills.
+    """
+    import json
+
+    path = Path.home() / ".claude" / "plugins" / "installed_plugins.json"
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return False
+    plugins = data.get("plugins") if isinstance(data, dict) else None
+    return isinstance(plugins, dict) and bool(plugins.get(CARTA_PLUGIN_ID))
+
+
+def _report_skills_skipped_for_plugin(project_root: Path) -> None:
+    """Say why no skills were copied, and list copies an earlier init made (#176).
+
+    The plugin already provides every skill as ``carta-cc:<name>``, so a copy in
+    ~/.claude/skills or .claude/skills shows each one twice. Earlier copies are
+    never deleted here; the user gets the command to remove them.
+    """
+    print("\n✓ Skipped copying Carta skills: the carta-cc plugin already provides them "
+          "(carta-cc:doc-search, ...).")
+    source_dir = _skills_source_dir(project_root)
+    names = sorted(p.name for p in source_dir.iterdir()
+                   if (p / "SKILL.md").is_file()) if source_dir.is_dir() else []
+    earlier = [
+        root / name
+        for root in (_skills_destination_root("G", project_root),
+                     _skills_destination_root("P", project_root))
+        for name in names
+        if (root / name / "SKILL.md").is_file()
+    ]
+    if earlier:
+        print("  Copies from an earlier `carta init` make each skill appear twice. "
+              "To remove them:")
+        for d in earlier:
+            print(f"    rm -r {shlex.quote(str(d))}")
+
+
 def run_bootstrap(project_root: Path, *, skip_skills: bool = False) -> None:
     """Bootstrap Carta in a project with comprehensive preflight checks."""
     # Phase 0: Run comprehensive preflight checks
@@ -228,8 +275,10 @@ def run_bootstrap(project_root: Path, *, skip_skills: bool = False) -> None:
     _create_agents_md(project_root, project_name)
 
     if not skip_skills:
-        if _is_interactive():
-            sk_choice = _prompt_skills_choice()
+        if _carta_plugin_installed():
+            _report_skills_skipped_for_plugin(project_root)
+        else:
+            sk_choice = _prompt_skills_choice() if _is_interactive() else "G"
             if sk_choice != "S":
                 copied, already, display = _install_skills(sk_choice, project_root)
                 if display and (copied > 0 or already > 0):
@@ -240,16 +289,6 @@ def run_bootstrap(project_root: Path, *, skip_skills: bool = False) -> None:
                         msg_parts.append(f"{already} already present")
                     print(f"\n✓ Carta skills at {display}: {', '.join(msg_parts)}")
                     print("  (Reload Claude Code to activate)")
-        else:
-            copied, already, display = _install_skills("G", project_root)
-            if display and (copied > 0 or already > 0):
-                msg_parts = []
-                if copied:
-                    msg_parts.append(f"{copied} installed")
-                if already:
-                    msg_parts.append(f"{already} already present")
-                print(f"\n✓ Carta skills at {display}: {', '.join(msg_parts)}")
-                print("  (Reload Claude Code to activate)")
 
     colls = f"{project_name}_doc, {project_name}_notes"
     if collections_ok:
@@ -411,6 +450,8 @@ def _update_gitignore(project_root: Path) -> None:
         ".carta/traces/",
         # The graph arm's edge store: a derived cache, rebuilt by `carta graph build`.
         ".carta/graph/",
+        # Junk sidecars moved aside by `carta doctor --fix` (#174).
+        ".carta/quarantine/",
     ]
     existing_lines = gitignore.read_text().splitlines() if gitignore.exists() else []
     parent_globs = {".carta/", ".carta/*"}
