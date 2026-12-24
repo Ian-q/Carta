@@ -53,18 +53,61 @@ intentional local edit (`.carta/config.yaml` — this machine's model/URL choice
 
 ## Release mechanics
 
-`release.yml` fires only on a `v*` tag and then: parses the version from the tag → rewrites
-`carta/__init__.py`, `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` →
-commits and pushes the bump to `main` → builds → publishes to PyPI → creates a GitHub Release
-with generated notes. **It does not touch `CHANGELOG.md`.** So:
+Releases are cut from a tag and the workflow never writes to `main` (#187). `release.yml`
+fires on a `v*` tag push and runs these jobs, each on a fresh checkout of the **tagged commit**:
 
-1. Move the `## [Unreleased]` entries under `## [X.Y.0] — <date>` with a lead line, commit on `main`.
-2. `git tag vX.Y.0 && git push origin vX.Y.0`, then watch the Release workflow.
-3. Verify the endpoints, not the badge: `https://pypi.org/pypi/carta-cc/X.Y.0/json` (the bare
-   `/pypi/carta-cc/json` lags for minutes — see `docs/quirks/`), the GitHub Release, the bump
-   commit on `main`. Locally, `pipx upgrade` sees the lag too: `pipx runpip carta-cc install
-   --no-deps carta-cc==X.Y.0` installs past it without touching torch/fastembed.
-4. Re-pull: the workflow pushed a commit, so local `main` is behind.
+- `verify` — fails unless that commit is on `main`, then runs `scripts/check_release_version.py`
+  (fails unless `carta/__init__.py`, `.claude-plugin/plugin.json` and both versions in
+  `.claude-plugin/marketplace.json` equal the tag, and `CHANGELOG.md` has a non-empty
+  `## [X.Y.Z]` section). Installs nothing.
+- `build` — installs only the hash-pinned `build` and `setuptools` from
+  `.github/release-build-requirements.txt`, builds sdist + wheel with `--no-isolation` (so no
+  backend is fetched unpinned), checks both filenames carry the version, records each file's
+  sha256 as a job output and uploads the `dist` artifact. Its output is the only thing published.
+- `test` (the suite on 3.12, dev extras) and `smoke` (`scripts/wheel-smoke.sh` on the built
+  wheel in a clean venv) — run the code with dev dependencies, read `dist`, upload nothing.
+- `publish` (needs all four) — downloads `dist` by artifact ID and `sha256sum -c`s it against
+  `build`'s recorded hashes (code in `test`/`smoke` could upload or replace artifacts in the
+  run; the hashes are fixed before any of it runs), then publishes by PyPI **trusted
+  publishing** (OIDC, `release` environment, no token, `skip-existing` so a re-run after a
+  partial success passes). `github-release`
+  repeats those checks (and one on the release notes, hashed by `verify`) and creates the
+  GitHub Release with that CHANGELOG section as its notes and the dists attached
+  (`--prerelease` for an `a`/`b`/`rc` version).
+
+Every action is pinned to a commit SHA; `.github/dependabot.yml` proposes bumps weekly.
+
+**What actually gates a release.** The "tag must be on main" check is a mistake guard, not a
+control: whoever can push a `v*` tag can also edit that check in the commit they tag. The
+gates are repository settings (the lead configures them):
+
+- a **tag ruleset** on `refs/tags/v*` restricting creation, update and deletion to admins
+  (bypass list: repository admins only);
+- the **`release` environment** limited to deployments from `v*` tags (Settings →
+  Environments → release → Deployment branches and tags → selected, tag pattern `v*`), so the
+  PyPI OIDC token can only be minted for a tag run.
+
+So:
+
+1. Open a release PR (as #172 did for 0.20.1): bump the version in `carta/__init__.py`,
+   `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` (both fields), and move
+   the `## [Unreleased]` entries under `## [X.Y.Z] — <date>` with a lead line.
+   `carta/tests/test_check_release_version.py` fails the PR's CI if any of these disagree.
+2. Optional dry run: Actions → Release → Run workflow, pick the branch, enter `X.Y.Z`. It runs
+   every step except publish and release.
+3. Merge the PR, then tag the merge commit on `main`:
+   `git pull && git tag vX.Y.Z && git push origin vX.Y.Z`, and watch the Release workflow.
+   A failed check publishes nothing: fix it in a PR, then move the tag to the new `main` commit
+   (`git push --delete origin vX.Y.Z`, re-tag, push).
+   Deleting a tag fires the workflow too (a `v*` push event); its `verify` job stops it on
+   purpose (`github.event.deleted`), so expect one harmless failed run per deleted tag.
+4. Verify the endpoints, not the badge: `https://pypi.org/pypi/carta-cc/X.Y.Z/json` (the bare
+   `/pypi/carta-cc/json` lags for minutes — see `docs/quirks/`) and the GitHub Release.
+   Locally, `pipx upgrade` sees the lag too: `pipx runpip carta-cc install --no-deps
+   carta-cc==X.Y.Z` installs past it without touching torch/fastembed.
+
+PyPI must list a trusted publisher for `carta-cc` (owner `Ian-q`, repo `Carta`, workflow
+`release.yml`, environment `release`); without it the publish job fails with an OIDC error.
 
 ## Open threads
 

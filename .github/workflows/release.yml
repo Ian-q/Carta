@@ -1,118 +1,315 @@
 name: Release
 
+# Releases are cut from a tag, never from a branch (#187). The version bump and the
+# CHANGELOG heading land on main in a normal PR first; pushing tag vX.Y.Z then runs
+# verify → build → (test, smoke) → publish (PyPI trusted publishing) → GitHub Release.
+# Nothing here writes to the repository except the GitHub Release itself.
+#
+# The dists that get published come from the `build` job alone: a clean checkout of
+# the tagged commit that installs nothing but a hash-pinned `build` and `setuptools`
+# (.github/release-build-requirements.txt) and builds without isolation. The `test`
+# and `smoke` jobs install dev dependencies and run the code; they read `dist` and are
+# not meant to upload anything, but code running there could still upload or replace
+# artifacts in this run. So `build` records each dist's sha256 as a job output before
+# any untrusted code runs, `verify` does the same for the release notes, and
+# `publish` / `github-release` download by artifact ID and `sha256sum -c` against
+# those outputs before anything leaves the runner.
+#
+# workflow_dispatch is a dry run: pick a branch or tag under "Use workflow from",
+# give the version it should be released as, and every check, the tests, the build
+# and the wheel smoke test run against it. It never publishes.
+#
+# Third-party actions are pinned to full commit SHAs; .github/dependabot.yml keeps
+# them current.
+
 on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version the selected ref would be released as (e.g. 0.21.0). Dry run: nothing is published.'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
-    name: Sync versions, build, and publish
+  verify:
+    name: Verify tag and versions
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+      notes-artifact-id: ${{ steps.notes-upload.outputs.artifact-id }}
+      notes-sha256: ${{ steps.notes.outputs.sha256 }}
 
     steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: main
-          fetch-depth: 0
-
-      - name: Parse tag version
+      - name: Resolve the release tag
         id: tag
         env:
-          TAG: ${{ github.ref_name }}
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          DELETED: ${{ github.event.deleted }}
         run: |
-          VERSION="${TAG#v}"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "Tag: $TAG  →  Version: $VERSION"
-
-      - name: Update version numbers
-        id: bump
-        env:
-          VERSION: ${{ steps.tag.outputs.version }}
-        run: |
-          python3 - <<'EOF'
-          import re, os, sys
-
-          version = os.environ["VERSION"]
-          changed = []
-
-          # carta/__init__.py
-          path = "carta/__init__.py"
-          with open(path) as f:
-              old = f.read()
-          new = re.sub(r'__version__ = "[^"]*"', f'__version__ = "{version}"', old)
-          if new != old:
-              with open(path, "w") as f:
-                  f.write(new)
-              changed.append(path)
-
-          # .claude-plugin/plugin.json
-          path = ".claude-plugin/plugin.json"
-          with open(path) as f:
-              old = f.read()
-          new = re.sub(r'"version":\s*"[^"]*"', f'"version": "{version}"', old)
-          if new != old:
-              with open(path, "w") as f:
-                  f.write(new)
-              changed.append(path)
-
-          # .claude-plugin/marketplace.json
-          path = ".claude-plugin/marketplace.json"
-          with open(path) as f:
-              old = f.read()
-          new = re.sub(r'"version":\s*"[^"]*"', f'"version": "{version}"', old)
-          if new != old:
-              with open(path, "w") as f:
-                  f.write(new)
-              changed.append(path)
-
-          if changed:
-              print(f"Updated: {', '.join(changed)}")
-          else:
-              print("Versions already in sync.")
-          EOF
-
-      - name: Commit and push version bumps
-        env:
-          VERSION: ${{ steps.tag.outputs.version }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add carta/__init__.py .claude-plugin/plugin.json .claude-plugin/marketplace.json
-          if git diff --staged --quiet; then
-            echo "Versions already in sync — no commit needed."
+          # Deleting a v* tag also fires this workflow, and GitHub then sets
+          # github.sha to the default branch's tip: without this stop, a deleted tag
+          # would build and publish main under the deleted tag's version.
+          if [ "$DELETED" = "true" ]; then
+            echo "::error::Tag $REF_NAME was deleted; nothing to release. This failed run is expected and harmless."
+            exit 1
+          fi
+          if [ "$EVENT" = "push" ]; then
+            TAG="$REF_NAME"
           else
-            git commit -m "chore: sync version to ${VERSION}"
-            git push origin HEAD:main
+            TAG="v${INPUT_VERSION#v}"
+          fi
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$'; then
+            echo "::error::'$TAG' is not a release tag (expected vX.Y.Z)"
+            exit 1
+          fi
+          if printf '%s' "$TAG" | grep -Eq '(a|b|rc)[0-9]+$'; then
+            PRERELEASE=true
+          else
+            PRERELEASE=false
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "Release tag: $TAG (prerelease: $PRERELEASE, dry run: $([ "$EVENT" = push ] && echo no || echo yes))"
+
+      # On a tag push github.sha is the tagged commit; on a dry run it is the
+      # selected branch or tag. Every job checks out this same commit.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A mistake guard only, not a security control: anyone who can push a v* tag
+      # could also edit this check in the tagged commit. The real gates are the tag
+      # ruleset (only admins create/update/delete v* tags) and the `release`
+      # environment's deployment rule (v* tags only); see docs/HANDOFF.md.
+      - name: Tag must be on main
+        if: github.event_name == 'push'
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::The tagged commit is not on main. Merge the release PR first, then tag main."
+            exit 1
           fi
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
-      - name: Build distribution
-        run: |
-          pip install build
-          python -m build
-
-      - name: Publish to PyPI
+      # Stdlib only; nothing is installed in this job.
+      - name: Version files and CHANGELOG match the tag
+        id: notes
         env:
-          TWINE_USERNAME: __token__
-          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-        run: |
-          pip install twine
-          twine upload dist/*
-
-      - name: Create GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          python -I scripts/check_release_version.py "$TAG" --notes-out release-notes.md
+          echo "sha256=$(sha256sum release-notes.md | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: notes-upload
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+
+  build:
+    name: Build sdist and wheel
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      sdist-sha256: ${{ steps.build.outputs.sdist-sha256 }}
+      wheel-sha256: ${{ steps.build.outputs.wheel-sha256 }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      - name: Install the hash-pinned build front-end and backend only
+        run: python -m pip install --require-hashes -r .github/release-build-requirements.txt
+
+      # --no-isolation: build with the pinned setuptools above instead of fetching
+      # an unpinned one; build still checks build-system.requires is satisfied.
+      - name: Build sdist and wheel
+        id: build
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          python -m build --no-isolation --outdir dist
+          ls -l dist
+          test -f "dist/carta_cc-${VERSION}.tar.gz"
+          test -f "dist/carta_cc-${VERSION}-py3-none-any.whl"
+          # Exactly those two files, nothing else gets published.
+          test "$(ls dist | wc -l)" -eq 2
+          sha256sum dist/*
+          echo "sdist-sha256=$(sha256sum "dist/carta_cc-${VERSION}.tar.gz" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "wheel-sha256=$(sha256sum "dist/carta_cc-${VERSION}-py3-none-any.whl" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  test:
+    name: Test suite
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Runs the code under test with dev dependencies installed. Uploads nothing; what
+    # it could upload is never trusted (see the hash checks in publish/github-release).
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      - name: Install package with dev extras
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e '.[dev]'
+
+      - name: Run tests
+        run: pytest carta/ -q
+
+  smoke:
+    name: Smoke-test the built wheel
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Installs and runs the wheel build produced. Reads the dist artifact; uploads nothing.
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: dist/
+
+      - name: Smoke-test the installed wheel
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: bash scripts/wheel-smoke.sh "dist/carta_cc-${VERSION}-py3-none-any.whl"
+
+  publish:
+    name: Publish to PyPI
+    needs: [verify, build, test, smoke]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: release
+      url: https://pypi.org/project/carta-cc/${{ needs.verify.outputs.version }}/
+    permissions:
+      id-token: write   # PyPI trusted publishing (OIDC); no API token
+    steps:
+      # By the build job's artifact ID, then checked against the hashes it recorded
+      # before any untrusted code ran in this workflow.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: dist/
+
+      - name: Dists match the hashes the build job recorded
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          SDIST_SHA256: ${{ needs.build.outputs.sdist-sha256 }}
+          WHEEL_SHA256: ${{ needs.build.outputs.wheel-sha256 }}
+        run: |
+          test "$(ls dist | wc -l)" -eq 2
+          printf '%s  %s\n' \
+            "$SDIST_SHA256" "dist/carta_cc-${VERSION}.tar.gz" \
+            "$WHEEL_SHA256" "dist/carta_cc-${VERSION}-py3-none-any.whl" | sha256sum -c -
+
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          # A re-run after a partial success (PyPI took the files, a later job
+          # failed) must not fail on "file already exists".
+          skip-existing: true
+
+  github-release:
+    name: Create GitHub Release
+    needs: [verify, build, publish]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.notes-artifact-id }}
+          path: notes/
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: dist/
+
+      - name: Dists match the hashes the build job recorded
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          SDIST_SHA256: ${{ needs.build.outputs.sdist-sha256 }}
+          WHEEL_SHA256: ${{ needs.build.outputs.wheel-sha256 }}
+        run: |
+          test "$(ls dist | wc -l)" -eq 2
+          printf '%s  %s\n' \
+            "$SDIST_SHA256" "dist/carta_cc-${VERSION}.tar.gz" \
+            "$WHEEL_SHA256" "dist/carta_cc-${VERSION}-py3-none-any.whl" | sha256sum -c -
+
+      - name: Release notes match the hash the verify job recorded
+        env:
+          NOTES_SHA256: ${{ needs.verify.outputs.notes-sha256 }}
+        run: printf '%s  %s\n' "$NOTES_SHA256" notes/release-notes.md | sha256sum -c -
+
+      - name: Create the release from the CHANGELOG section
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+        run: |
+          if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
             echo "Release $TAG already exists — skipping."
           else
-            gh release create "$TAG" --title "$TAG" --generate-notes
+            flags=()
+            if [ "$PRERELEASE" = "true" ]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "$TAG" -R "$REPO" --verify-tag --title "$TAG" \
+              "${flags[@]}" --notes-file notes/release-notes.md dist/*
           fi
