@@ -223,6 +223,21 @@ def collection_is_hybrid(client: QdrantClient, coll_name: str) -> bool:
     return has_named_dense and has_sparse
 
 
+def query_dense(client: QdrantClient, coll_name: str, vector: list[float], **kwargs):
+    """Run a plain dense-vector ``query_points`` against either collection schema.
+
+    Named-vector (hybrid) collections REQUIRE ``using=DENSE_VECTOR_NAME`` — Qdrant
+    400s without it — and legacy unnamed-dense collections reject ``using=``, so it
+    is passed only when :func:`collection_is_hybrid` says so (#123, #178).
+    ``kwargs`` go to ``query_points`` unchanged (``limit``, ``with_payload``,
+    ``query_filter``, ...). Errors propagate; callers decide what is benign.
+    """
+    query_kwargs = {"collection_name": coll_name, "query": vector, **kwargs}
+    if collection_is_hybrid(client, coll_name):
+        query_kwargs["using"] = DENSE_VECTOR_NAME
+    return client.query_points(**query_kwargs)
+
+
 def _point_id_versioned(key: str, chunk_index: int, generation: int) -> str:
     """Deterministic UUID from key + chunk_index + generation.
 

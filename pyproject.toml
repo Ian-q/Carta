@@ -18,12 +18,12 @@ classifiers = [
     "Operating System :: MacOS",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Software Development :: Documentation",
 ]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "PyYAML>=6.0",
     "qdrant-client>=1.7",
@@ -53,6 +53,9 @@ visual = [
     "accelerate>=0.26.0",
     "pillow>=10.0.0",
     "numpy>=1.24.0",
+    # Read by `carta doctor`'s memory check, which is about visual embedding; the
+    # check skips cleanly when psutil is absent.
+    "psutil>=5.9",
 ]
 
 [project.urls]
@@ -70,7 +73,14 @@ where = ["."]
 include = ["carta*"]
 
 [tool.setuptools.package-data]
-"carta" = ["skills/*/SKILL.md", "hooks/*.sh"]
+"carta" = [
+    "skills/*/SKILL.md",
+    "hooks/*.sh",
+    "eval/datasets/*.yaml",
+    "hook/eval/*.yaml",
+    "install/config.yaml.example",
+    "install/install.sh",
+]
 
 [tool.setuptools.dynamic]
 version = {attr = "carta.__version__"}

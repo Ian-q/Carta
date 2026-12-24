@@ -695,7 +695,13 @@ def cmd_doctor(args):
         if not args.json:
             print(f"\n🔧 Attempting to fix {len(result.fixable_failures)} issue(s)...")
         installer = AutoInstaller(interactive=interactive, verbose=args.verbose)
-        fixes = installer.fix_all(result)
+        if args.json:
+            # The installer narrates to stdout; keep stdout a single JSON document.
+            import contextlib
+            with contextlib.redirect_stdout(sys.stderr):
+                fixes = installer.fix_all(result)
+        else:
+            fixes = installer.fix_all(result)
 
         successful = sum(1 for success in fixes.values() if success)
         if not args.json:
