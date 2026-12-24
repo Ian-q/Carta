@@ -177,13 +177,13 @@ keeping the board honest.
 
 | Command | Purpose |
 |---------|---------|
-| `init` | Bootstrap Carta in a repo (config, collections, skills, hook) |
+| `init` | Bootstrap Carta in a repo (config, collections, skills, hook). Skills always come from the package (`carta/skills/`), never the repo's own `skills/` (`CARTA_DEV_REPO_SKILLS=1` in Carta's checkout only). Skips copying when the `carta-cc` plugin is active for that repo (it provides them; `carta/install/plugin.py`); a plugin turned off only by the repo's own settings gets a project-local copy, never `~/.claude/skills` |
 | `scan` | Structural doc scan → `.carta/scan-results.json` (no LLM) |
 | `embed` | Extract/chunk/embed pending docs → Qdrant, and re-embed docs whose content changed since they were embedded (hash vs sidecar; `carta/embed/staleness.py`). `--visual` drains image-heavy pages (two-pass); `--repair` re-embeds damaged points. `.xlsx`/`.csv` sources embed text-bearing cells only (frame names + notes; numerics stay out), mirrored to `.carta/companions/` |
 | `search` | Hybrid (BM25 + dense, RRF) semantic search, one result per file; each result also carries up to `search.passages_per_result - 1` (default 2) runner-up chunks of that file as `passages` (#153; the hook turns them off). `--hypothetical TEXT` blends a caller-written hypothetical answer into the dense lane only (HyDE; `carta/search/hyde.py`). If the BM25 query cannot be encoded (fastembed missing or its model unloadable), a hybrid collection is searched dense-only with a stderr notice, never silently empty (#180). `--trace <substring>` reports per-stage ranks and scores (bm25 rank / dense rank + raw cosine / intra-RRF / fused / final) for matching paths, and for a document that is *not* in the results names the narrowing that dropped it — fusion, dedup, rerank, the visual cap, or falling below `top_n` — distinguishing a ranking loss from one never retrieved at all |
 | `focus` | Deep retrieval scoped to **one file**: page-anchored passages, an outline (omit query), and table/figure pages as images. Two-step partner to `search` (locate → go deep) |
 | `audit` | Embed-pipeline **data integrity** check → JSON |
-| `doctor` | Diagnose environment (Qdrant/Ollama/models); `--fix` auto-installs. Also counts nested/junk sidecars (`sidecar_hygiene` in `--json`); `--fix` moves them to `.carta/quarantine/<ts>/` (never deletes) |
+| `doctor` | Diagnose environment (Qdrant/Ollama/models); `--fix` auto-installs. Also counts nested/junk sidecars (`sidecar_hygiene` in `--json`); `--fix` moves them to `.carta/quarantine/<ts>/` (never deletes); warns when that folder is not git-ignored |
 | `eval` | Score retrieval quality against an eval set |
 | `remember` | Capture a curated note (quirk / bug-note / helpful-note); `--about <file>` associates it with a source file |
 | `status` | System-wide status across registered projects (`~/.carta/registry.json`). Git worktrees of a project collapse into a `+N worktrees` count on its main row; `--worktrees` lists them |

@@ -426,3 +426,40 @@ class TestDoctorSidecarHygiene:
     def test_clean_repo_reports_no_orphans(self, repo, capsys):
         out = self._run(repo, self._args(), capsys)
         assert "no orphan sidecars" in out
+
+
+
+# ---------------------------------------------------------------------------
+# `carta doctor`: the quarantine must be git-ignored (#174)
+# ---------------------------------------------------------------------------
+
+class TestDoctorQuarantineIgnored:
+    @pytest.fixture
+    def git_repo(self, tmp_path):
+        import subprocess
+        root = tmp_path / "acme"
+        root.mkdir()
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        _write(root / ".carta" / "quarantine" / "20991231T000000" / "sidecars" / f"a{SC}")
+        return root
+
+    def test_warns_when_quarantine_not_ignored(self, git_repo, capsys):
+        from carta.cli import _doctor_quarantine_ignored
+        assert _doctor_quarantine_ignored(git_repo, quiet=False) is False
+        out = capsys.readouterr().out
+        assert ".carta/quarantine/" in out and ".gitignore" in out
+
+    def test_silent_when_ignored(self, git_repo, capsys):
+        from carta.cli import _doctor_quarantine_ignored
+        (git_repo / ".gitignore").write_text(".carta/quarantine/\n")
+        assert _doctor_quarantine_ignored(git_repo, quiet=False) is True
+        assert "⚠️" not in capsys.readouterr().out
+
+    def test_none_when_no_quarantine(self, tmp_path):
+        from carta.cli import _doctor_quarantine_ignored
+        assert _doctor_quarantine_ignored(tmp_path, quiet=False) is None
+
+    def test_doctor_reports_it(self, git_repo, capsys):
+        out = TestDoctorSidecarHygiene()._run(
+            git_repo, TestDoctorSidecarHygiene()._args(json_flag=True), capsys)
+        assert json.loads(out)["sidecar_hygiene"]["quarantine_ignored"] is False

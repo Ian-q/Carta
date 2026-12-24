@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import subprocess
 import requests
@@ -261,6 +262,27 @@ class TestClaudeSkillsAccessible:
         checker = PreflightChecker(interactive=False, project_root=project)
         check = checker._check_claude_skills_accessible()
         assert check.status == "pass"
+
+
+    def test_pass_when_carta_plugin_provides_skills(self, tmp_path, monkeypatch):
+        """With the carta-cc plugin, init no longer copies skills (#176); the
+        check must not warn about the copies it now refuses to make."""
+        project = tmp_path / "proj"
+        project.mkdir()
+        (project / "skills" / "doc-search").mkdir(parents=True)
+        (project / "skills" / "doc-search" / "SKILL.md").write_text("---\nname: doc-search\n---\n")
+
+        fake_home = tmp_path / "home"
+        (fake_home / ".claude" / "plugins").mkdir(parents=True)
+        (fake_home / ".claude" / "plugins" / "installed_plugins.json").write_text(json.dumps({
+            "version": 2, "plugins": {"carta-cc@carta-cc": [{"scope": "user"}]}}))
+        monkeypatch.setattr("carta.install.preflight.Path.home", lambda: fake_home)
+
+        checker = PreflightChecker(interactive=False, project_root=project)
+        check = checker._check_claude_skills_accessible()
+        assert check.status == "pass"
+        assert "carta-cc plugin" in check.message
+        assert not check.suggestion
 
 
 class TestPortsAvailableOllamaLiveness:

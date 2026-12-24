@@ -5,6 +5,7 @@ import shutil
 import signal
 import sys
 from pathlib import Path
+from typing import Optional
 
 # Allow running this file directly from a copied runtime directory like
 # `python .carta/carta/cli.py scan`.
@@ -723,6 +724,39 @@ def _doctor_sidecar_hygiene(repo_root: Path, fix: bool, quiet: bool) -> dict:
     return out
 
 
+def _doctor_quarantine_ignored(repo_root: Path, quiet: bool) -> Optional[bool]:
+    """Warn when ``.carta/quarantine/`` exists but git does not ignore it (#174).
+
+    ``carta doctor --fix`` can move thousands of sidecars there; in a project
+    that commits ``.carta/sidecars/`` they would all show up as untracked.
+    Returns None when there is no quarantine or git cannot answer (not a
+    repository, git missing), else whether it is ignored.
+
+    ``git check-ignore`` only asks whether an ignore rule matches. Quarantine
+    files committed before the rule was added stay tracked, yet read as
+    ignored here, so doctor stays silent about them.
+    """
+    import subprocess
+
+    if not (repo_root / ".carta" / "quarantine").is_dir():
+        return None
+    try:
+        proc = subprocess.run(
+            ["git", "check-ignore", "-q", ".carta/quarantine/"],
+            cwd=str(repo_root), capture_output=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode not in (0, 1):
+        return None
+    ignored = proc.returncode == 0
+    if not ignored and not quiet:
+        print("  ⚠️  .carta/quarantine/ is not git-ignored — its sidecars are one "
+              "`git add -A` away from a commit")
+        print("  → add `.carta/quarantine/` to .gitignore (`carta init` does this)")
+    return ignored
+
+
 def cmd_doctor(args):
     """Run diagnostic checks and optionally auto-fix issues."""
     from carta.install.preflight import PreflightChecker, PreflightResult
@@ -772,6 +806,8 @@ def cmd_doctor(args):
         # Sidecar hygiene: filesystem only, so it runs even when Qdrant is down.
         hygiene = _doctor_sidecar_hygiene(cfg_path.parent.parent, fix=bool(args.fix),
                                           quiet=bool(args.json))
+        hygiene["quarantine_ignored"] = _doctor_quarantine_ignored(
+            cfg_path.parent.parent, quiet=bool(args.json))
         try:
             from carta.config import load_config
             from carta.embed.integrity import scan_corpus_integrity

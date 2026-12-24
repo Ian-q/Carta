@@ -1,4 +1,5 @@
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -35,16 +36,47 @@ def _prompt_user(message: str, default: bool = True) -> bool:
         return response in ("y", "yes", "true")
 
 
-def _skills_source_dir(project_root: Path) -> Path:
-    """Directory containing Claude Code skills shipped with Carta.
+PACKAGED_SKILLS_DIR = CARTA_RUNTIME_SRC / "skills"
 
-    Prefer repo-local `skills/` when present, otherwise fall back to the installed
-    package's `carta/skills/` directory.
+# Developer opt-in: install the repo's own skills/ when initialising Carta's
+# own source checkout (the plugin's copies can run ahead of carta/skills/).
+DEV_REPO_SKILLS_ENV = "CARTA_DEV_REPO_SKILLS"
+
+
+def _is_carta_source_checkout(project_root: Path) -> bool:
+    """True when ``project_root``'s pyproject.toml names the carta-cc package."""
+    try:
+        text = (project_root / "pyproject.toml").read_text()
+    except OSError:
+        return False
+    try:
+        import tomllib
+    except ImportError:  # Python 3.10: read `name` from the [project] table by hand
+        import re
+        m = re.search(r'^\[project\]\s*$(.*?)(?=^\[|\Z)', text, re.M | re.S)
+        return bool(m and re.search(r'^name\s*=\s*["\']carta-cc["\']\s*$', m.group(1), re.M))
+    try:
+        data = tomllib.loads(text)
+    except ValueError:
+        return False
+    return (data.get("project") or {}).get("name") == "carta-cc"
+
+
+def _skills_source_dir(project_root: Path) -> Path:
+    """Directory containing the Claude Code skills Carta installs.
+
+    Always the installed package's ``carta/skills/``. A project's own
+    ``skills/`` folder is never used by default: ``carta init`` runs inside
+    repositories the user may not trust, and the skills can land in the global
+    ``~/.claude/skills``, where they would steer Claude in every project. The
+    repo-local folder is used only when ``CARTA_DEV_REPO_SKILLS=1`` is set and
+    the project is Carta's own source checkout.
     """
-    repo_skills = project_root / "skills"
-    if repo_skills.is_dir():
-        return repo_skills
-    return CARTA_RUNTIME_SRC / "skills"
+    if os.environ.get(DEV_REPO_SKILLS_ENV) == "1" and _is_carta_source_checkout(project_root):
+        repo_skills = project_root / "skills"
+        if repo_skills.is_dir():
+            return repo_skills
+    return PACKAGED_SKILLS_DIR
 
 
 def _skills_destination_root(choice: str, project_root: Path) -> Path:
@@ -56,22 +88,27 @@ def _skills_destination_root(choice: str, project_root: Path) -> Path:
     raise ValueError(f"Invalid skills choice: {choice!r}")
 
 
-def _prompt_skills_choice() -> str:
-    """Interactive G/P/S for skill installation. Default G."""
+def _prompt_skills_choice(allow_global: bool = True) -> str:
+    """Interactive G/P/S for skill installation. Default G, or P when
+    ``allow_global`` is False (then only [P]roject/[S]kip are offered)."""
+    default = "G" if allow_global else "P"
     if not _is_interactive():
-        return "G"
+        return default
     try:
-        print("Install Carta skills? [G]lobal/[P]roject/[S]kip [G]: ", end="", flush=True)
+        if allow_global:
+            print("Install Carta skills? [G]lobal/[P]roject/[S]kip [G]: ", end="", flush=True)
+        else:
+            print("Install Carta skills? [P]roject/[S]kip [P]: ", end="", flush=True)
         line = input().strip().lower()
     except (EOFError, OSError):
-        return "G"
-    if not line or line in ("g", "global"):
+        return default
+    if allow_global and line in ("g", "global"):
         return "G"
     if line in ("p", "project"):
         return "P"
     if line in ("s", "skip"):
         return "S"
-    return "G"
+    return default
 
 
 def _install_skills(choice: str, project_root: Path) -> tuple[int, int, str]:
@@ -124,6 +161,60 @@ def _install_skills(choice: str, project_root: Path) -> tuple[int, int, str]:
     else:
         display = ".claude/skills"
     return (copied, already, display)
+
+
+def _packaged_skills() -> dict[str, Path]:
+    """Skill name -> packaged SKILL.md, for every skill Carta ships."""
+    if not PACKAGED_SKILLS_DIR.is_dir():
+        return {}
+    return {
+        p.name: p / "SKILL.md"
+        for p in sorted(PACKAGED_SKILLS_DIR.iterdir())
+        if (p / "SKILL.md").is_file()
+    }
+
+
+def _same_text(a: Path, b: Path) -> bool:
+    try:
+        return a.read_bytes() == b.read_bytes()
+    except OSError:
+        return False
+
+
+def _report_skills_skipped_for_plugin(project_root: Path) -> None:
+    """Say why no skills were copied, and list copies an earlier init made (#176).
+
+    The plugin already provides every skill as ``carta-cc:<name>``, so a copy in
+    ~/.claude/skills or .claude/skills shows each one twice. Earlier copies are
+    never deleted here; the user gets the command to remove them.
+
+    Names come only from the skills Carta ships (never the project's own
+    folder), and a removal command is printed only for a copy whose SKILL.md
+    is identical to the packaged one. A same-named skill with other content may
+    be the user's own, or an edited or older copy; it is named, never offered
+    for ``rm -r``.
+    """
+    print("\n✓ Skipped copying Carta skills: the carta-cc plugin already provides them "
+          "(carta-cc:doc-search, ...).")
+    roots = (_skills_destination_root("G", project_root),
+             _skills_destination_root("P", project_root))
+    identical, differing = [], []
+    for name, packaged in _packaged_skills().items():
+        for root in roots:
+            installed = root / name / "SKILL.md"
+            if not installed.is_file():
+                continue
+            (identical if _same_text(installed, packaged) else differing).append(root / name)
+    if identical:
+        print("  Copies from an earlier `carta init` make each skill appear twice. "
+              "To remove them:")
+        for d in identical:
+            print(f"    rm -r {shlex.quote(str(d))}")
+    if differing:
+        print("  These share a Carta skill's name but differ from this version's copy "
+              "(edited, older, or your own); check before removing:")
+        for d in differing:
+            print(f"    {d}")
 
 
 def run_bootstrap(project_root: Path, *, skip_skills: bool = False) -> None:
@@ -228,8 +319,25 @@ def run_bootstrap(project_root: Path, *, skip_skills: bool = False) -> None:
     _create_agents_md(project_root, project_name)
 
     if not skip_skills:
-        if _is_interactive():
-            sk_choice = _prompt_skills_choice()
+        from carta.install.plugin import (
+            carta_plugin_disabled_by_project,
+            carta_plugin_provides_skills,
+        )
+        if carta_plugin_provides_skills(project_root):
+            _report_skills_skipped_for_plugin(project_root)
+        else:
+            # The project's own settings can switch the plugin off; that file
+            # comes with the repo, so it may decide at most a project-local copy.
+            allow_global = not carta_plugin_disabled_by_project(project_root)
+            if _is_interactive():
+                sk_choice = _prompt_skills_choice(allow_global=allow_global)
+            else:
+                sk_choice = "G" if allow_global else "P"
+            if sk_choice == "G" and not allow_global:
+                sk_choice = "P"
+            if not allow_global and sk_choice == "P":
+                print("\n  The carta-cc plugin is turned off by this project's .claude/settings; "
+                      "copying skills into this project only.")
             if sk_choice != "S":
                 copied, already, display = _install_skills(sk_choice, project_root)
                 if display and (copied > 0 or already > 0):
@@ -240,16 +348,6 @@ def run_bootstrap(project_root: Path, *, skip_skills: bool = False) -> None:
                         msg_parts.append(f"{already} already present")
                     print(f"\n✓ Carta skills at {display}: {', '.join(msg_parts)}")
                     print("  (Reload Claude Code to activate)")
-        else:
-            copied, already, display = _install_skills("G", project_root)
-            if display and (copied > 0 or already > 0):
-                msg_parts = []
-                if copied:
-                    msg_parts.append(f"{copied} installed")
-                if already:
-                    msg_parts.append(f"{already} already present")
-                print(f"\n✓ Carta skills at {display}: {', '.join(msg_parts)}")
-                print("  (Reload Claude Code to activate)")
 
     colls = f"{project_name}_doc, {project_name}_notes"
     if collections_ok:
@@ -411,6 +509,8 @@ def _update_gitignore(project_root: Path) -> None:
         ".carta/traces/",
         # The graph arm's edge store: a derived cache, rebuilt by `carta graph build`.
         ".carta/graph/",
+        # Junk sidecars moved aside by `carta doctor --fix` (#174).
+        ".carta/quarantine/",
     ]
     existing_lines = gitignore.read_text().splitlines() if gitignore.exists() else []
     parent_globs = {".carta/", ".carta/*"}
