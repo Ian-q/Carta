@@ -1008,6 +1008,11 @@ data-quality issues — no Ollama calls required:
   a partial embed.
 - **Stuck-stale sidecars** — files whose sidecar never transitioned back to `embedded` after a
   successful re-embed.
+- **Sidecar hygiene** (no Qdrant needed) — nested junk sidecars (copies of a git worktree's
+  `.carta/sidecars/` that ended up under the main one, e.g.
+  `.carta/sidecars/.worktrees/feature-x/.carta/sidecars/…`) and sidecars for lock/metadata
+  files such as `~$book.xlsx`. Every reader already ignores them; `carta doctor --fix` moves
+  them to `.carta/quarantine/<timestamp>/`, keeping their paths. Nothing is deleted.
 
 Findings are included in `carta doctor`'s JSON output alongside the existing environment checks.
 

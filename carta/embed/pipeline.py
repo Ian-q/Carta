@@ -35,6 +35,8 @@ from carta.embed.embed import (
 from carta.embed.sparse import embed_sparse_query
 from carta.embed.filetypes import EMBEDDABLE_SUFFIXES, EMBEDDABLE_SUFFIXES_ORDERED
 from carta.embed.induct import generate_sidecar_stub, read_sidecar, write_sidecar, sidecar_path, iter_canonical_sidecars, SPREADSHEET_SUFFIXES
+from carta.embed.sidecar_walk import find_junk_sidecars, iter_sidecar_files
+from carta.graph.paths import is_excluded_rel
 from carta.embed.tabular import (
     extract_spreadsheet_text, write_companion, companion_rel_path, OpenpyxlMissing,
 )
@@ -86,7 +88,8 @@ _SUPPORTED_EXTENSIONS = list(EMBEDDABLE_SUFFIXES_ORDERED)
 _SUPPORTED_EXTENSIONS_SET = EMBEDDABLE_SUFFIXES
 
 
-def _iter_inductable_files(docs_root: Path) -> Iterator[Path]:
+def _iter_inductable_files(docs_root: Path, repo_root: Optional[Path] = None,
+                           excluded_paths=()) -> Iterator[Path]:
     """Yield supported source files under docs_root, matching extensions
     case-insensitively so uppercase ``.PDF`` (and ``.MD``) are found like ``.pdf``.
 
@@ -94,11 +97,37 @@ def _iter_inductable_files(docs_root: Path) -> Iterator[Path]:
     (``check_embed_induction_needed``), so a case-sensitive ``rglob("*.pdf")`` here
     left uppercase-extension files perpetually flagged "needs induction" yet never
     auto-inducted — embeddable only via an explicit ``carta embed <file>``.
+
+    Exclusions use the scanner's rule (``carta.graph.paths.is_excluded_rel``,
+    paths relative to ``repo_root``, default ``docs_root``): the config's
+    ``excluded_paths``, the always-excluded dirs (worktrees, venvs, build output)
+    and junk names (``~$book.xlsx`` Office locks, ``._*`` AppleDouble files), which
+    apply even when ``excluded_paths`` is empty. ``.carta`` and ``.git`` dirs are
+    never sources.
     """
-    for p in docs_root.rglob("*"):
-        if ".carta" in p.parts:
-            continue  # derived artifacts (companions, sidecars) are never sources
-        if p.is_file() and p.suffix.lower() in _SUPPORTED_EXTENSIONS_SET:
+    base = Path(docs_root)
+    if repo_root is not None and Path(repo_root) in (base, *base.parents):
+        base = Path(repo_root)
+    excluded = list(excluded_paths or [])
+    for dirpath, dirnames, filenames in os.walk(docs_root):
+        cur = Path(dirpath)
+        rel_dir = cur.relative_to(base).as_posix() if cur != base else ""
+        keep = []
+        for d in sorted(dirnames):
+            if d in (".carta", ".git"):
+                continue  # derived artifacts (companions, sidecars) are never sources
+            rel = f"{rel_dir}/{d}" if rel_dir else d
+            if is_excluded_rel(rel + "/", excluded):
+                continue
+            keep.append(d)
+        dirnames[:] = keep
+        for name in sorted(filenames):
+            p = cur / name
+            if p.suffix.lower() not in _SUPPORTED_EXTENSIONS_SET:
+                continue
+            rel = f"{rel_dir}/{name}" if rel_dir else name
+            if is_excluded_rel(rel, excluded) or not p.is_file():
+                continue
             yield p
 
 # Maximum seconds to allow a single file's embed processing to run
@@ -219,7 +248,7 @@ def discover_pending_files(repo_root: Path) -> list[dict]:
     sidecars_root = repo_root / ".carta" / "sidecars"
     if not sidecars_root.exists():
         return results
-    for sc_path in sidecars_root.rglob("*.embed-meta.yaml"):
+    for sc_path in iter_sidecar_files(repo_root):
         data = read_sidecar(sc_path)
         if data is None or data.get("status") not in REPICKABLE_STATUSES:
             continue
@@ -1098,7 +1127,7 @@ def _discover_visual_pending(repo_root: Path) -> list[tuple]:
     sidecars_dir = repo_root / ".carta" / "sidecars"
     if not sidecars_dir.is_dir():
         return out
-    for sc_path in sidecars_dir.rglob("*.embed-meta.yaml"):
+    for sc_path in iter_sidecar_files(repo_root):
         sc = read_sidecar(sc_path)
         if sc and (sc.get(VISUAL_PENDING_KEY) or []):
             out.append((sc_path, sc))
@@ -1603,7 +1632,7 @@ def _heal_sidecar_current_paths(repo_root: Path, verbose: bool = False) -> int:
     sidecars_root = repo_root / ".carta" / "sidecars"
     if not sidecars_root.exists():
         return healed
-    for sc_path in sidecars_root.rglob("*.embed-meta.yaml"):
+    for sc_path in iter_sidecar_files(repo_root):
         data = read_sidecar(sc_path)
         if data is None or "current_path" in data:
             continue
@@ -1638,28 +1667,101 @@ def _heal_sidecar_current_paths(repo_root: Path, verbose: bool = False) -> int:
     return healed
 
 
-def migrate_sidecars(repo_root: Path, verbose: bool = False) -> int:
-    """Move co-located *.embed-meta.yaml files to .carta/sidecars/. Returns count moved."""
-    moved = 0
-    carta_dir = repo_root / ".carta"
-    for old_path in repo_root.rglob("*.embed-meta.yaml"):
-        try:
-            old_path.relative_to(carta_dir)
-            continue  # already inside .carta/ — skip
-        except ValueError:
-            pass
-        rel = old_path.relative_to(repo_root)
-        new_path = repo_root / ".carta" / "sidecars" / rel
-        new_path.parent.mkdir(parents=True, exist_ok=True)
-        if new_path.exists():
-            # Canonical sidecar already present — discard stale co-located copy
-            old_path.unlink()
-            moved += 1
+# Directory names the legacy migration never enters: Carta's own state, git
+# internals and worktree checkouts (each carries its own tracked .carta/sidecars/),
+# Claude Code's worktrees, vendored packages.
+_MIGRATE_PRUNE_DIRS = frozenset({".carta", ".claude", ".worktrees", ".git", "node_modules"})
+
+
+def _legacy_sidecar_source(sc_path: Path) -> Optional[Path]:
+    """The source a co-located legacy sidecar sits beside, or None when there is none."""
+    stem = sc_path.name[: -len(".embed-meta.yaml")]
+    if Path(stem).suffix.lower() in SPREADSHEET_SUFFIXES:
+        candidate = sc_path.parent / stem
+        return candidate if candidate.is_file() else None
+    for ext in _SUPPORTED_EXTENSIONS:
+        if ext in SPREADSHEET_SUFFIXES:
             continue
-        shutil.move(str(old_path), str(new_path))
-        if verbose:
-            print(f"  migrated: {rel} → {new_path.relative_to(repo_root)}", flush=True)
-        moved += 1
+        candidate = sc_path.parent / f"{stem}{ext}"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _warn_junk_sidecars(repo_root: Path) -> None:
+    """One stderr line when ``.carta/sidecars/`` holds nested or junk-name sidecars.
+
+    Every reader ignores them; the warning keeps a pile-up visible (a project
+    once accumulated tens of thousands of nested worktree copies unnoticed).
+    """
+    try:
+        junk = find_junk_sidecars(repo_root)
+    except OSError:
+        return
+    n = len(junk["nested"]) + len(junk["junk_name"])
+    if n:
+        print(f"carta embed: ignoring {n} nested/junk sidecar(s) under .carta/sidecars/ "
+              f"— run `carta doctor --fix` to quarantine them", file=sys.stderr, flush=True)
+
+
+def migrate_sidecars(repo_root: Path, verbose: bool = False, cfg: Optional[dict] = None) -> int:
+    """Move genuine legacy co-located sidecars into ``.carta/sidecars/``. Returns count moved.
+
+    Before 0.10 a sidecar sat next to its source (``docs/chip.embed-meta.yaml``
+    beside ``docs/chip.pdf``). This one-off migration is fenced so it can only
+    touch that shape in this checkout:
+
+    * it never enters a directory named ``.carta``, ``.claude``, ``.worktrees``,
+      ``.git`` or ``node_modules``, nor any directory holding a ``.git`` file or
+      dir (a git worktree, submodule or nested repo — their sidecars are theirs),
+      nor a path excluded by ``excluded_paths`` or the always-excluded dirs;
+    * it moves a sidecar only when its source file sits beside it;
+    * it never deletes: when the canonical sidecar already exists the co-located
+      copy is left in place (and reported with ``verbose``).
+
+    Unfenced, it swept every worktree's tracked ``.carta/sidecars/`` into the main
+    tree as nested junk and deleted them from the worktrees.
+    """
+    repo_root = Path(repo_root)
+    excluded = list((cfg or {}).get("excluded_paths", []) or [])
+    moved = 0
+    for dirpath, dirnames, filenames in os.walk(repo_root):
+        cur = Path(dirpath)
+        rel_dir = cur.relative_to(repo_root).as_posix() if cur != repo_root else ""
+        keep = []
+        for d in sorted(dirnames):
+            if d in _MIGRATE_PRUNE_DIRS:
+                continue
+            child = cur / d
+            if (child / ".git").exists():
+                continue  # nested worktree / submodule / repo root
+            rel = f"{rel_dir}/{d}" if rel_dir else d
+            if is_excluded_rel(rel + "/", excluded) or is_excluded_rel(rel, excluded):
+                continue
+            keep.append(d)
+        dirnames[:] = keep
+        for name in sorted(filenames):
+            if not name.endswith(".embed-meta.yaml"):
+                continue
+            old_path = cur / name
+            source = _legacy_sidecar_source(old_path)
+            if source is None:
+                continue  # not a co-located sidecar: leave it alone
+            src_rel = source.relative_to(repo_root).as_posix()
+            if is_excluded_rel(src_rel, excluded):
+                continue
+            new_path = sidecar_path(source, repo_root)
+            if new_path.exists():
+                if verbose:
+                    print(f"  legacy sidecar left in place (canonical exists): "
+                          f"{old_path.relative_to(repo_root)}", flush=True)
+                continue
+            new_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(old_path), str(new_path))
+            if verbose:
+                print(f"  migrated: {old_path.relative_to(repo_root)} → "
+                      f"{new_path.relative_to(repo_root)}", flush=True)
+            moved += 1
     return moved
 
 
@@ -1822,7 +1924,9 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
                      "failed": [], "partial": [], "errors": [], "timed_out": []}
 
     # Migrate any co-located sidecars from old format to .carta/sidecars/
-    migrate_sidecars(repo_root, verbose=verbose)
+    # (fenced: never enters worktrees, nested repos or excluded paths).
+    migrate_sidecars(repo_root, verbose=verbose, cfg=cfg)
+    _warn_junk_sidecars(repo_root)
 
     # Pre-flight: check Qdrant reachability with a short timeout
     if verbose:
@@ -1864,7 +1968,9 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
     # Extension matching is case-insensitive so uppercase .PDF is inducted like .pdf.
     docs_root_path = repo_root / cfg.get("docs_root", "docs/")
     if docs_root_path.is_dir():
-        for file_path in _iter_inductable_files(docs_root_path):
+        for file_path in _iter_inductable_files(
+                docs_root_path, repo_root=repo_root,
+                excluded_paths=cfg.get("excluded_paths", [])):
             sc_path = sidecar_path(file_path, repo_root)
             if not sc_path.exists():
                 stub = generate_sidecar_stub(file_path, repo_root, cfg)
@@ -2094,7 +2200,7 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
     all_sidecar_dicts = []
     sidecars_root = repo_root / ".carta" / "sidecars"
     if sidecars_root.exists():
-        for sc_path in sidecars_root.rglob("*.embed-meta.yaml"):
+        for sc_path in iter_sidecar_files(repo_root):
             data = read_sidecar(sc_path)
             if data is not None:
                 all_sidecar_dicts.append(data)

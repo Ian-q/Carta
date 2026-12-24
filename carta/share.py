@@ -27,6 +27,7 @@ import yaml
 from qdrant_client import QdrantClient
 
 from carta import __version__
+from carta.embed.sidecar_walk import SIDECAR_SUFFIX, iter_sidecar_files, junk_reason
 
 VISUAL_SUFFIX = "_visual"
 # Session-memory collections hold text from Claude Code transcripts — whatever was
@@ -218,7 +219,8 @@ def run_export(cfg: dict, carta_dir: Path, *, output_path=None,
             shutil.copy2(config_src, staging / "config.yaml")
         sidecars_src = carta_dir / "sidecars"
         if sidecars_src.exists():
-            shutil.copytree(sidecars_src, staging / "sidecars")
+            # Nested worktree copies and junk-name sidecars stay behind.
+            shutil.copytree(sidecars_src, staging / "sidecars", ignore=_ignore_junk_sidecars)
         # Spreadsheet companion notes: chunk payloads carry a companion_path into
         # .carta/companions/, so ship them too or the receiver's paths dangle (#99).
         companions_src = carta_dir / "companions"
@@ -284,10 +286,17 @@ def _unpack_bundle(bundle_path: Path, dest_dir: Path) -> None:
         tf.extractall(dest_dir)
 
 
+def _ignore_junk_sidecars(directory, names):
+    """``shutil.copytree`` ignore hook: nested ``.carta`` trees and junk-name sidecars."""
+    return {n for n in names
+            if n == ".carta" or (n.endswith(SIDECAR_SUFFIX) and junk_reason(Path(n)))}
+
+
 def _copy_sidecars_non_destructive(src_dir: Path, dst_dir: Path) -> int:
     """Copy sidecar (or companion) files from src to dst, skipping any that already exist locally.
 
-    Returns the number of files written.
+    Nested ``.carta`` subtrees and junk-name sidecars (see
+    ``carta.embed.sidecar_walk``) are never copied. Returns the number of files written.
     """
     if not src_dir.exists():
         return 0
@@ -296,6 +305,8 @@ def _copy_sidecars_non_destructive(src_dir: Path, dst_dir: Path) -> int:
         if not src.is_file():
             continue
         rel = src.relative_to(src_dir)
+        if ".carta" in rel.parts or (src.name.endswith(SIDECAR_SUFFIX) and junk_reason(rel)):
+            continue
         dst = dst_dir / rel
         if dst.exists():
             continue
@@ -431,9 +442,7 @@ def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
     # else writes this file. Best-effort: never fail the import over a status write.
     try:
         from carta.embed.status import StatusWriter
-        sidecars_dir = carta_dir / "sidecars"
-        n_docs = (sum(1 for _ in sidecars_dir.rglob("*.embed-meta.yaml"))
-                  if sidecars_dir.is_dir() else 0)
+        n_docs = sum(1 for _ in iter_sidecar_files(carta_dir.parent))
         sw = StatusWriter(carta_dir.parent, enabled=True)
         sw.start(total=n_docs)
         if n_docs:

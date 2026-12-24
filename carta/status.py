@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 from carta.embed.induct import read_sidecar, sidecar_path
+from carta.embed.sidecar_walk import iter_sidecar_files
 from carta.embed.staleness import (
     REEMBED_KINDS, UNHASHED_CHANGED, UNHASHED_UNCHANGED, classify,
 )
@@ -98,7 +99,7 @@ def _gather_corpus(repo_root: Path) -> dict:
     sidecars = Path(repo_root) / ".carta" / "sidecars"
     if not sidecars.is_dir():
         return counts
-    for sc in sidecars.rglob("*.embed-meta.yaml"):
+    for sc in iter_sidecar_files(repo_root):  # nested/junk copies skipped
         data = read_sidecar(sc)
         if not data:
             continue

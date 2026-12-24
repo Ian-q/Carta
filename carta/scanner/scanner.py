@@ -1,6 +1,5 @@
 """Carta documentation structural scanner."""
 
-import fnmatch
 import json
 import subprocess
 from datetime import date, datetime
@@ -10,6 +9,8 @@ from typing import Optional
 import yaml
 
 from carta.embed.filetypes import INDUCTION_CHECK_SUFFIXES
+from carta.graph.paths import ALWAYS_EXCLUDED_DIRS, is_excluded_rel
+from carta.embed.sidecar_walk import iter_sidecar_files
 
 
 # ---------------------------------------------------------------------------
@@ -51,35 +52,21 @@ def parse_frontmatter(doc_path: Path) -> Optional[dict]:
 # Machine/tooling dirs that are never valid scan targets — excluded regardless
 # of user config, like .git (skipped in _iter_md_files). Existing repos carry a
 # config.yaml whose excluded_paths replaces DEFAULTS wholesale (_deep_merge does
-# not merge lists), so DEFAULTS alone would never reach them — these must live
-# here to reach existing installs. `.claude/worktrees/` holds full-repo worktree
-# copies; `build/`/`dist/` hold packaging mirrors; `temp/`/`tmp/` are scratch; the
-# rest are vendored deps / virtualenvs / tooling caches whose markdown (READMEs,
-# vendored docs, site-packages) is never project knowledge. Patterns are matched
-# as a path substring (see is_excluded), so envs nested under a subproject — e.g.
-# analysis/**/.pixi/.../site-packages/ — are caught too. All are commonly
-# gitignored yet were still being walked and reported as doc-hygiene issues.
-_ALWAYS_EXCLUDED_DIRS = (
-    ".claude/worktrees/", "build/", "dist/", "temp/", "tmp/",
-    "node_modules/", ".venv/", "venv/", ".pixi/", "site-packages/", ".tox/",
-)
+# not merge lists), so DEFAULTS alone would never reach them. The list and the
+# matching rule live in carta.graph.paths (stdlib-only, so the graph arm can use
+# them without loading the vector stack); this alias keeps the old name.
+_ALWAYS_EXCLUDED_DIRS = ALWAYS_EXCLUDED_DIRS
 
 
 def is_excluded(file_path: Path, cfg: dict, repo_root: Path) -> bool:
-    """Return True if file_path matches any excluded_paths pattern in cfg, or
-    falls under an always-excluded machine/tooling dir."""
+    """Return True if file_path matches any excluded_paths pattern in cfg, falls
+    under an always-excluded machine/tooling dir, or has a junk name (``~$*``,
+    ``._*``, ...). Delegates to ``carta.graph.paths.is_excluded_rel``."""
     try:
-        rel = str(file_path.relative_to(repo_root))
+        rel = file_path.relative_to(repo_root).as_posix()
     except ValueError:
-        rel = str(file_path)
-
-    for pattern in (*_ALWAYS_EXCLUDED_DIRS, *cfg.get("excluded_paths", [])):
-        if pattern.endswith("/"):
-            if rel.startswith(pattern) or ("/" + pattern.rstrip("/") + "/" in "/" + rel):
-                return True
-        elif fnmatch.fnmatch(file_path.name, pattern) or fnmatch.fnmatch(rel, pattern):
-            return True
-    return False
+        rel = file_path.as_posix()
+    return is_excluded_rel(rel, cfg.get("excluded_paths", []) or [])
 
 
 # ---------------------------------------------------------------------------
@@ -569,7 +556,7 @@ def _iter_sidecar_files(repo_root: Path, cfg: dict):
     sidecars_root = repo_root / ".carta" / "sidecars"
     if not sidecars_root.exists():
         return
-    for p in sidecars_root.rglob("*.embed-meta.yaml"):
+    for p in iter_sidecar_files(repo_root):  # nested/junk copies skipped
         data = parse_sidecar(p)
         current_path = data.get("current_path") if data else None
         if current_path:

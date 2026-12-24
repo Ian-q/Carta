@@ -11,6 +11,8 @@ from pathlib import Path
 
 import yaml
 
+from carta.embed.sidecar_walk import iter_sidecar_files
+
 SYNC_SIDECAR_REL = Path(".carta") / "sidecars" / "CLAUDE.md.sync.yaml"
 
 
@@ -63,10 +65,9 @@ def _parse_iso(ts) -> datetime | None:
 
 def latest_embed_time(repo_root: Path) -> datetime | None:
     """Newest indexed_at across all embed sidecars, or None if none/unreadable."""
-    sidecar_dir = repo_root / ".carta" / "sidecars"
     latest: datetime | None = None
     try:
-        paths = list(sidecar_dir.rglob("*.embed-meta.yaml"))
+        paths = list(iter_sidecar_files(repo_root))
     except OSError:
         return None
     for p in paths:
