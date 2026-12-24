@@ -253,7 +253,7 @@ def test_graph_commands_never_load_the_vector_stack(project):
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [checkout, env.get("PYTHONPATH")]))
     proc = subprocess.run([sys.executable, "-c", _FOOTPRINT], cwd=str(project),
-                          capture_output=True, text=True, env=env)
+                          capture_output=True, text=True, env=env, timeout=120)
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stderr.strip().splitlines()[-1]) == []
     assert "2 docs mention 1 path" in proc.stdout
@@ -325,7 +325,7 @@ def test_cli_graph_replay_touches_no_vector_stack(git_repo, tmp_path):
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [checkout, env.get("PYTHONPATH")]))
     proc = subprocess.run([sys.executable, "-c", code], cwd=str(tmp_path),
-                          capture_output=True, text=True, env=env)
+                          capture_output=True, text=True, env=env, timeout=120)
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stderr.strip().splitlines()[-1]) == []
     assert proc.stdout.startswith("Replay  repo=")

@@ -264,10 +264,14 @@ def test_filter_combines_repo_and_worktree(three_sessions):
 
 def test_filtered_dense_query(three_sessions):
     env = three_sessions
+    from carta.embed.embed import DENSE_VECTOR_NAME, collection_is_hybrid
     coll = sidx.sessions_collection(env["cfg"])
+    # Hybrid (named dense) when fastembed imports, legacy unnamed dense otherwise.
+    using = {"using": DENSE_VECTOR_NAME} if collection_is_hybrid(env["client"], coll) else {}
     res = env["client"].query_points(
         coll, query=fake_embedding("thread-safe counter"),
-        query_filter=sidx.session_filter(worktree="feature-x"), limit=10, with_payload=True)
+        query_filter=sidx.session_filter(worktree="feature-x"), limit=10, with_payload=True,
+        **using)
     assert res.points and {p.payload["session_id"] for p in res.points} == {"wt-mid"}
 
 

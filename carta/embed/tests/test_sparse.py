@@ -1,9 +1,15 @@
 import pytest
 
-# These tests exercise the real fastembed BM25 model, which ships in the optional
-# `[hybrid]` extra. Skip cleanly when it is not installed (e.g. base CI) rather
-# than failing — mirrors the optional-dependency handling in test_colpali.py.
-pytest.importorskip("fastembed", reason="hybrid extra (fastembed) not installed")
+import os
+
+# These tests exercise the real fastembed BM25 model, which downloads Qdrant/bm25
+# from the Hugging Face hub on first use. fastembed is a core dependency now (#180),
+# so CI has it — but tests must never touch the network, so they run only on request:
+# CARTA_REAL_MODEL_TESTS=1 pytest carta/embed/tests/test_sparse.py
+if not os.environ.get("CARTA_REAL_MODEL_TESTS"):
+    pytest.skip("loads the real BM25 model (network); set CARTA_REAL_MODEL_TESTS=1",
+                allow_module_level=True)
+pytest.importorskip("fastembed", reason="fastembed not installed")
 
 from carta.embed.sparse import embed_sparse_document, embed_sparse_query, SparseVec
 

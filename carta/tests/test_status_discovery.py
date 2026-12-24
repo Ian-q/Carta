@@ -25,7 +25,7 @@ def _project(root, name, url="http://qdrant.example:6333"):
 
 
 def _args(**kw):
-    base = {"check": False, "json": True, "scan": None}
+    base = {"check": False, "json": True, "scan": None, "worktrees": False}
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -81,12 +81,12 @@ def test_list_worktrees_returns_worktrees_with_carta_config(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com"]
-    subprocess.run(git + ["init", "-q"], check=True)
-    subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    subprocess.run(git + ["init", "-q"], check=True, timeout=120)
+    subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "init"], check=True, timeout=120)
     with_cfg = tmp_path / "wt-a"
     without_cfg = tmp_path / "wt-b"
-    subprocess.run(git + ["worktree", "add", "-q", str(with_cfg)], check=True)
-    subprocess.run(git + ["worktree", "add", "-q", str(without_cfg)], check=True)
+    subprocess.run(git + ["worktree", "add", "-q", str(with_cfg)], check=True, timeout=120)
+    subprocess.run(git + ["worktree", "add", "-q", str(without_cfg)], check=True, timeout=120)
     _project(with_cfg, "repo")
     found = [p.resolve() for p in status.list_worktrees(repo)]
     assert found == [with_cfg.resolve()]
@@ -151,10 +151,10 @@ def test_worktrees_of_registered_projects_are_listed(home, capsys, monkeypatch):
     wt = _project(home / "alpha-wt", "alpha", url="http://stale.example:6333")
     register_project(main, "alpha", "http://qdrant.example:6333")
     monkeypatch.setattr(
-        status, "list_worktrees",
-        lambda root: [wt] if root.resolve() == main.resolve() else [],
+        status, "worktree_layout",
+        lambda root: (main, [wt]) if root.resolve() == main.resolve() else (None, []),
     )
-    doc = _run_json(capsys)
+    doc = _run_json(capsys, worktrees=True)  # collapsed by default since #175
     rows = {r["path"]: r for r in doc["others"]}
     assert rows[str(wt.resolve())]["source"] == "worktree"
     assert rows[str(wt.resolve())]["qdrant_url"] == "http://stale.example:6333"

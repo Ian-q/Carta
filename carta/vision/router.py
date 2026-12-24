@@ -223,6 +223,11 @@ class SmartRouter:
         # operations through this lock; Ollama HTTP calls run unlocked so they
         # can overlap across worker threads.
         self._fitz_lock = threading.Lock()
+        # Cancel signal for every model call this router makes (#183). The
+        # visual drain runs one page at a time and points this at the current
+        # page's cancel event, so a timed-out page stops at its next streamed
+        # line whichever routing path it is on.
+        self.cancel_event: Optional[threading.Event] = None
 
     def extract_pdf(
         self,
@@ -499,8 +504,23 @@ class SmartRouter:
             # Return the low-yield OCR result rather than discarding it
             return [self._make_chunk(page_num, 0, ocr_text, "glm-ocr", page_class_str)]
 
-    def extract_page_deep(self, page: Any, page_num: int) -> list[dict]:
-        """High-DPI tiled extraction: transcription + structure prompt per tile."""
+    def extract_page_deep(
+        self,
+        page: Any,
+        page_num: int,
+        cancel_event: Optional[threading.Event] = None,
+        on_progress: Optional[Any] = None,
+    ) -> list[dict]:
+        """High-DPI tiled extraction: transcription + structure prompt per tile.
+
+        ``cancel_event`` (#183): once set, no further tile is rendered and no
+        further model call starts; a call in flight stops at its next streamed
+        line. The chunks gathered so far are returned and the caller decides
+        whether to keep them (the visual drain discards a cancelled page).
+        ``on_progress()`` is called after every model call, success or failure,
+        so the drain can time a deep page by inactivity rather than by its
+        total length (a page can need dozens of tiles).
+        """
         dpi = int(self.deep_cfg.get("dpi", 300))
         # Clamp rather than pass through raw config: tile_rects raises on an
         # out-of-range tile_px/overlap (nontermination guard), but a config
@@ -516,7 +536,12 @@ class SmartRouter:
             r = page.rect
             tiles = tile_rects(r.x0, r.y0, r.x1, r.y1, dpi, tile_px, overlap)
         chunks: list[dict] = []
+        def _cancelled() -> bool:
+            return cancel_event is not None and cancel_event.is_set()
+
         for t_idx, (tx0, ty0, tx1, ty1) in enumerate(tiles):
+            if _cancelled():
+                break
             try:
                 with self._fitz_lock:
                     pix = page.get_pixmap(dpi=dpi, clip=fitz.Rect(tx0, ty0, tx1, ty1))
@@ -531,12 +556,19 @@ class SmartRouter:
                 ("transcription", self.ocr_model, GLM_OCR_PROMPT),
                 ("structure", self.vision_model, DEEP_STRUCTURE_PROMPT),
             ):
+                if _cancelled():
+                    break
                 try:
                     text = self._call_ollama_vision(
                         png, model=model, prompt=prompt,
                         timeout=self.vision_call_timeout,
+                        cancel_event=cancel_event,
                     )
                 except Exception as exc:  # a failed tile degrades, never aborts
+                    if on_progress is not None:
+                        on_progress()
+                    if _cancelled():
+                        break
                     print(
                         f"Warning: deep {extraction} failed page {page_num} "
                         f"tile {t_idx}: {exc}",
@@ -544,6 +576,8 @@ class SmartRouter:
                     )
                     self._note_failure(page_num, model, t_idx, exc)
                     continue
+                if on_progress is not None:
+                    on_progress()
                 if not text.strip():
                     continue
                 ch = self._make_chunk(page_num, t_idx, text, model, "deep_scan")
@@ -627,12 +661,17 @@ class SmartRouter:
         model: str,
         prompt: str,
         timeout: int = 300,
+        cancel_event: Optional[threading.Event] = None,
     ) -> str:
         """Call Ollama vision API using streaming to avoid response-length timeouts.
 
         With stream=True, the timeout applies per-read rather than per-complete-response,
         so dense tables that generate thousands of tokens don't hit the configured timeout wall.
+        The flip side is that a runaway generation never times out on its own:
+        a set ``cancel_event`` ends the call at the next streamed line (#183).
         """
+        if cancel_event is None:
+            cancel_event = self.cancel_event
         b64 = base64.b64encode(image_png_bytes).decode("utf-8")
         # Context-manage the streamed response: iter_lines breaks early on the
         # first done:true line, leaving the body undrained — without an explicit
@@ -650,6 +689,8 @@ class SmartRouter:
                 )
             parts: list[str] = []
             for line in resp.iter_lines():
+                if cancel_event is not None and cancel_event.is_set():
+                    raise RuntimeError("vision call cancelled (page timed out)")
                 if not line:
                     continue
                 chunk = json.loads(line)

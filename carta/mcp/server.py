@@ -14,15 +14,14 @@ import sys
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
-from qdrant_client import QdrantClient
 from typing import Literal, Optional, Union
 
-from carta.config import find_config, load_config, ConfigError, query_ollama_url
-from carta.embed.embed import get_embedding
-from carta.embed.pipeline import run_search, run_focus, run_embed_file, discover_stale_files, run_embed, FILE_TIMEOUT_S, _text_source, _rrf_merge_collections
+from carta.config import find_config, load_config, ConfigError
+from carta.embed.pipeline import (
+    run_search, run_focus, run_embed_file, run_embed, FILE_TIMEOUT_S, QueryEmbeddingError,
+)
 from carta.embed.lock import embed_lock, EmbedLockHeld
 from carta.scanner.scanner import check_embed_induction_needed, check_embed_drift
-from carta.search.scoped import get_search_collections
 
 # Direct ALL log output to stderr — stdout is reserved for JSON-RPC framing
 logging.basicConfig(
@@ -40,6 +39,8 @@ mcp_server = FastMCP("carta")
 # the cap rounds to 0 for top_k 1-2, suppressing the visual lane outright on exactly
 # the narrow questions where one page image is the whole answer. Keep one slot.
 _MCP_VISUAL_FLOOR = 1
+
+_SEARCH_SCOPES = ("repo", "shared", "global")
 
 
 # ---------------------------------------------------------------------------
@@ -91,27 +92,29 @@ def carta_search(
 ) -> list[dict] | dict:
     """Search embedded project documentation for chunks relevant to query.
 
-    Searches both text collections (standard embedding) and visual collections
-    (ColPali late-interaction retrieval when enabled). Visual results include
-    image data that can be displayed by vision-capable clients.
+    Runs the same hybrid retrieval as `carta search` (BM25 + dense, fused by rank,
+    one result per file, optional rerank) over text collections, and ColPali
+    late-interaction retrieval over the visual collection when enabled. Visual
+    results include image data that can be displayed by vision-capable clients.
 
     Args:
         query: Natural language search query.
         top_k: Maximum number of results to return (default 5).
-        scope: Search scope - "repo" (current project only), "shared" (project + 
+        scope: Search scope - "repo" (current project only), "shared" (project +
                permitted cross-project), or "global" (global collections only).
         hypothetical: Optional but recommended for any non-trivial question. Write 2-5
                sentences phrased the way THIS project's own docs/datasheets/plans would
                state the answer — your best guess, with plausible specifics. It does NOT
                need to be correct: it is blended into the semantic match so documents
-               worded differently from the question are found (measured: MRR +0.24,
-               recall@5 0.54 -> 0.77 on a hard eval set). This tool's text search is
-               semantic only, so the blend moves the whole text ranking; the visual
-               (page-image) lane still searches with `query`.
+               worded differently from the question are found (measured on the dense
+               lane alone: MRR +0.24, recall@5 0.54 -> 0.77 on a hard eval set). It moves the semantic (dense)
+               lane only; the keyword lane and the visual (page-image) lane still
+               search with `query`.
 
     Returns:
-        List of result dicts: {score, source, page, section_heading, excerpt}.
-        Visual results also include {type: "visual", image_b64}.
+        List of result dicts: {score, source, page, section_heading, excerpt,
+        text_source}, best first. `score` is the fused rank score, comparable only
+        within one response. Visual results also include {type: "visual", image_b64}.
         On failure, returns {"error": "<type>", "detail": "<message>"}.
     """
     try:
@@ -119,78 +122,36 @@ def carta_search(
         repo_root = _repo_root_from_cfg()
     except (ConfigError, FileNotFoundError) as e:
         return {"error": "service_unavailable", "detail": str(e)}
-    
+
+    if scope not in _SEARCH_SCOPES:
+        return {"error": "invalid_request",
+                "detail": f"Invalid scope: {scope}. Must be one of {', '.join(_SEARCH_SCOPES)}."}
+
     try:
-        # Get collections to search based on scope
-        collections = get_search_collections(cfg, scope)
-
-        # Search across all collections, keeping each collection's hits as its own
-        # ranked list: the merge below fuses by RANK, and rank is only meaningful
-        # within a collection. Flattening first would destroy it.
-        text_lanes: list[list[dict]] = []
-        visual_lanes: list[list[dict]] = []
-        # Every lane is fetched exactly `top_k` deep, and no deeper. The fused order
-        # is rank-major and `_apply_visual_cap` admits non-visual hits unconditionally
-        # until the pool is full, so `top_k` per lane already supplies every hit that
-        # can possibly be admitted — a deeper fetch is provably output-identical here.
-        # It would only start to matter if this path later grew `_dedupe_by_source`,
-        # which collapses hits and so needs candidates in reserve. Depth is not free:
-        # each text hit carries its chunk text, and each visual hit costs a page
-        # render plus a base64 encode, paid whether or not the merge keeps it.
-        for coll_name in collections:
-            try:
-                # Check if this is a visual collection
-                if coll_name.endswith("_visual"):
-                    # Search visual collection using ColPali late-interaction
-                    results = _run_search_visual_collection(
-                        query, cfg, coll_name, top_k, repo_root
-                    )
-                    visual_lanes.append(results)
-                else:
-                    # Search text collection using standard embedding
-                    results = _run_search_collection(
-                        query, cfg, coll_name, top_k, hypothetical=hypothetical
-                    )
-                    # Mark results with type for downstream processing
-                    for r in results:
-                        r["type"] = "text"
-                    text_lanes.append(results)
-            except QueryEmbeddingError:
-                # The query itself could not be embedded (Ollama outage). This is not a
-                # per-collection miss — it's identical for every text collection — so
-                # surface it instead of swallowing it into empty results, which would be
-                # reported to the agent as "no results / nothing embedded" (#79).
-                raise
-            except CollectionMissing:
-                # This collection does not exist yet — other collections may still answer.
-                continue
-
-        # Fuse by rank, never by raw score. Text hits carry dense cosine (~0.4-0.8)
-        # and visual hits carry ColPali MaxSim (a sum over query tokens, ~10-40);
-        # one comparator over both puts every page image above every text chunk
-        # (#120). RRF discards magnitude, so a rank-0 text hit and a rank-0 visual
-        # hit compete fairly. Text lanes go first: ties break toward earlier lanes.
-        visual_max_ratio = cfg.get("search", {}).get("fusion", {}).get(
-            "visual_max_ratio", 1.0
-        )
-        results = _rrf_merge_collections(
-            text_lanes + visual_lanes,
-            top_k,
-            visual_max_ratio=visual_max_ratio,
-            visual_floor=_MCP_VISUAL_FLOOR,
-        )
-
+        # The CLI's run_search, so agents get the ranking `carta search` and
+        # `carta eval` measure (#179). Only the depth differs: the agent picks it.
+        search_cfg = {**cfg, "search": {**cfg.get("search", {}), "top_n": top_k}}
+        # stdout is the JSON-RPC transport; nothing the pipeline prints may reach it.
+        with contextlib.redirect_stdout(sys.stderr):
+            results = run_search(query, search_cfg, hypothetical=hypothetical, scope=scope,
+                                 visual_floor=_MCP_VISUAL_FLOOR)
     except QueryEmbeddingError as e:
+        # A dead embedding backend is an error, never "no results" (#79).
         return {"error": "embedding_unavailable", "detail": str(e)}
     except ValueError as e:
-        # Invalid scope parameter
         return {"error": "invalid_request", "detail": str(e)}
     except Exception as e:
-        _logger.warning("carta_search unexpected error: %s", e)
+        _logger.warning("carta_search failed: %s", e)
         return {"error": "service_unavailable", "detail": str(e)}
-    
-    # Format results for return (page/section anchors + visual image passthrough)
-    return [_format_search_result(r) for r in results]
+
+    formatted = []
+    for r in results:
+        if r.get("type") == "visual" and not r.get("image_b64") and r.get("png_path"):
+            png = repo_root / r["png_path"]
+            if png.exists():
+                r = {**r, "image_b64": _load_image_as_base64(png)}
+        formatted.append(_format_search_result(r))
+    return formatted
 
 
 # Registered via add_tool() rather than the @mcp_server.tool() decorator so carta_search
@@ -257,222 +218,6 @@ def carta_focus(source: str, query: str = "", top_k: int = 15) -> list[dict] | d
 mcp_server.add_tool(carta_focus)
 
 
-class QueryEmbeddingError(RuntimeError):
-    """The search query itself could not be embedded (Ollama down/misconfigured/empty
-    vector). Distinct from a per-collection Qdrant miss so carta_search can surface it
-    as an error instead of swallowing it into empty results (#79)."""
-
-
-class CollectionMissing(Exception):
-    """The collection does not exist. Safe to skip — other collections may still answer."""
-
-
-class QdrantQueryError(Exception):
-    """The query itself failed. NOT safe to skip — it is identical for every collection."""
-
-
-def _run_search_collection(query: str, cfg: dict, collection_name: str, top_n: int,
-                           hypothetical: str | None = None) -> list[dict]:
-    """Search a single collection for chunks semantically similar to query.
-
-    Args:
-        query: Natural language search query.
-        cfg: Carta config dict.
-        collection_name: Name of the Qdrant collection to search.
-        top_n: Maximum number of results.
-
-    Returns:
-        List of dicts: {"score": float, "source": str, "excerpt": str,
-        "page": int|None, "section_heading": str}
-
-    Raises:
-        QueryEmbeddingError: the query could not be embedded (embedding-backend outage).
-        CollectionMissing: the collection does not exist — safe for the caller to skip.
-        QdrantQueryError: the Qdrant query itself failed — NOT safe to skip, since it is
-            identical for every collection.
-    """
-    from qdrant_client.http.exceptions import UnexpectedResponse
-
-    from carta.embed.embed import DENSE_VECTOR_NAME, collection_is_hybrid
-    from carta.search import hyde
-
-    ollama_url = query_ollama_url(cfg)
-    model = cfg["embed"]["ollama_model"]
-
-    # Embed first: a failure here is a backend outage, not a collection miss. Raise a
-    # typed error so carta_search reports it rather than skipping the collection (#79).
-    try:
-        query_vec = get_embedding(query, ollama_url=ollama_url, model=model, prefix="search_query: ")
-    except Exception as e:
-        raise QueryEmbeddingError(
-            f"Could not embed the query — is Ollama running at {ollama_url} and the "
-            f"'{model}' model pulled? Run: carta doctor\n(Detail: {e})"
-        ) from e
-    if hyde.usable(hypothetical):
-        # HyDE: blend the caller's hypothetical answer into the dense query vector.
-        try:
-            hyp_vec = hyde.embed_hypothetical(hypothetical, ollama_url, model)
-        except Exception as e:
-            raise QueryEmbeddingError(
-                f"Could not embed the hypothetical — is Ollama running at {ollama_url} and the "
-                f"'{model}' model pulled? Run: carta doctor\n(Detail: {e})"
-            ) from e
-        query_vec = hyde.blend(query_vec, hyp_vec)
-
-    client = QdrantClient(url=cfg["qdrant_url"], timeout=10)
-    try:
-
-        query_kwargs = {
-            "collection_name": collection_name,
-            "query": query_vec,
-            "limit": top_n,
-            "with_payload": True,
-        }
-        # Named-vector (hybrid-schema) collections REQUIRE `using=`; Qdrant 400s without
-        # it. Legacy unnamed-dense collections reject `using=`, so it must be omitted.
-        if collection_is_hybrid(client, collection_name):
-            query_kwargs["using"] = DENSE_VECTOR_NAME
-
-        try:
-            response = client.query_points(**query_kwargs)
-        except UnexpectedResponse as e:
-            # Qdrant's real 404 signal is the status code, not the error text — the
-            # response body (embedded verbatim in str(e)) can coincidentally contain
-            # "not found" on an unrelated failure (a 500, a proxy error page, ...), which
-            # would silently misclassify a real query failure as a benign missing
-            # collection. Same pattern as collection_is_hybrid() in carta/embed/embed.py.
-            if e.status_code == 404:
-                raise CollectionMissing(collection_name) from e
-            raise QdrantQueryError(
-                f"Qdrant search failed for {collection_name}: {e}"
-            ) from e
-        except Exception as e:
-            # Some transports raise a plain exception (no status_code) for a 404-ish
-            # failure. Fall back to a text match only here, never for UnexpectedResponse.
-            err = str(e).lower()
-            if "404" in err or "not found" in err or "doesn't exist" in err:
-                raise CollectionMissing(collection_name) from e
-            raise QdrantQueryError(
-                f"Qdrant search failed for {collection_name}: {e}"
-            ) from e
-
-        hits = []
-        for r in response.points:
-            payload = r.payload or {}
-            hits.append({
-                "score": r.score,
-                "source": payload.get("file_path", payload.get("slug", "")),
-                "excerpt": payload.get("text", ""),
-                "page": payload.get("page") or payload.get("page_num"),
-                "section_heading": payload.get("section_heading", ""),
-                "text_source": _text_source(payload),
-            })
-        return hits
-    finally:
-        client.close()
-
-
-def _run_search_visual_collection(
-    query: str,
-    cfg: dict,
-    collection_name: str,
-    top_n: int,
-    repo_root: Path,
-) -> list[dict]:
-    """Search a visual collection using ColPali late-interaction retrieval.
-
-    Args:
-        query: Natural language search query.
-        cfg: Carta config dict.
-        collection_name: Name of the visual Qdrant collection (e.g., "project_visual").
-        top_n: Maximum number of results.
-        repo_root: Repository root path for resolving image paths.
-
-    Returns:
-        List of dicts with score, source, and image data for visual results.
-    """
-    from qdrant_client import QdrantClient
-    from qdrant_client.models import Filter
-    from carta.embed.colpali import is_colpali_available, ColPaliEmbedder, ColPaliError
-
-    if not is_colpali_available():
-        _logger.warning("ColPali not available, skipping visual collection search")
-        return []
-
-    embed_cfg = cfg.get("embed", {})
-    model_name = embed_cfg.get("colpali_model", "vidore/colqwen2-v1.0")
-    device = embed_cfg.get("colpali_device", "cpu")
-
-    try:
-        # Initialize ColPali embedder for query encoding
-        embedder = ColPaliEmbedder(
-            model_name=model_name,
-            device=device,
-            batch_size=1,
-        )
-
-        # Encode the query text as multi-vector patches
-        query_vectors = embedder.embed_query(query)
-        
-        # Convert to list format for Qdrant multi-vector query
-        if hasattr(query_vectors, "tolist"):
-            query_vector_list = query_vectors.tolist()
-        else:
-            query_vector_list = list(query_vectors)
-
-        # Search the visual collection using late-interaction MaxSim
-        client = QdrantClient(url=cfg["qdrant_url"], timeout=10)
-        try:
-        
-            try:
-                response = client.query_points(
-                    collection_name=collection_name,
-                    query=query_vector_list,  # Multi-vector query for MaxSim
-                    using="colpali",  # Specify the multi-vector field
-                    limit=top_n,
-                    with_payload=True,
-                )
-            except Exception as e:
-                _logger.warning("Qdrant visual search failed for %s: %s", collection_name, e)
-                return []
-
-            # Format results with image data
-            hits = []
-            for r in response.points:
-                payload = r.payload or {}
-                png_path_str = payload.get("png_path", "")
-            
-                # Load the image if path is available
-                image_b64 = ""
-                if png_path_str:
-                    png_path = repo_root / png_path_str
-                    if png_path.exists():
-                        image_b64 = _load_image_as_base64(png_path)
-            
-                hits.append({
-                    "score": r.score,
-                    "source": f"{payload.get('file_path', payload.get('slug', ''))} (page {payload.get('page_num', '?')})",
-                    "excerpt": f"Visual match from page {payload.get('page_num', '?')}",
-                    "type": "visual",
-                    "image_b64": image_b64,
-                    "page": payload.get("page_num"),
-                    "section_heading": "",
-                    "png_path": png_path_str,
-                    "text_source": "visual",
-                })
-        
-            return hits
-        finally:
-            client.close()
-
-    except ColPaliError as e:
-        _logger.warning("ColPali query encoding failed: %s", e)
-        return []
-    except Exception as e:
-        _logger.warning("Visual search failed for %s: %s", collection_name, e)
-        return []
-
-
 def _load_image_as_base64(png_path: Path) -> str:
     """Load a PNG file and return as base64-encoded string.
 
@@ -535,7 +280,18 @@ def carta_embed(
 
 
 def _carta_embed_run(scope, path, force, cfg) -> dict:
-    """Run the scope-specific embed. The caller holds the single-writer embed lock."""
+    """Run the scope-specific embed. The caller holds the single-writer embed lock.
+
+    stdout is the MCP JSON-RPC transport, and the embed pipeline prints progress and
+    warnings to it (e.g. the ungated "0 extractable characters" warning). One stray
+    line corrupts the client's stream, so every scope runs with stdout sent to
+    stderr — not per scope, which is how `file` was once left unguarded (#177).
+    """
+    with contextlib.redirect_stdout(sys.stderr):
+        return _carta_embed_scoped(scope, path, force, cfg)
+
+
+def _carta_embed_scoped(scope, path, force, cfg) -> dict:
     # scope='file' path
     if scope == "file":
         if path is None:
@@ -568,10 +324,8 @@ def _carta_embed_run(scope, path, force, cfg) -> dict:
         try:
             repo_root = _repo_root_from_cfg()
             # Same code path as plain `carta embed` (#152), restricted to files
-            # changed since embed. stdout is the MCP transport: keep the
-            # pipeline's progress prints off it.
-            with contextlib.redirect_stdout(sys.stderr):
-                summary = run_embed(repo_root, cfg, verbose=False, stale_only=True)
+            # changed since embed.
+            summary = run_embed(repo_root, cfg, verbose=False, stale_only=True)
             out = {"status": "ok", "scope": "stale",
                    "reembedded": summary.get("reembedded", 0),
                    "hashes_backfilled": summary.get("hashes_backfilled", 0)}
@@ -589,8 +343,7 @@ def _carta_embed_run(scope, path, force, cfg) -> dict:
     if scope == "all":
         try:
             repo_root = _repo_root_from_cfg()
-            with contextlib.redirect_stdout(sys.stderr):
-                result = run_embed(repo_root, cfg, verbose=False)
+            result = run_embed(repo_root, cfg, verbose=False)
             return result
         except (ConfigError, FileNotFoundError) as e:
             return {"error": "service_unavailable", "detail": str(e)}

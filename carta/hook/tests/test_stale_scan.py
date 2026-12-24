@@ -323,7 +323,7 @@ from carta.hook.stale_scan import collect_staged, collect_pushed
 
 
 def _git(repo, *args):
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True, timeout=120)
 
 
 @pytest.fixture
@@ -350,11 +350,11 @@ def test_collect_pushed_uses_range_and_pushed_tip(repo):
     (repo / "docs" / "a.md").write_text("v1\n")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", "c1")
-    base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+    base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, timeout=120).stdout.strip()
     (repo / "docs" / "a.md").write_text("## A\nv2 changed\n")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", "c2")
-    tip = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+    tip = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, timeout=120).stdout.strip()
     cfg = {"docs_root": "docs/", "excluded_paths": []}
     stdin_lines = [f"refs/heads/main {tip} refs/heads/main {base}"]
     docs = collect_pushed(repo, cfg, stdin_lines)
@@ -367,7 +367,7 @@ def test_collect_pushed_new_branch_zero_oid(repo):
     (repo / "docs" / "a.md").write_text("## A\nnew branch content\n")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", "c1")
-    tip = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+    tip = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, timeout=120).stdout.strip()
     cfg = {"docs_root": "docs/", "excluded_paths": []}
     zero = "0" * 40
     stdin_lines = [f"refs/heads/feature {tip} refs/heads/feature {zero}"]
@@ -394,7 +394,7 @@ def test_collect_range_returns_scoped_docs_at_tip(repo):
     (repo / "docs" / "a.md").write_text("v1\n")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", "c1")
-    base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+    base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, timeout=120).stdout.strip()
     (repo / "docs" / "a.md").write_text("## A\nv2 changed\n")
     (repo / "docs" / "b.md").write_text("## B\nbrand new\n")
     (repo / "src.py").write_text("print()\n")
@@ -413,7 +413,7 @@ def test_collect_range_two_dot_range(repo):
     (repo / "docs" / "a.md").write_text("v1\n")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", "c1")
-    base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+    base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, timeout=120).stdout.strip()
     (repo / "docs" / "a.md").write_text("## A\nv2\n")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", "c2")

@@ -325,11 +325,11 @@ def test_import_from_a_linked_worktree_names_repo_and_worktree_right(env):
     import subprocess
     root = env["root"]
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-    subprocess.run(git + ["-C", str(root), "init", "-q"], check=True)
+    subprocess.run(git + ["-C", str(root), "init", "-q"], check=True, timeout=120)
     subprocess.run(git + ["-C", str(root), "commit", "-q", "--allow-empty", "-m", "i"],
-                   check=True)
+                   check=True, timeout=120)
     wt = env["tmp"] / "widgets-exporter"
-    subprocess.run(git + ["-C", str(root), "worktree", "add", "-q", str(wt)], check=True)
+    subprocess.run(git + ["-C", str(root), "worktree", "add", "-q", str(wt)], check=True, timeout=120)
     cm.run_import(env["cfg"], wt, db_path=env["db"], client=env["client"],
                   transcripts_dir=env["tdir"], verbose=False)
     heads = {p.payload["session_id"]: p.payload for p in _points(env)

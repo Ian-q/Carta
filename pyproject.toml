@@ -18,12 +18,12 @@ classifiers = [
     "Operating System :: MacOS",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Software Development :: Documentation",
 ]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "PyYAML>=6.0",
     "qdrant-client>=1.7",
@@ -32,11 +32,18 @@ dependencies = [
     # <2: mcp 2.0.0 (2026-07-28) removed the mcp.server.fastmcp module this
     # server imports. Lift the ceiling only together with a port to the 2.x API.
     "mcp>=1.7.1,<2",
+    # Hybrid search's BM25 lane and the recall hook's cross-encoder judge. Required,
+    # not an extra (#180): a collection's schema is fixed at creation, so a plain
+    # install without it built dense-only collections for good. ~40 MB of wheels
+    # (onnxruntime is most of it), available for every platform/Python we support.
+    "fastembed>=0.4",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7.0", "openpyxl>=3.1"]
+dev = ["pytest>=7.0", "pytest-timeout>=2.1", "openpyxl>=3.1"]
 spreadsheet = ["openpyxl>=3.1"]
+# Kept so existing `carta-cc[hybrid]` install commands still resolve; fastembed is
+# now a core dependency (#180), so this extra adds nothing.
 hybrid = [
     "fastembed>=0.4",
 ]
@@ -53,6 +60,9 @@ visual = [
     "accelerate>=0.26.0",
     "pillow>=10.0.0",
     "numpy>=1.24.0",
+    # Read by `carta doctor`'s memory check, which is about visual embedding; the
+    # check skips cleanly when psutil is absent.
+    "psutil>=5.9",
 ]
 
 [project.urls]
@@ -70,7 +80,21 @@ where = ["."]
 include = ["carta*"]
 
 [tool.setuptools.package-data]
-"carta" = ["skills/*/SKILL.md", "hooks/*.sh"]
+"carta" = [
+    "skills/*/SKILL.md",
+    "hooks/*.sh",
+    "eval/datasets/*.yaml",
+    "hook/eval/*.yaml",
+    "install/config.yaml.example",
+    "install/install.sh",
+]
 
 [tool.setuptools.dynamic]
 version = {attr = "carta.__version__"}
+
+[tool.pytest.ini_options]
+# Per-test ceiling (#186): a test that hangs (a stuck subprocess, a socket
+# with no timeout) fails with a traceback instead of eating the CI job.
+# Generous because the suite also runs on loaded laptops; override one test
+# with @pytest.mark.timeout(N).
+timeout = 300
