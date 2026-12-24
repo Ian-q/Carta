@@ -469,9 +469,9 @@ class PreflightChecker:
     # ═════════════════════════════════════════════════════════════════
 
     def _check_python_version(self) -> PreflightCheck:
-        """Check Python version is 3.10+."""
+        """Check Python version is 3.11+ (matches requires-python)."""
         version = sys.version_info
-        min_version = (3, 10)
+        min_version = (3, 11)
 
         if version >= min_version:
             return PreflightCheck(
@@ -479,16 +479,16 @@ class PreflightChecker:
                 status="pass",
                 message=f"Python {version.major}.{version.minor}.{version.micro} (supported)",
                 category="environment",
-                details={"min_required": "3.10", "current": f"{version.major}.{version.minor}.{version.micro}"},
+                details={"min_required": "3.11", "current": f"{version.major}.{version.minor}.{version.micro}"},
             )
         else:
             return PreflightCheck(
                 name="python_version",
                 status="fail",
-                message=f"Python {version.major}.{version.minor} (requires 3.10+)",
+                message=f"Python {version.major}.{version.minor} (requires 3.11+)",
                 category="environment",
                 fixable=False,
-                suggestion="Install Python 3.10 or newer from python.org or your package manager",
+                suggestion="Install Python 3.11 or newer from python.org or your package manager",
             )
 
     def _check_pip(self) -> PreflightCheck:

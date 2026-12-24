@@ -15,7 +15,7 @@
 Run these from anywhere. Confirm each before proceeding.
 
 ```bash
-# Python 3.10+
+# Python 3.11+
 python3 --version
 
 # pip available
