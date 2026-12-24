@@ -1,118 +1,168 @@
 name: Release
 
+# Releases are cut from a tag, never from a branch (#187). The version bump and the
+# CHANGELOG heading land on main in a normal PR first; pushing tag vX.Y.Z then runs
+# verify → publish (PyPI trusted publishing) → GitHub Release. Nothing here writes
+# to the repository except the GitHub Release itself.
+#
+# workflow_dispatch is a dry run: pick a branch or tag under "Use workflow from",
+# give the version it should be released as, and every check, the tests, the build
+# and the wheel smoke test run against it. It never publishes.
+
 on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version the selected ref would be released as (e.g. 0.21.0). Dry run: nothing is published.'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
-    name: Sync versions, build, and publish
+  verify:
+    name: Verify, test, build
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
 
     steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: main
-          fetch-depth: 0
-
-      - name: Parse tag version
+      - name: Resolve the release tag
         id: tag
         env:
-          TAG: ${{ github.ref_name }}
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          VERSION="${TAG#v}"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "Tag: $TAG  →  Version: $VERSION"
-
-      - name: Update version numbers
-        id: bump
-        env:
-          VERSION: ${{ steps.tag.outputs.version }}
-        run: |
-          python3 - <<'EOF'
-          import re, os, sys
-
-          version = os.environ["VERSION"]
-          changed = []
-
-          # carta/__init__.py
-          path = "carta/__init__.py"
-          with open(path) as f:
-              old = f.read()
-          new = re.sub(r'__version__ = "[^"]*"', f'__version__ = "{version}"', old)
-          if new != old:
-              with open(path, "w") as f:
-                  f.write(new)
-              changed.append(path)
-
-          # .claude-plugin/plugin.json
-          path = ".claude-plugin/plugin.json"
-          with open(path) as f:
-              old = f.read()
-          new = re.sub(r'"version":\s*"[^"]*"', f'"version": "{version}"', old)
-          if new != old:
-              with open(path, "w") as f:
-                  f.write(new)
-              changed.append(path)
-
-          # .claude-plugin/marketplace.json
-          path = ".claude-plugin/marketplace.json"
-          with open(path) as f:
-              old = f.read()
-          new = re.sub(r'"version":\s*"[^"]*"', f'"version": "{version}"', old)
-          if new != old:
-              with open(path, "w") as f:
-                  f.write(new)
-              changed.append(path)
-
-          if changed:
-              print(f"Updated: {', '.join(changed)}")
-          else:
-              print("Versions already in sync.")
-          EOF
-
-      - name: Commit and push version bumps
-        env:
-          VERSION: ${{ steps.tag.outputs.version }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add carta/__init__.py .claude-plugin/plugin.json .claude-plugin/marketplace.json
-          if git diff --staged --quiet; then
-            echo "Versions already in sync — no commit needed."
+          if [ "$EVENT" = "push" ]; then
+            TAG="$REF_NAME"
           else
-            git commit -m "chore: sync version to ${VERSION}"
-            git push origin HEAD:main
+            TAG="v${INPUT_VERSION#v}"
+          fi
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$'; then
+            echo "::error::'$TAG' is not a release tag (expected vX.Y.Z)"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "Release tag: $TAG (dry run: $([ "$EVENT" = push ] && echo no || echo yes))"
+
+      # On a tag push github.sha is the tagged commit; on a dry run it is the
+      # selected branch or tag. Either way the code built is the code checked.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Tag must be on main
+        if: github.event_name == 'push'
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::The tagged commit is not on main. Merge the release PR first, then tag main."
+            exit 1
           fi
 
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
-      - name: Build distribution
-        run: |
-          pip install build
-          python -m build
-
-      - name: Publish to PyPI
+      - name: Version files and CHANGELOG match the tag
         env:
-          TWINE_USERNAME: __token__
-          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-        run: |
-          pip install twine
-          twine upload dist/*
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: python -I scripts/check_release_version.py "$TAG" --notes-out release-notes.md
 
-      - name: Create GitHub Release
+      - name: Install package with dev extras
+        run: |
+          python -m pip install --upgrade pip build
+          pip install -e '.[dev]'
+
+      - name: Run tests
+        run: pytest carta/ -q
+
+      - name: Build sdist and wheel
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          python -m build --outdir dist
+          ls -l dist
+          test -f "dist/carta_cc-${VERSION}.tar.gz"
+          test -f "dist/carta_cc-${VERSION}-py3-none-any.whl"
+
+      - name: Smoke-test the installed wheel
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: bash scripts/wheel-smoke.sh "dist/carta_cc-${VERSION}-py3-none-any.whl"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+
+  publish:
+    name: Publish to PyPI
+    needs: verify
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: release
+      url: https://pypi.org/project/carta-cc/${{ needs.verify.outputs.version }}/
+    permissions:
+      id-token: write   # PyPI trusted publishing (OIDC); no API token
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  github-release:
+    name: Create GitHub Release
+    needs: [verify, publish]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-notes
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+
+      - name: Create the release from the CHANGELOG section
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.tag.outputs.tag }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.verify.outputs.tag }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
             echo "Release $TAG already exists — skipping."
           else
-            gh release create "$TAG" --title "$TAG" --generate-notes
+            gh release create "$TAG" -R "$REPO" --verify-tag --title "$TAG" \
+              --notes-file release-notes.md dist/*
           fi
