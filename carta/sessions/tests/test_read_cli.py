@@ -26,7 +26,7 @@ def project(tmp_path, monkeypatch):
             "sessions": {**cfg["sessions"], "enabled": True}}))
         client = build_index(cfg, root)
         monkeypatch.chdir(root)
-        with patch("carta.sessions.recall.QdrantClient", return_value=client), \
+        with patch("carta.sessions.recall.make_client", return_value=client), \
              patch("carta.sessions.brief.QdrantClient", return_value=client), \
              patch("carta.embed.embed.get_embedding", side_effect=bow_embedding):
             yield {"root": root, "client": client, "tmp": tmp_path}
@@ -78,7 +78,7 @@ def test_recall_bad_since_exits_2(project, monkeypatch, capsys):
 
 def test_recall_nothing_indexed(project, monkeypatch, capsys):
     from qdrant_client import QdrantClient
-    with patch("carta.sessions.recall.QdrantClient", return_value=QdrantClient(":memory:")):
+    with patch("carta.sessions.recall.make_client", return_value=QdrantClient(":memory:")):
         with pytest.raises(SystemExit) as e:
             _main(["recall", "x"], monkeypatch)
     assert e.value.code == 1
@@ -144,7 +144,7 @@ def test_sessions_hook_stop_bad_stdin(project, monkeypatch, capsys):
 # ---------------------------------------------------------------------------
 
 def test_eval_routes_a_sessions_set_to_recall(project, monkeypatch, capsys):
-    with patch("carta.embed.pipeline.run_search", side_effect=AssertionError("doc search")):
+    with patch("carta.search.search.run_search", side_effect=AssertionError("doc search")):
         _main(["eval", str(EXAMPLE_SET), "-k", "3"], monkeypatch)
     out = capsys.readouterr().out
     assert out.startswith("target=sessions  queries=5")
@@ -185,13 +185,13 @@ def test_mcp_recall_invalid_since(project):
 def test_mcp_recall_not_indexed(project):
     from qdrant_client import QdrantClient
     from carta.mcp import server
-    with patch("carta.sessions.recall.QdrantClient", return_value=QdrantClient(":memory:")):
+    with patch("carta.sessions.recall.make_client", return_value=QdrantClient(":memory:")):
         assert server._recall("x")["error"] == "not_indexed"
 
 
 def test_mcp_recall_service_down_never_prints(project, capsys):
     from carta.mcp import server
-    with patch("carta.sessions.recall.QdrantClient", side_effect=ConnectionError("down")):
+    with patch("carta.sessions.recall.make_client", side_effect=ConnectionError("down")):
         out = server._recall("x")
     assert out == {"error": "service_unavailable", "detail": "down"}
     assert capsys.readouterr().out == ""

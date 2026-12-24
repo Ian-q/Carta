@@ -222,7 +222,7 @@ class TestCmdEvalRerankAssertion:
         args = argparse.Namespace(eval_path=str(self._eval_yaml(tmp_path)), k=5)
         with patch("carta.cli.find_config", return_value=Path("/fake/.carta/config.yaml")), \
              patch("carta.config.load_config", return_value=cfg), \
-             patch("carta.embed.pipeline.run_search", side_effect=fake_run_search):
+             patch("carta.search.search.run_search", side_effect=fake_run_search):
             try:
                 cmd_eval(args)
             except SystemExit as e:
@@ -286,7 +286,7 @@ class TestCmdEvalReporting:
         args = argparse.Namespace(eval_path=str(p), k=5, json=json_path)
         with patch("carta.cli.find_config", return_value=Path("/fake/.carta/config.yaml")), \
              patch("carta.config.load_config", return_value=cfg), \
-             patch("carta.embed.pipeline.run_search", side_effect=fake_run_search):
+             patch("carta.search.search.run_search", side_effect=fake_run_search):
             cmd_eval(args)
 
     YAML = (
@@ -350,7 +350,7 @@ class TestCmdSearchHypothetical:
         cfg = {"project_name": "p", "modules": {"doc_search": True}}
         with patch("carta.cli.find_config", return_value=Path("/fake/.carta/config.yaml")), \
              patch("carta.config.load_config", return_value=cfg), \
-             patch("carta.embed.pipeline.run_search", side_effect=fake_run_search), \
+             patch("carta.search.search.run_search", side_effect=fake_run_search), \
              patch("sys.argv", ["carta", *argv]):
             try:
                 cli.main()
@@ -392,7 +392,7 @@ class TestCmdEvalJsonRerankGuard:
         args = argparse.Namespace(eval_path=str(p), k=5, json=str(out))
         with patch("carta.cli.find_config", return_value=Path("/fake/.carta/config.yaml")), \
              patch("carta.config.load_config", return_value=cfg), \
-             patch("carta.embed.pipeline.run_search", side_effect=fake_run_search):
+             patch("carta.search.search.run_search", side_effect=fake_run_search):
             try:
                 cmd_eval(args)
             except SystemExit:
@@ -1176,7 +1176,7 @@ def test_cmd_embed_exits_nonzero_on_failed_or_partial(tmp_path):
          patch("carta.config.load_config", return_value=cfg), \
          patch("carta.registry.register_project"), \
          patch("carta.cli._maybe_tune_workers", side_effect=lambda c, skip=False: c), \
-         patch("carta.embed.pipeline.run_embed", return_value=summary), \
+         patch("carta.embed.orchestrator.run_embed", return_value=summary), \
          patch("carta.cli._notify_if_update"):
         with pytest.raises(SystemExit) as exc:
             cli.cmd_embed(args)
@@ -1197,7 +1197,7 @@ class TestCmdFocus:
         args = argparse.Namespace(source="imu.pdf", query=[], limit=15)
         with patch("carta.cli.find_config", return_value=tmp_path / ".carta" / "config.yaml"), \
              patch("carta.config.load_config", return_value=self._cfg(tmp_path)), \
-             patch("carta.embed.pipeline.run_focus", return_value=outline):
+             patch("carta.search.focus.run_focus", return_value=outline):
             cli.cmd_focus(args)
         out = capsys.readouterr().out
         assert "Outline of imu.pdf" in out and "Cover" in out
@@ -1213,7 +1213,7 @@ class TestCmdFocus:
         args = argparse.Namespace(source="imu.pdf", query=["gyro", "regs"], limit=15)
         with patch("carta.cli.find_config", return_value=tmp_path / ".carta" / "config.yaml"), \
              patch("carta.config.load_config", return_value=self._cfg(tmp_path)), \
-             patch("carta.embed.pipeline.run_focus", return_value=hits):
+             patch("carta.search.focus.run_focus", return_value=hits):
             cli.cmd_focus(args)
         out = capsys.readouterr().out
         assert "p.47" in out and "Gyro" in out
@@ -1236,7 +1236,7 @@ class TestCmdSearchAnchors:
         args = argparse.Namespace(query=["gyro"], hops=0)
         with patch("carta.cli.find_config", return_value=tmp_path / ".carta" / "config.yaml"), \
              patch("carta.config.load_config", return_value={"modules": {"doc_search": True}}), \
-             patch("carta.embed.pipeline.run_search", return_value=results):
+             patch("carta.search.search.run_search", return_value=results):
             cli.cmd_search(args)
         lines = [l for l in capsys.readouterr().out.splitlines() if l.startswith("[")]
         assert "p.47" in lines[0] and "6.3 Gyro" in lines[0]
@@ -1257,7 +1257,7 @@ class TestCmdSearchAnchors:
         args = argparse.Namespace(query=["x"], hops=0)
         with patch("carta.cli.find_config", return_value=tmp_path / ".carta" / "config.yaml"), \
              patch("carta.config.load_config", return_value={"modules": {"doc_search": True}}), \
-             patch("carta.embed.pipeline.run_search", return_value=results):
+             patch("carta.search.search.run_search", return_value=results):
             cli.cmd_search(args)
         lines = capsys.readouterr().out.splitlines()
         i = next(n for n, l in enumerate(lines) if "docs/spec.md" in l)
@@ -1278,7 +1278,7 @@ class TestCmdSearchAnchors:
         args = argparse.Namespace(query=["x"], hops=0)
         with patch("carta.cli.find_config", return_value=tmp_path / ".carta" / "config.yaml"), \
              patch("carta.config.load_config", return_value={"modules": {"doc_search": True}}), \
-             patch("carta.embed.pipeline.run_search", return_value=results):
+             patch("carta.search.search.run_search", return_value=results):
             cli.cmd_search(args)
         lines = [l for l in capsys.readouterr().out.splitlines() if l.startswith("[")]
         assert "OCR" in lines[0] and "carta focus" in lines[0]   # doubted hit caveated
@@ -1475,3 +1475,16 @@ class TestDoctorRetiredConfigKeys:
         cfg_path = tmp_path / "config.yaml"
         cfg_path.write_text(": not yaml : [")
         assert _doctor_retired_config_keys(cfg_path, quiet=False) == []
+
+
+def test_every_subcommand_has_a_handler_and_every_handler_a_subcommand():
+    """main() dispatches through carta.cli.COMMANDS (#191): a parser entry with
+    no handler would print help and exit 1; a handler with no parser entry is
+    unreachable."""
+    import argparse
+
+    from carta import cli
+
+    parser = cli.build_parser()
+    sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    assert set(sub.choices) == set(cli.COMMANDS)

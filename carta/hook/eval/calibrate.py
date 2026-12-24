@@ -210,7 +210,7 @@ def collect_gate_rows(queries: list[dict], cfg: dict, max_results: int = 5,
     """
     import copy
 
-    from carta.embed.pipeline import run_search
+    from carta.search.search import run_search
 
     rows = []
     for row in list(queries) + [{"q": q, "offtopic": True} for q in (offtopic or [])]:

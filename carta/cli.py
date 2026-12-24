@@ -120,7 +120,7 @@ def cmd_scan(args):
 
 def cmd_embed(args):
     from carta.config import load_config
-    from carta.embed.pipeline import run_embed, run_embed_file
+    from carta.embed.orchestrator import run_embed, run_embed_file
     from carta.embed.lock import acquire as _acquire_embed_lock, EmbedLockHeld
     from carta.ui import Progress
     import time
@@ -186,7 +186,7 @@ def cmd_embed(args):
     # --visual: slow pass-2 drainer — OCR text + ColPali per pending page, then exit.
     # `is True` (not `if args.visual`) — rejects truthy MagicMocks in tests.
     if getattr(args, "visual", False) is True:
-        from carta.embed.pipeline import run_visual_embed
+        from carta.embed.visual_drain import run_visual_embed
         repo_root = cfg_path.parent.parent
         retry_failed = getattr(args, "retry_failed", False) is True
         summary = run_visual_embed(repo_root, cfg, verbose=True, retry_failed=retry_failed)
@@ -319,7 +319,7 @@ def cmd_search(args):
     if not cfg["modules"].get("doc_search"):
         print("doc_search module is disabled in config.", file=sys.stderr)
         sys.exit(1)
-    from carta.embed.pipeline import run_search
+    from carta.search.search import run_search
     query = " ".join(args.query)
     # Only pay for stage snapshots when --trace will actually read them.
     trace_stages = {} if getattr(args, "trace", None) else None
@@ -461,7 +461,7 @@ def cmd_focus(args):
     if not cfg["modules"].get("doc_search"):
         print("doc_search module is disabled in config.", file=sys.stderr)
         sys.exit(1)
-    from carta.embed.pipeline import run_focus
+    from carta.search.focus import run_focus
     repo_root = cfg_path.parent.parent
     query = " ".join(args.query) if args.query else ""
     try:
@@ -1159,7 +1159,7 @@ def _cmd_eval_substring(args, json_stream=None):
     import json
     from carta.config import load_config
     from carta.eval.harness import format_slices, run_eval
-    from carta.embed.pipeline import run_search
+    from carta.search.search import run_search
 
     cfg_path = find_config()
     cfg = load_config(cfg_path)
@@ -1880,7 +1880,8 @@ def cmd_hook(args):
     sys.exit(1)
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
+    """The ``carta`` argument parser: every subcommand and its flags."""
     parser = argparse.ArgumentParser(prog="carta")
     parser.add_argument("--version", action="version", version=f"carta {__version__}")
     sub = parser.add_subparsers(dest="command")
@@ -2191,6 +2192,38 @@ def main():
     from carta.sessions.cli import add_recall_parser as _add_recall_parser
     _add_sessions_parser(sub)
     _add_recall_parser(sub)
+    return parser
+
+
+# Subcommand -> handler. Each handler takes the parsed args; main() turns what
+# escapes it into an exit code.
+COMMANDS = {
+    "init": cmd_init,
+    "scan": cmd_scan,
+    "embed": cmd_embed,
+    "search": cmd_search,
+    "flag": cmd_flag,
+    "focus": cmd_focus,
+    "audit": cmd_audit,
+    "doctor": cmd_doctor,
+    "eval": cmd_eval,
+    "remember": cmd_remember,
+    "update": cmd_update,
+    "statusline": cmd_statusline,
+    "export": cmd_export,
+    "import": cmd_import,
+    "status": cmd_status,
+    "hook": cmd_hook,
+    "claude-md": cmd_claude_md,
+    "graph": cmd_graph,
+    "impact": cmd_impact,
+    "sessions": cmd_sessions,
+    "recall": cmd_recall,
+}
+
+
+def main():
+    parser = build_parser()
 
     # `graph replay` owns its options (it also runs as a module), so they are
     # passed through untouched; every other command rejects unknown arguments.
@@ -2200,36 +2233,12 @@ def main():
     elif extra:
         parser.error("unrecognized arguments: " + " ".join(extra))
 
-    dispatch = {
-        "init": cmd_init,
-        "scan": cmd_scan,
-        "embed": cmd_embed,
-        "search": cmd_search,
-        "flag": cmd_flag,
-        "focus": cmd_focus,
-        "audit": cmd_audit,
-        "doctor": cmd_doctor,
-        "eval": cmd_eval,
-        "remember": cmd_remember,
-        "update": cmd_update,
-        "statusline": cmd_statusline,
-        "export": cmd_export,
-        "import": cmd_import,
-        "status": cmd_status,
-        "hook": cmd_hook,
-        "claude-md": cmd_claude_md,
-        "graph": cmd_graph,
-        "impact": cmd_impact,
-        "sessions": cmd_sessions,
-        "recall": cmd_recall,
-    }
-
-    if args.command not in dispatch:
+    if args.command not in COMMANDS:
         parser.print_help()
         sys.exit(1)
 
     try:
-        dispatch[args.command](args)
+        COMMANDS[args.command](args)
     except KeyboardInterrupt:
         sys.exit(130)
     except FileNotFoundError as e:

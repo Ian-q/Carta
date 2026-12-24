@@ -62,6 +62,7 @@ from carta.sessions.record import (
 )
 from carta.sessions import provenance as prov
 from carta.sessions.transcript import first_cwd, read_transcript
+from carta.qdrant import make_client
 
 STATE_VERSION = 1
 DOC_TYPE = "session"
@@ -410,7 +411,7 @@ def run_index(cfg: dict, repo_root: Path, *, transcripts_dir: Path | None = None
             continue
 
         if client is None:
-            client = QdrantClient(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
+            client = make_client(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
         generation = int(prev.get("generation", 0)) + 1
         try:
             n = index_record(rec, cfg, client, generation)
