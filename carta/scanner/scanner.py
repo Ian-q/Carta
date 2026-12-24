@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import sys
 from datetime import date, datetime
 from pathlib import Path
 from typing import Optional
@@ -403,6 +404,93 @@ except Exception:
 from carta.embed.induct import sidecar_path as get_sidecar_path, _sidecar_rel
 
 
+class RelatedSuggestUnavailable(Exception):
+    """The vector backend is not there to ask: Ollama or Qdrant unreachable, or the
+    doc collection does not exist yet. Benign — related suggestions are optional."""
+
+
+def _is_backend_unavailable(exc: BaseException) -> bool:
+    """True for "nothing to ask" failures; False for real ones that must be reported."""
+    import requests
+    if isinstance(exc, (requests.ConnectionError, requests.Timeout)):
+        return True
+    try:
+        import httpx
+        if isinstance(exc, httpx.TransportError):
+            return True
+    except ImportError:  # pragma: no cover - httpx ships with qdrant-client
+        pass
+    try:
+        from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
+    except ImportError:  # pragma: no cover
+        return False
+    if isinstance(exc, ResponseHandlingException):
+        # qdrant-client wraps transport failures (connect refused, timeout) in this.
+        return True
+    if isinstance(exc, UnexpectedResponse) and exc.status_code == 404:
+        return True  # collection not created yet: nothing embedded, nothing to suggest
+    return False
+
+
+def _query_related(
+    doc_path: Path,
+    frontmatter: dict,
+    repo_root: Path,
+    cfg: dict,
+    threshold: float,
+) -> list[dict]:
+    """Core of :func:`suggest_related_for_doc`.
+
+    Raises :class:`RelatedSuggestUnavailable` when the backend is not there to ask;
+    any other failure propagates so the caller can report it (#178).
+    """
+    if frontmatter.get("related"):
+        return []
+    if QdrantClient is None or get_embedding is None or collection_name is None:
+        raise RelatedSuggestUnavailable("qdrant-client or the embed pipeline is not importable")
+
+    rel_doc = str(doc_path.relative_to(repo_root))
+    try:
+        doc_text = doc_path.read_text(encoding="utf-8", errors="ignore")[:2000]
+    except OSError:
+        return []  # one unreadable doc is not a failed check
+    if not doc_text.strip():
+        return []
+
+    # A lookup against the index, not ingest: the query endpoint (#116).
+    from carta.config import query_ollama_url
+    from carta.embed.embed import query_dense
+    ollama_url = query_ollama_url(cfg)
+    model = cfg.get("embed", {}).get("ollama_model", "nomic-embed-text:latest")
+    coll = collection_name(cfg, "doc")
+
+    try:
+        vec = get_embedding(doc_text, ollama_url=ollama_url, model=model)
+        client = QdrantClient(url=cfg.get("qdrant_url", "http://localhost:6333"), timeout=5)
+        # query_dense passes using="dense" on named-vector (hybrid) collections, which
+        # Qdrant requires there; without it every query 400'd and was swallowed (#178).
+        hits = query_dense(client, coll, vec, limit=6, with_payload=True)
+    except Exception as e:
+        if _is_backend_unavailable(e):
+            raise RelatedSuggestUnavailable(str(e)) from e
+        raise
+
+    suggestions = []
+    for hit in hits.points:
+        if hit.score < threshold:
+            continue
+        payload = hit.payload or {}
+        source = payload.get("file_path", payload.get("slug", ""))
+        if not source or source == rel_doc:
+            continue
+        suggestions.append({
+            "doc": rel_doc,
+            "suggested": source,
+            "score": round(hit.score, 4),
+        })
+    return suggestions
+
+
 def suggest_related_for_doc(
     doc_path: Path,
     frontmatter: dict,
@@ -412,53 +500,17 @@ def suggest_related_for_doc(
 ) -> list[dict]:
     """Return semantic-similarity-based related: suggestions for a doc with no links.
 
-    Only runs when the doc has no existing related: entries and Qdrant/Ollama
-    are reachable.  Fails silently otherwise.
+    Only runs when the doc has no existing related: entries. Returns [] when
+    Qdrant/Ollama are unreachable or the doc collection does not exist yet; any
+    other failure (a rejected query, a broken model) is raised, not hidden (#178).
 
     Returns list of suggestion dicts::
 
-        [{"doc": "docs/CAN/MESSAGE_FLOW.md", "suggested": "docs/CAN/TOPOLOGY.md", "score": 0.91}]
+        [{"doc": "docs/widgets/FLOW.md", "suggested": "docs/widgets/TOPOLOGY.md", "score": 0.91}]
     """
-    if frontmatter.get("related"):
-        return []
-    if QdrantClient is None or get_embedding is None or collection_name is None:
-        return []
-
-    rel_doc = str(doc_path.relative_to(repo_root))
     try:
-        doc_text = doc_path.read_text(encoding="utf-8", errors="ignore")[:2000]
-        if not doc_text.strip():
-            return []
-
-        # A lookup against the index, not ingest: the query endpoint (#116).
-        from carta.config import query_ollama_url
-        ollama_url = query_ollama_url(cfg)
-        model = cfg.get("embed", {}).get("ollama_model", "nomic-embed-text:latest")
-        coll = collection_name(cfg, "doc")
-
-        vec = get_embedding(doc_text, ollama_url=ollama_url, model=model)
-        client = QdrantClient(url=cfg.get("qdrant_url", "http://localhost:6333"), timeout=5)
-        hits = client.query_points(
-            collection_name=coll,
-            query=vec,
-            limit=6,
-            with_payload=True,
-        )
-        suggestions = []
-        for hit in hits.points:
-            if hit.score < threshold:
-                continue
-            payload = hit.payload or {}
-            source = payload.get("file_path", payload.get("slug", ""))
-            if not source or source == rel_doc:
-                continue
-            suggestions.append({
-                "doc": rel_doc,
-                "suggested": source,
-                "score": round(hit.score, 4),
-            })
-        return suggestions
-    except Exception:
+        return _query_related(doc_path, frontmatter, repo_root, cfg, threshold)
+    except RelatedSuggestUnavailable:
         return []
 
 
@@ -468,13 +520,26 @@ def suggest_related_for_all(
     repo_root: Path,
     cfg: dict,
     threshold: float = _SUGGEST_SIMILARITY_THRESHOLD,
+    stats: dict | None = None,
 ) -> list[dict]:
-    """Run suggest_related_for_doc over all docs that have no related: links."""
+    """Run suggest_related_for_doc over all docs that have no related: links.
+
+    Stops at the first "backend unavailable" answer rather than asking again per
+    doc. When *stats* is given, sets ``stats["related_suggest_check"]`` to ``ok``
+    or ``unavailable``. Any other failure propagates.
+    """
+    if stats is not None:
+        stats["related_suggest_check"] = "ok"
     all_suggestions: list[dict] = []
     for doc_path in tracked_docs:
         rel = str(doc_path.relative_to(repo_root))
         fm = frontmatters.get(rel) or {}
-        all_suggestions.extend(suggest_related_for_doc(doc_path, fm, repo_root, cfg, threshold))
+        try:
+            all_suggestions.extend(_query_related(doc_path, fm, repo_root, cfg, threshold))
+        except RelatedSuggestUnavailable:
+            if stats is not None:
+                stats["related_suggest_check"] = "unavailable"
+            return all_suggestions
     return all_suggestions
 
 
@@ -999,7 +1064,17 @@ def run_scan(
     # Related auto-suggest (semantic; degrades gracefully when Qdrant/Ollama unavailable)
     if progress:
         progress.scan_step("computing related: suggestions")
-    related_suggestions = suggest_related_for_all(tracked_docs, frontmatters, repo_root, cfg)
+    # "unavailable" (Qdrant/Ollama down, nothing embedded) is benign; a real failure is
+    # reported as "failed" and on stderr instead of reading as "no suggestions" (#178).
+    related_stats = {"related_suggest_check": "ok"}
+    try:
+        related_suggestions = suggest_related_for_all(
+            tracked_docs, frontmatters, repo_root, cfg, stats=related_stats)
+    except Exception as e:
+        related_suggestions = []
+        related_stats["related_suggest_check"] = "failed"
+        print(f"Warning: related: suggestions failed: {type(e).__name__}: {e}",
+              file=sys.stderr)
 
     # Build stats
     by_severity = {"error": 0, "warning": 0, "info": 0}
@@ -1028,6 +1103,7 @@ def run_scan(
             "dangling_symbols": symbol_stats.get("dangling_symbols", 0),
             "ambiguous_symbols": symbol_stats.get("ambiguous_symbols", 0),
             "symbol_check": symbol_stats.get("symbol_check", "off"),
+            "related_suggest_check": related_stats["related_suggest_check"],
             "by_status": {
                 s: sum(1 for fm in frontmatters.values() if fm and fm.get("status") == s)
                 for s in ("active", "prototype", "archived")
