@@ -145,11 +145,10 @@ def index_command(transcript: Path, repo_root: Path) -> list[str]:
     trusted code, and ``python -m`` puts the working directory first on
     ``sys.path``, where a ``carta/`` folder in the repository would shadow the
     installed package. So the child starts in Carta's own state directory, with
-    safe-path mode where the interpreter has it (3.11+), and is told the project
+    safe-path mode (``-P``), and is told the project
     root as an argument (see ``_enter_project``).
     """
-    safe = ["-P"] if sys.version_info >= (3, 11) else []
-    return [sys.executable, *safe, "-m", "carta.sessions.hooks", "index",
+    return [sys.executable, "-P", "-m", "carta.sessions.hooks", "index",
             str(transcript), str(repo_root)]
 
 

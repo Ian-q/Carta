@@ -463,3 +463,19 @@ def test_update_gitignore_ignores_the_graph_edge_store(tmp_path):
     from carta.install.bootstrap import _update_gitignore
     _update_gitignore(tmp_path)
     assert ".carta/graph/" in (tmp_path / ".gitignore").read_text().splitlines()
+
+
+def test_create_qdrant_collections_refuses_dense_only_without_fastembed(capsys):
+    """Without fastembed, init must not build dense-only collections for good (#180):
+    it creates nothing, says why, and reports failure."""
+    from unittest.mock import MagicMock
+    from carta.install.bootstrap import _create_qdrant_collections
+    client = MagicMock()
+    client.collection_exists.return_value = False
+    with patch("qdrant_client.QdrantClient", return_value=client), \
+         patch("carta.embed.embed._fastembed_available", return_value=False):
+        ok = _create_qdrant_collections("p", "http://localhost:6333")
+    assert not ok
+    client.create_collection.assert_not_called()
+    out = capsys.readouterr().out
+    assert "fastembed" in out

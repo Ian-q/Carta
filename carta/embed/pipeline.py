@@ -21,6 +21,8 @@ from carta.config import collection_name, collection_for_doc_type, find_config, 
 from carta.embed.parse import extract_pdf_text, extract_pdf_text_and_classify, extract_markdown_text, chunk_text, _estimate_tokens, resolve_doc_title, apply_contextual_headers
 from carta.embed.embed import (
     UNEMBEDDABLE_KEY,
+    HybridUnavailableError,
+    dense_only_allowed,
     ensure_collection,
     upsert_chunks,
     get_embedding,
@@ -1860,7 +1862,7 @@ def run_embed_file(path: Path, cfg: dict, force: bool = False, verbose: bool = F
     }
 
     client = QdrantClient(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
-    ensure_collection(client, collection_name(cfg, "doc"))
+    ensure_collection(client, collection_name(cfg, "doc"), allow_dense_only=dense_only_allowed(cfg))
 
     chunking = cfg.get("embed", {}).get("chunking", {})
     max_tokens = chunking.get("max_tokens", 400)
@@ -1949,7 +1951,13 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
     client = QdrantClient(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
 
     coll_name = collection_name(cfg, "doc")
-    ensure_collection(client, coll_name)
+    try:
+        ensure_collection(client, coll_name, allow_dense_only=dense_only_allowed(cfg))
+    except HybridUnavailableError as e:
+        err = f"carta embed: ERROR — {e}"
+        print(err, file=sys.stderr, flush=True)
+        summary["errors"].append(err)
+        return summary
 
     # Heal sidecars missing current_path before processing
     _heal_sidecar_current_paths(repo_root, verbose=verbose)
@@ -2220,15 +2228,45 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
 QDRANT_RRF_K = 2
 
 
+# Collections whose dense-only fallback was already announced in this process: one
+# notice per collection, not one per query (the MCP server is long-lived).
+_SPARSE_FALLBACK_WARNED: set = set()
+
+
+def _warn_sparse_fallback(coll_name: str, exc: Exception) -> None:
+    if coll_name in _SPARSE_FALLBACK_WARNED:
+        return
+    _SPARSE_FALLBACK_WARNED.add(coll_name)
+    print(
+        f"Warning: BM25 lane unavailable for {coll_name} ({type(exc).__name__}: {exc}) — "
+        f"searching dense-only. Hybrid search needs fastembed and its Qdrant/bm25 "
+        f"model; run `carta doctor` to check.",
+        file=sys.stderr, flush=True,
+    )
+
+
 def _lane_queries(client: QdrantClient, coll_name: str, query: str, dense_vec: list[float],
                   prefetch_limit: int, bm25_model: str,
                   query_filter: Filter | None = None) -> tuple[list, list]:
-    """Query the dense and sparse lanes separately and return both point lists."""
-    sv = embed_sparse_query(query, model_name=bm25_model)
+    """Query the dense and sparse lanes separately and return both point lists.
+
+    When the BM25 query cannot be encoded — fastembed missing, or its model not
+    loadable (offline first run, reaped cache) — the sparse lane comes back empty
+    and a one-line notice goes to stderr, so the search degrades to dense-only
+    instead of raising into the caller's per-collection ``except`` and returning
+    0 hits with no message (#180).
+    """
+    try:
+        sv = embed_sparse_query(query, model_name=bm25_model)
+    except Exception as e:  # ImportError, model download/load failure, ...
+        sv = None
+        _warn_sparse_fallback(coll_name, e)
     dense_resp = client.query_points(
         collection_name=coll_name, query=dense_vec, using=DENSE_VECTOR_NAME,
         limit=prefetch_limit, query_filter=query_filter, with_payload=True,
     )
+    if sv is None:
+        return dense_resp.points, []
     sparse_resp = client.query_points(
         collection_name=coll_name,
         query=qmodels.SparseVector(indices=sv.indices, values=sv.values),
