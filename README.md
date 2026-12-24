@@ -396,7 +396,8 @@ The MCP `carta_search` tool takes the same `hypothetical` argument, and its desc
 Claude to write one; the `/doc-search` skill does too. The passage only has to be *shaped* like the
 answer — it does not need to be correct. On an 84-query eval built not to saturate (deep-PDF,
 vocabulary-mismatch and design-rationale questions), Claude-written hypotheticals lifted MRR
-**0.46 → 0.70** and recall@5 **0.54 → 0.77** on the MCP path, and MRR **0.55 → 0.65** on the hybrid
+**0.46 → 0.70** and recall@5 **0.54 → 0.77** on the MCP path (then dense-only; it now runs the
+CLI's hybrid search), and MRR **0.55 → 0.65** on the hybrid
 CLI path. Carta never writes the hypothetical itself: a local `qwen3.5:9b` writer did not help, and
 the caller that benefits is already a frontier model. Full measurement in
 [the design spec](docs/superpowers/specs/2026-09-21-hyde-hypothetical-query-design.md).
