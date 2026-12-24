@@ -49,7 +49,11 @@ Natural language recall over everything that's been embedded. Ask Claude what th
 ## Retrieval quality
 
 Search is **hybrid** (dense + BM25 with Reciprocal Rank Fusion) by default, with an optional
-**ColPali visual layer** for image-heavy PDF pages. Measured on a real technical-docs corpus
+**ColPali visual layer** for image-heavy PDF pages. The BM25 lane runs on fastembed, a core
+dependency: if it cannot be imported, `carta doctor` and `carta init` fail on it, Carta refuses
+to create a new collection dense-only (its schema would be fixed that way for good — set
+`search.hybrid.enabled: false` if you want that), and search on an existing hybrid collection
+falls back to dense-only with a notice on stderr rather than returning nothing. Measured on a real technical-docs corpus
 (~160 markdown docs + 214 datasheet PDFs, local models — `nomic-embed-text` + `Qdrant/bm25`):
 
 **Text retrieval** — markdown eval, 20 queries:
@@ -355,9 +359,9 @@ python -m carta.hook.eval.calibrate chunks http://localhost:6333 myproj_doc chun
 python -m carta.hook.eval.calibrate judge .carta/eval/myproj.yaml chunks.jsonl
 ```
 
-`judge_backend` defaults to `auto`: the cross-encoder when fastembed is installed (it ships in
-the `carta-cc[hybrid]` extra), the yes/no LLM judge when it is not — so a plain install still
-judges instead of going quiet. Force either with `judge_backend: crossenc` / `ollama` (the
+`judge_backend` defaults to `auto`: the cross-encoder when fastembed is installed (a core
+dependency (#180); it is missing only from a broken or `--no-deps` install), the yes/no
+LLM judge when it is not — so such an install still judges instead of going quiet. Force either with `judge_backend: crossenc` / `ollama` (the
 latter needs `proactive_recall.ollama_model` pulled). `carta doctor` reports whether the judge model is
 cached and `--fix` fetches it, so the hook never downloads one while blocking a prompt.
 
