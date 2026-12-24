@@ -189,8 +189,8 @@ DEFAULTS = {
         # of random chunks at the threshold below (the 0.8b judge admitted 59%).
         # "ollama" keeps the yes/no LLM judge (needs its model pulled). "auto" (default)
         # prefers the cross-encoder and falls back to the Ollama judge when fastembed is
-        # not installed — it ships in the optional carta-cc[hybrid] extra, and a plain
-        # install hard-defaulted to crossenc would leave the gray zone silent for good.
+        # not installed — a core dependency since #180, but a broken or --no-deps install
+        # hard-defaulted to crossenc would leave the gray zone silent for good.
         "judge_backend": "auto",
         "judge_model": "Xenova/ms-marco-MiniLM-L-6-v2",
         # Raw cross-encoder logit, model-specific and NOT a probability. Calibrated with

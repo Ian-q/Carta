@@ -89,6 +89,9 @@ def env(tmp_path, monkeypatch):
             "status_file": False,
             "chunking": {"max_tokens": 400, "overlap_fraction": 0.0},
         },
+        # The legacy dense-only schema below (fastembed patched absent) is created
+        # only on this explicit opt-out (#180).
+        "search": {"hybrid": {"enabled": False}},
     }
     client = QdrantClient(":memory:")
     router = FakeRouter()

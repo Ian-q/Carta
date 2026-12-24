@@ -861,6 +861,44 @@ class TestDoctorJsonOutsideProject:
         doc = json.loads(capsys.readouterr().out)
         assert "corpus_integrity" not in doc
 
+    def test_json_stdout_stays_parseable_when_a_fix_runs(self, capsys):
+        """A fixable failure runs the installer, which narrates to stdout. In --json
+        mode that narration must go to stderr, or stdout is not JSON (#185: the
+        wheel smoke job parses it)."""
+        import json
+        from unittest.mock import MagicMock, patch
+        from carta import cli
+
+        def noisy_fix_all(_result):
+            print("Attempting to fix: qdrant_running")
+            return {"qdrant_running": False}
+
+        with patch("carta.cli.find_config", side_effect=FileNotFoundError("no project")), \
+             patch("carta.install.preflight.PreflightChecker") as MockChecker, \
+             patch("carta.install.auto_fix.AutoInstaller") as MockInstaller:
+            result = MagicMock()
+            result.fixable_failures = [MagicMock()]
+            result.critical_failures = []
+            result.can_proceed.return_value = True
+            result.warnings = []
+            result.to_json.return_value = '{"checks": []}'
+            MockChecker.return_value.run.return_value = result
+            MockInstaller.return_value.fix_all.side_effect = noisy_fix_all
+
+            args = MagicMock()
+            args.json = True
+            args.fix = False
+            args.yes = True
+            args.verbose = False
+            try:
+                cli.cmd_doctor(args)
+            except SystemExit:
+                pass
+
+        captured = capsys.readouterr()
+        assert json.loads(captured.out) == {"checks": []}
+        assert "Attempting to fix" in captured.err
+
 
 class TestCmdStatus:
     """carta status: current project detail + other-project list."""

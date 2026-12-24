@@ -22,6 +22,8 @@ from carta.config import collection_name, collection_for_doc_type, find_config, 
 from carta.embed.parse import extract_pdf_text, extract_pdf_text_and_classify, extract_markdown_text, chunk_text, _estimate_tokens, resolve_doc_title, apply_contextual_headers
 from carta.embed.embed import (
     UNEMBEDDABLE_KEY,
+    HybridUnavailableError,
+    dense_only_allowed,
     ensure_collection,
     upsert_chunks,
     get_embedding,
@@ -2041,7 +2043,7 @@ def run_embed_file(path: Path, cfg: dict, force: bool = False, verbose: bool = F
     }
 
     client = QdrantClient(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
-    ensure_collection(client, collection_name(cfg, "doc"))
+    ensure_collection(client, collection_name(cfg, "doc"), allow_dense_only=dense_only_allowed(cfg))
 
     chunking = cfg.get("embed", {}).get("chunking", {})
     max_tokens = chunking.get("max_tokens", 400)
@@ -2130,7 +2132,13 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
     client = QdrantClient(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
 
     coll_name = collection_name(cfg, "doc")
-    ensure_collection(client, coll_name)
+    try:
+        ensure_collection(client, coll_name, allow_dense_only=dense_only_allowed(cfg))
+    except HybridUnavailableError as e:
+        err = f"carta embed: ERROR — {e}"
+        print(err, file=sys.stderr, flush=True)
+        summary["errors"].append(err)
+        return summary
 
     # Heal sidecars missing current_path before processing
     _heal_sidecar_current_paths(repo_root, verbose=verbose)
@@ -2401,15 +2409,45 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
 QDRANT_RRF_K = 2
 
 
+# Collections whose dense-only fallback was already announced in this process: one
+# notice per collection, not one per query (the MCP server is long-lived).
+_SPARSE_FALLBACK_WARNED: set = set()
+
+
+def _warn_sparse_fallback(coll_name: str, exc: Exception) -> None:
+    if coll_name in _SPARSE_FALLBACK_WARNED:
+        return
+    _SPARSE_FALLBACK_WARNED.add(coll_name)
+    print(
+        f"Warning: BM25 lane unavailable for {coll_name} ({type(exc).__name__}: {exc}) — "
+        f"searching dense-only. Hybrid search needs fastembed and its Qdrant/bm25 "
+        f"model; run `carta doctor` to check.",
+        file=sys.stderr, flush=True,
+    )
+
+
 def _lane_queries(client: QdrantClient, coll_name: str, query: str, dense_vec: list[float],
                   prefetch_limit: int, bm25_model: str,
                   query_filter: Filter | None = None) -> tuple[list, list]:
-    """Query the dense and sparse lanes separately and return both point lists."""
-    sv = embed_sparse_query(query, model_name=bm25_model)
+    """Query the dense and sparse lanes separately and return both point lists.
+
+    When the BM25 query cannot be encoded — fastembed missing, or its model not
+    loadable (offline first run, reaped cache) — the sparse lane comes back empty
+    and a one-line notice goes to stderr, so the search degrades to dense-only
+    instead of raising into the caller's per-collection ``except`` and returning
+    0 hits with no message (#180).
+    """
+    try:
+        sv = embed_sparse_query(query, model_name=bm25_model)
+    except Exception as e:  # ImportError, model download/load failure, ...
+        sv = None
+        _warn_sparse_fallback(coll_name, e)
     dense_resp = client.query_points(
         collection_name=coll_name, query=dense_vec, using=DENSE_VECTOR_NAME,
         limit=prefetch_limit, query_filter=query_filter, with_payload=True,
     )
+    if sv is None:
+        return dense_resp.points, []
     sparse_resp = client.query_points(
         collection_name=coll_name,
         query=qmodels.SparseVector(indices=sv.indices, values=sv.values),
@@ -2710,6 +2748,12 @@ def _focus_outline(client, collections: list[str], ff: Filter, source: str) -> l
              "doc_type": ""} for _sort, page, heading in rows]
 
 
+class QueryEmbeddingError(RuntimeError):
+    """The search query (or its HyDE hypothetical) could not be embedded: the
+    embedding backend is down or misconfigured. A RuntimeError, so callers that catch
+    RuntimeError keep working; the MCP tool tells it apart from a Qdrant failure (#79)."""
+
+
 def _embed_query_or_raise(query: str, cfg: dict, collections: list[str],
                           timeout: float | None = None) -> list[float] | None:
     """Embed the text query ONCE, before any per-collection loop.
@@ -2735,7 +2779,7 @@ def _embed_query_or_raise(query: str, cfg: dict, collections: list[str],
     try:
         return get_embedding(query, **kwargs)
     except Exception as e:
-        raise RuntimeError(
+        raise QueryEmbeddingError(
             f"Could not embed the query — is Ollama running at {ollama_url} and the "
             f"'{model}' model pulled? Run: carta doctor\n(Detail: {e})"
         ) from e
@@ -3011,7 +3055,9 @@ def _apply_graph_expansion(results: list[dict], cfg: dict, repo_root) -> list[di
 def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None = None,
                timeout_s: float | None = None, *,
                trace_stages: dict | None = None,
-               hypothetical: str | None = None) -> list[dict]:
+               hypothetical: str | None = None,
+               scope: str = "repo",
+               visual_floor: int = 0) -> list[dict]:
     """Search both text and visual collections for results matching query.
 
     Args:
@@ -3040,6 +3086,12 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
             state the answer (HyDE; it need not be correct). Blended into the DENSE
             query vector only — BM25 and ColPali keep the raw query. None or blank
             leaves behaviour unchanged. See carta/search/hyde.py.
+        scope: which collections to search — "repo" (default), "shared" or "global";
+            see carta/search/scoped.py. The MCP tool passes its caller's choice.
+        visual_floor: minimum visual slots in the shown results when the
+            visual_max_ratio cap would round to fewer (see ``_apply_visual_cap``).
+            0, the default, keeps the CLI's swept behaviour; the MCP tool, whose
+            depth an agent chooses, passes 1.
 
     Returns:
         List of dicts: {"score": float, "source": str, "excerpt": str}
@@ -3094,7 +3146,7 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
 
     # Get all collections to search
     try:
-        collections = get_search_collections(cfg, "repo")
+        collections = get_search_collections(cfg, scope)
     except ValueError:
         # Fall back to default collections
         collections = [collection_name(cfg, "doc")]
@@ -3116,7 +3168,7 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
                 hypothetical, query_ollama_url(cfg), cfg["embed"]["ollama_model"],
                 timeout=_remaining())
         except Exception as e:
-            raise RuntimeError(
+            raise QueryEmbeddingError(
                 f"Could not embed the hypothetical — is Ollama running? Run: carta doctor\n"
                 f"(Detail: {e})"
             ) from e
@@ -3194,6 +3246,8 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
                             "page": payload.get("page_num"),
                             "section_heading": "",
                             "text_source": "visual",
+                            # Repo-relative page render; the MCP tool attaches the image.
+                            "png_path": payload.get("png_path", ""),
                         })
                         
                 except Exception:
@@ -3272,7 +3326,8 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
         trace_stages["collections_queried"] = list(queried_collections)
 
     all_results = _rrf_merge_collections(
-        per_collection, fetch_limit, visual_max_ratio=merge_ratio
+        per_collection, fetch_limit, visual_max_ratio=merge_ratio,
+        visual_floor=0 if dedupe_results else visual_floor,
     )
 
     # Graph-aware expansion: promote related:-adjacent docs into the pool the reranker
@@ -3364,6 +3419,7 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
         # swallow every plain rank loss and report it as a visual-cap drop.
         cap_diverted: list = [] if trace_stages is not None else None
         all_results = _apply_visual_cap(all_results, top_n, visual_max_ratio,
+                                        visual_floor=visual_floor,
                                         diverted=cap_diverted)
         if trace_stages is not None:
             trace_stages["cap_diverted"] = cap_diverted
