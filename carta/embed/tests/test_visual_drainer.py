@@ -18,7 +18,95 @@ def _mock_router_embedder(monkeypatch):
     monkeypatch.setattr("carta.embed.colpali.ColPaliEmbedder", lambda **k: MagicMock())
 
 
+def _touch(repo, rel):
+    """Create the source file a drain test's sidecar names (the drain skips
+    sidecars whose source is missing, #173)."""
+    src = repo / rel
+    src.parent.mkdir(parents=True, exist_ok=True)
+    src.write_bytes(b"%PDF-1.4 fake")
+    return src
+
+
+def _drain_env(monkeypatch, queued, embed_one):
+    monkeypatch.setattr(pipeline, "_discover_visual_pending", lambda r: list(queued), raising=False)
+    monkeypatch.setattr(pipeline, "_update_sidecar", lambda *a, **k: None)
+    monkeypatch.setattr(pipeline, "_visual_embed_one_page", embed_one, raising=False)
+    monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True, raising=False)
+    monkeypatch.setattr(pipeline, "QdrantClient", lambda **k: MagicMock())
+    monkeypatch.setattr(pipeline, "_delete_visual_orphans", lambda *a, **k: None)
+    _mock_router_embedder(monkeypatch)
+
+
+def test_drain_skips_sidecar_whose_source_is_missing(monkeypatch, tmp_path, capsys):
+    """#173: a sidecar that outlived its source is skipped — reported once per
+    file, not counted as failed pages, never handed to the page embedder."""
+    _touch(tmp_path, "docs/here.pdf")
+    gone = {"current_path": "docs/gone.pdf", "slug": "gone",
+            VISUAL_PENDING_KEY: [1, 2, 3], VISUAL_DONE_KEY: []}
+    here = {"current_path": "docs/here.pdf", "slug": "here",
+            VISUAL_PENDING_KEY: [1], VISUAL_DONE_KEY: []}
+    called = []
+    _drain_env(monkeypatch, [("sc_gone", gone), ("sc_here", here)],
+               lambda sc, page, *a, **k: called.append((sc["current_path"], page)) or True)
+
+    summary = pipeline.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
+
+    assert called == [("docs/here.pdf", 1)]
+    assert summary["pages_failed"] == 0
+    assert summary["pages_embedded"] == 1
+    assert summary["files_missing"] == ["docs/gone.pdf"]
+    assert summary["files"] == 1
+    out = capsys.readouterr().out
+    assert out.count("docs/gone.pdf") == 1
+    assert "source file not found" in out
+
+
+def test_drain_times_out_a_hung_page_and_continues(monkeypatch, tmp_path, capsys):
+    """#183: embed.visual_timeout_s bounds each page; a hung page is failed
+    (left pending) and the drain moves on to the next page."""
+    import threading
+    _touch(tmp_path, "docs/x.pdf")
+    sc = {"current_path": "docs/x.pdf", "slug": "x",
+          VISUAL_PENDING_KEY: [1, 2], VISUAL_DONE_KEY: []}
+    release = threading.Event()
+
+    def embed_one(sidecar, page, *a, **k):
+        if page == 1:
+            release.wait(10)  # hangs past the timeout
+        return {"text_chunks": 1, "failed_descriptions": []}
+
+    _drain_env(monkeypatch, [("sc", sc)], embed_one)
+    try:
+        summary = pipeline.run_visual_embed(
+            tmp_path, {"qdrant_url": "x", "embed": {"visual_timeout_s": 0.2}})
+    finally:
+        release.set()
+
+    assert summary["pages_failed"] == 1
+    assert summary["pages_embedded"] == 1
+    assert summary["pages_timed_out"] == ["docs/x.pdf:1"]
+    assert sc[VISUAL_PENDING_KEY] == [1]
+    assert sc[VISUAL_DONE_KEY] == [2]
+    assert "timed out" in capsys.readouterr().out
+
+
+def test_visual_timeout_zero_means_unbounded(monkeypatch, tmp_path):
+    _touch(tmp_path, "docs/x.pdf")
+    sc = {"current_path": "docs/x.pdf", "slug": "x",
+          VISUAL_PENDING_KEY: [1], VISUAL_DONE_KEY: []}
+    _drain_env(monkeypatch, [("sc", sc)], lambda *a, **k: True)
+    summary = pipeline.run_visual_embed(
+        tmp_path, {"qdrant_url": "x", "embed": {"visual_timeout_s": 0}})
+    assert summary["pages_embedded"] == 1 and summary["pages_failed"] == 0
+
+
+def test_visual_timeout_default_is_in_config_defaults():
+    from carta.config import DEFAULTS
+    assert DEFAULTS["embed"]["visual_timeout_s"] > 0
+
+
 def test_drainer_checkpoints_each_page(monkeypatch, tmp_path):
+    _touch(tmp_path, "docs/x.pdf")
     sc = {"current_path": "docs/x.pdf", "slug": "x", VISUAL_PENDING_KEY: [1, 2], VISUAL_DONE_KEY: []}
     monkeypatch.setattr(pipeline, "_discover_visual_pending", lambda repo_root: [("sc_path", sc)], raising=False)
     written = []
@@ -39,6 +127,7 @@ def test_drainer_writes_status_file(monkeypatch, tmp_path):
     """run_visual_embed must drive StatusWriter so the status-line widget tracks
     the --visual pass (previously only `carta embed` wrote embed-status.json)."""
     import json
+    _touch(tmp_path, "docs/x.pdf")
     sc = {"current_path": "docs/x.pdf", "slug": "x", VISUAL_PENDING_KEY: [1, 2], VISUAL_DONE_KEY: []}
     monkeypatch.setattr(pipeline, "_discover_visual_pending", lambda r: [("sc_path", sc)], raising=False)
     monkeypatch.setattr(pipeline, "_update_sidecar", lambda *a, **k: None)
@@ -61,6 +150,7 @@ def test_drainer_writes_status_file(monkeypatch, tmp_path):
 
 
 def test_drainer_leaves_failed_page_pending(monkeypatch, tmp_path):
+    _touch(tmp_path, "docs/x.pdf")
     sc = {"current_path": "docs/x.pdf", "slug": "x", VISUAL_PENDING_KEY: [1], VISUAL_DONE_KEY: []}
     monkeypatch.setattr(pipeline, "_discover_visual_pending", lambda r: [("sc", sc)], raising=False)
     monkeypatch.setattr(pipeline, "_update_sidecar", lambda *a, **k: None)
@@ -247,6 +337,7 @@ def test_drainer_no_scope_keeps_all_pages():
 
 def test_drainer_sweeps_orphans_after_clean_file(monkeypatch, tmp_path):
     """After a file drains cleanly, its visual orphans are swept with keep = visual_done."""
+    _touch(tmp_path, "docs/x.pdf")
     sc = {"current_path": "docs/x.pdf", "slug": "x", VISUAL_PENDING_KEY: [1, 2], VISUAL_DONE_KEY: []}
     monkeypatch.setattr(pipeline, "_discover_visual_pending", lambda r: [("sc", sc)], raising=False)
     monkeypatch.setattr(pipeline, "_update_sidecar", lambda *a, **k: None)
@@ -266,6 +357,7 @@ def test_drainer_sweeps_orphans_after_clean_file(monkeypatch, tmp_path):
 
 def test_drainer_skips_sweep_when_a_page_fails(monkeypatch, tmp_path):
     """If any page of a file fails this run, the file's sweep is skipped."""
+    _touch(tmp_path, "docs/x.pdf")
     sc = {"current_path": "docs/x.pdf", "slug": "x", VISUAL_PENDING_KEY: [1], VISUAL_DONE_KEY: []}
     monkeypatch.setattr(pipeline, "_discover_visual_pending", lambda r: [("sc", sc)], raising=False)
     monkeypatch.setattr(pipeline, "_update_sidecar", lambda *a, **k: None)
@@ -395,6 +487,7 @@ def test_drain_processes_out_of_scope_file(monkeypatch, tmp_path):
     only the ColPali step inside _visual_embed_one_page keeps the scope check
     (spec Component 1). A file outside colpali_scoped_paths must still be
     drained (OCR text upserted), not silently dropped from the queue."""
+    _touch(tmp_path, "docs/reference/x.pdf")
     sc = {"current_path": "docs/reference/x.pdf", "slug": "x",
           VISUAL_PENDING_KEY: [1], VISUAL_DONE_KEY: []}
     monkeypatch.setattr(pipeline, "_discover_visual_pending", lambda r: [("sc", sc)], raising=False)
@@ -548,6 +641,7 @@ def test_drain_sort_key_preserves_fifo_within_tier():
 
 def test_drain_deep_scan_requested_marks_done_on_clean(monkeypatch, tmp_path):
     """A file with deep_scan: 'requested' drains cleanly ends with deep_scan: 'done'."""
+    _touch(tmp_path, "docs/x.pdf")
     sc = {"current_path": "docs/x.pdf", "slug": "x", "deep_scan": "requested",
           VISUAL_PENDING_KEY: [1], VISUAL_DONE_KEY: []}
     monkeypatch.setattr(pipeline, "_discover_visual_pending", lambda r: [("sc_path", sc)], raising=False)
@@ -583,6 +677,8 @@ def test_drain_respects_sort_order_flagged_first_when_discovered_second(monkeypa
     flagged = ("sc_flagged", {"current_path": "docs/flagged.pdf", "slug": "flagged",
                               "priority": "high", "deep_scan_requested_at": "2026-07-29T00:00:00+00:00",
                               VISUAL_PENDING_KEY: [1], VISUAL_DONE_KEY: []})
+    _touch(tmp_path, "docs/plain.pdf")
+    _touch(tmp_path, "docs/flagged.pdf")
     discovery_order = [plain, flagged]
 
     monkeypatch.setattr(pipeline, "_discover_visual_pending",
@@ -776,6 +872,8 @@ def test_run_visual_embed_computes_deep_flag_per_file(monkeypatch, tmp_path):
                               VISUAL_PENDING_KEY: [1], VISUAL_DONE_KEY: []})
     plain = ("sc_plain", {"current_path": "docs/plain.pdf", "slug": "plain",
                           VISUAL_PENDING_KEY: [1], VISUAL_DONE_KEY: []})
+    _touch(tmp_path, "docs/plain.pdf")
+    _touch(tmp_path, "docs/flagged.pdf")
     monkeypatch.setattr(pipeline, "_discover_visual_pending", lambda r: [flagged, plain], raising=False)
     monkeypatch.setattr(pipeline, "_update_sidecar", lambda *a, **k: None)
 

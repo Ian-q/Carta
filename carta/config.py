@@ -160,7 +160,7 @@ DEFAULTS = {
             "vector_text_max_chars": 1000,  # below this text_length -> vector-CAD wins over FLATTENED/PURE_TEXT
         },
         "two_pass_visual": True,    # pass-1 marks image-heavy pages; pass-2 (--visual) drains them
-        "visual_timeout_s": 3600,   # generous per-file timeout for the slow visual pass (0 = unbounded)
+        "visual_timeout_s": 900,    # per-PAGE timeout for the --visual drain; a page past it is failed and left pending (0 = unbounded) (#183)
         "enrichment": {"repo_visible": False, "suffix": ".extraction.md"},
     },
     "proactive_recall": {

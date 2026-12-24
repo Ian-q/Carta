@@ -1418,6 +1418,68 @@ def visual_text_counts_from_qdrant(client, cfg: dict, rel_path: str) -> dict[int
             return counts
 
 
+VISUAL_PAGE_TIMEOUT_S = 900  # fallback when cfg lacks embed.visual_timeout_s (#183)
+
+
+class _PageTimeout(Exception):
+    """A visual-drain page exceeded ``embed.visual_timeout_s`` (#183)."""
+
+
+def _run_page_with_timeout(fn, timeout_s):
+    """Run ``fn()`` on a daemon thread and wait at most ``timeout_s`` seconds.
+
+    Returns ``fn``'s result, re-raises its exception, or raises
+    :class:`_PageTimeout` when it is still running at the deadline. A
+    ``timeout_s`` of 0/None/negative means unbounded. The abandoned thread is
+    not killable: it is a daemon (dies at process exit), and the caller leaves
+    the page pending, so anything it writes later is the same page's
+    idempotent points, overwritten by the next drain.
+    """
+    if not timeout_s or timeout_s <= 0:
+        return fn()
+    holder: dict = {}
+
+    def _worker():
+        try:
+            holder["value"] = fn()
+        except BaseException as exc:  # re-raised on the caller's thread
+            holder["error"] = exc
+
+    worker = threading.Thread(target=_worker, daemon=True, name="carta-visual-page")
+    worker.start()
+    worker.join(timeout=timeout_s)
+    if worker.is_alive():
+        raise _PageTimeout(f"exceeded {timeout_s}s")
+    if "error" in holder:
+        raise holder["error"]
+    return holder.get("value")
+
+
+def _skip_missing_sources(repo_root: Path, queued: list[tuple], summary: dict) -> list[tuple]:
+    """Drop queued sidecars whose source file is gone, reporting each once (#173).
+
+    A sidecar can outlive its source (deleted, or not checked out on this
+    branch). Its pages cannot be drained, so they are neither attempted nor
+    counted as failures; they stay pending in the sidecar until the source
+    returns or ``carta doctor --fix`` quarantines the orphan sidecar.
+    """
+    kept = []
+    for sc_path, sc in queued:
+        rel = sc.get("current_path") or ""
+        if rel and (Path(repo_root) / rel).is_file():
+            kept.append((sc_path, sc))
+            continue
+        n = len(sc.get(VISUAL_PENDING_KEY) or [])
+        summary["files_missing"].append(rel or str(sc_path))
+        print(
+            f"  visual: skipping {rel or sc_path} — source file not found "
+            f"({n} pending page(s) left queued; `carta doctor --fix` quarantines "
+            f"its sidecar)",
+            flush=True,
+        )
+    return kept
+
+
 def run_visual_embed(
     repo_root: Path,
     cfg: dict,
@@ -1431,7 +1493,9 @@ def run_visual_embed(
     each pending page runs (a) glm-ocr text extraction → hybrid text index and
     (b) ColPali page-image embedding → ``_visual`` collection.  Each page is
     checkpointed immediately after success (``visual_pending → visual_done``);
-    a page that errors is left pending for the next run.
+    a page that errors, or runs past ``embed.visual_timeout_s`` (#183), is left
+    pending for the next run. Sidecars whose source file is missing are skipped
+    and listed in ``files_missing`` (#173), not counted as failures.
 
     Args:
         repo_root: Repo root (``Path``).
@@ -1448,13 +1512,14 @@ def run_visual_embed(
     Returns:
         Summary dict: ``{"pages_embedded": int, "pages_failed": int, "files": int,
         "descriptions_failed": int, "pages_with_failed_descriptions": int,
-        "pages_requeued": int}``. ``descriptions_failed`` counts failed model
+        "pages_requeued": int, "files_missing": [rel], "pages_timed_out":
+        ["rel:page"]}``. ``descriptions_failed`` counts failed model
         calls on pages that were otherwise stored (so still marked done).
         When ColPali is unavailable the dict also contains ``"status": "visual_unavailable"``.
     """
     summary: dict = {"pages_embedded": 0, "pages_failed": 0, "files": 0,
                      "descriptions_failed": 0, "pages_with_failed_descriptions": 0,
-                     "pages_requeued": 0}
+                     "pages_requeued": 0, "files_missing": [], "pages_timed_out": []}
 
     from carta.embed.colpali import is_colpali_available
 
@@ -1472,7 +1537,7 @@ def run_visual_embed(
     client = QdrantClient(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
     if retry_failed:
         summary["pages_requeued"] = _requeue_failed_descriptions(repo_root, verbose=verbose)
-    queued = _discover_visual_pending(repo_root)
+    queued = _skip_missing_sources(repo_root, _discover_visual_pending(repo_root), summary)
     # colpali_scoped_paths is NOT applied here: the drain OCRs every queued file
     # regardless of scope — only the ColPali embed step inside
     # _visual_embed_one_page honors colpali_scoped_paths (via _colpali_path_in_scope).
@@ -1514,6 +1579,8 @@ def run_visual_embed(
         cache_dir=str(cache_dir_path),
     )
 
+    page_timeout_s = embed_cfg.get("visual_timeout_s", VISUAL_PAGE_TIMEOUT_S)
+
     idx = 0
     try:
         for sc_path, sc in queued:
@@ -1525,7 +1592,12 @@ def run_visual_embed(
                 idx += 1
                 status.file_start(idx, f"page {page} of {rel_path}")
                 try:
-                    result = _visual_embed_one_page(sc, page, cfg, client, repo_root, router, embedder, verbose, deep=deep)
+                    result = _run_page_with_timeout(
+                        lambda: _visual_embed_one_page(
+                            sc, page, cfg, client, repo_root, router, embedder,
+                            verbose, deep=deep),
+                        page_timeout_s,
+                    )
                     move_to_done(sc, page)
                     updates = {
                         VISUAL_PENDING_KEY: sc[VISUAL_PENDING_KEY],
@@ -1554,6 +1626,16 @@ def run_visual_embed(
                     _update_sidecar(sc_path, updates)
                     summary["pages_embedded"] += 1
                     status.file_done(embedded=1)
+                except _PageTimeout:
+                    file_failed = True
+                    summary["pages_failed"] += 1
+                    summary["pages_timed_out"].append(f"{rel_path}:{page}")
+                    status.file_done(errors=1)
+                    print(
+                        f"  visual: page {page} of {rel_path} timed out after "
+                        f"{page_timeout_s}s (embed.visual_timeout_s) — left pending",
+                        flush=True,
+                    )
                 except Exception as e:
                     file_failed = True
                     summary["pages_failed"] += 1

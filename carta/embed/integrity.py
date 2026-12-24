@@ -38,6 +38,35 @@ def _scroll_all(client, coll: str):
             return
 
 
+def _visual_page_drift(sc: dict, rel: str, n_points: int, point_pages: set,
+                       colpali_in_scope: bool) -> dict | None:
+    """The visual_count_mismatches entry for one live file, or None when in sync (#93).
+
+    Whatever clears ``visual_done`` (re-embed, ``carta flag``, ``--repair``)
+    moves those pages to ``visual_pending`` and leaves their ``_visual`` points
+    for the re-drain to overwrite in place (stable per-page IDs) — deleting them
+    would throw away the only ColPali vectors until the slow drain reruns. So a
+    pending page may or may not have a point; only these are drift:
+
+    * a done page with no point (``missing_pages``) — unless the file is outside
+      ``colpali_scoped_paths``, where the drain never writes one;
+    * a point for a page neither done nor pending (``extra_pages``);
+    * more points than distinct pages (duplicate/legacy IDs, or no page_num).
+    """
+    done = {p for p in (sc.get("visual_done") or []) if isinstance(p, int)}
+    pending = {p for p in (sc.get("visual_pending") or []) if isinstance(p, int)}
+    missing = sorted(done - point_pages) if colpali_in_scope else []
+    extra = sorted(point_pages - done - pending)
+    if not missing and not extra and n_points == len(point_pages):
+        return None
+    return {
+        "sidecar": len(sc.get("visual_done") or []),
+        "qdrant": n_points,
+        "missing_pages": missing,
+        "extra_pages": extra,
+    }
+
+
 def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
     """Scan the project's _doc collection and sidecars for integrity issues.
 
@@ -71,8 +100,15 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
         affected_files:       sorted union of _doc files needing re-embed/purge
                               (empty + partial + count mismatches; slug collisions
                                and stuck_stale excluded)
-        visual_count_mismatches: {file_path: {"sidecar": n_done, "qdrant": n}} —
-                              sidecar visual_done count vs _visual point count
+        visual_count_mismatches: {file_path: {"sidecar": n_done, "qdrant": n,
+                              "missing_pages": [...], "extra_pages": [...]}} —
+                              real drift between the sidecar and the _visual
+                              collection, reconciled per page (#93): a done page
+                              with no point, a point for a page neither done nor
+                              pending, or more points than pages. A pending
+                              page's old point is NOT drift — re-embed, `carta
+                              flag` and `--repair` requeue pages and the re-drain
+                              overwrites those points in place.
         orphaned_visual_files: [file_path] — _visual points whose source is gone
         stale_enrichments:    [file_path] — source files whose enrichment_source_hash
                               no longer matches their current file_hash (source
@@ -138,9 +174,14 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
     # _visual collection tallies: point count per file_path (#38 part 2).
     visual_coll = collection_name(cfg, "visual")
     visual_per_file_counts: dict[str, int] = defaultdict(int)
+    visual_per_file_pages: dict[str, set] = defaultdict(set)
     if client.collection_exists(visual_coll):
         for payload in _scroll_all(client, visual_coll):
-            visual_per_file_counts[payload.get("file_path", "")] += 1
+            fp = payload.get("file_path", "")
+            visual_per_file_counts[fp] += 1
+            page = payload.get("page_num")
+            if isinstance(page, int):
+                visual_per_file_pages[fp].add(page)
     # Orphaned visual points: _visual points for a source no longer on disk.
     orphaned_visual_files = sorted(
         fp for fp in visual_per_file_counts
@@ -167,6 +208,12 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
     stuck_stale: list[str] = []
     stale_enrichments: list[str] = []
     orphaned_enrichments: list[dict] = []
+
+    from carta.embed.pipeline import _colpali_path_in_scope  # lazy: pipeline is heavy
+    colpali_scopes = list((cfg.get("embed", {}) or {}).get("colpali_scoped_paths") or [])
+
+    def colpali_scopes_match(rel: str) -> bool:
+        return _colpali_path_in_scope(rel, colpali_scopes)
 
     for _sc_path, sc in iter_canonical_sidecars(repo_root):
         rel = sc["current_path"]
@@ -229,15 +276,14 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
                 entry["visual_text"] = {"sidecar": sidecar_drain, "qdrant": qdrant_drain}
             count_mismatches[rel] = entry
 
-        # Visual count mismatch: sidecar visual_done count vs _visual point
-        # count. Files no longer on disk surface as orphaned_visual_files (#38).
-        visual_done_count = len(sc.get("visual_done") or [])
-        visual_qdrant = visual_per_file_counts.get(rel, 0)
-        if (repo_root / rel).exists() and visual_done_count != visual_qdrant:
-            visual_count_mismatches[rel] = {
-                "sidecar": visual_done_count,
-                "qdrant": visual_qdrant,
-            }
+        # Visual drift, reconciled per page against Qdrant (#93). Files no
+        # longer on disk surface as orphaned_visual_files instead (#38).
+        if (repo_root / rel).exists():
+            mismatch = _visual_page_drift(
+                sc, rel, visual_per_file_counts.get(rel, 0),
+                visual_per_file_pages.get(rel, set()), colpali_scopes_match(rel))
+            if mismatch:
+                visual_count_mismatches[rel] = mismatch
 
         # Enrichment attribution: a sidecar with enrichment_path set is tracked
         # against its SOURCE. If the source is gone/renamed, that's an orphaned
