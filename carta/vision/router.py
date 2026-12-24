@@ -314,6 +314,10 @@ class SmartRouter:
                     return page_num, profile, chunks
 
                 def record_page(page_num, profile, chunks):
+                    # A call that returned after the watchdog fired: the worker
+                    # is abandoned, so it must not write the checkpoint (#181).
+                    if cancel_event is not None and cancel_event.is_set():
+                        return
                     with checkpoint_lock:
                         completed[page_num] = chunks
                         persist_checkpoint()

@@ -15,6 +15,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from carta.embed.cancel import check_cancel
 from carta.embed.filetypes import BINARY_SUFFIXES
 from qdrant_client.models import FieldCondition, Filter, HasIdCondition, MatchValue, DatetimeRange
 
@@ -195,7 +196,7 @@ RETRY_BACKOFF_S = 0.25
 
 def delete_other_points(
     client, collection_name: str, rel_path: str, keep_ids: list[str],
-    extra_must: list | None = None,
+    extra_must: list | None = None, cancel_event=None,
 ) -> None:
     """Delete every point for a file except the ones just written.
 
@@ -208,6 +209,10 @@ def delete_other_points(
     ``extra_must`` narrows the sweep to a subset of the file's points (the
     visual drain passes ``page_num`` + ``source`` conditions so re-draining one
     page only replaces that page's OCR points, #147).
+
+    ``cancel_event`` (a timed-out embed worker's, #181) is checked before every
+    attempt: once it is set, no further delete is sent and ``EmbedCancelled``
+    is raised, so at most the one request already in flight can land.
     """
     selector = Filter(
         must=[FieldCondition(key="file_path", match=MatchValue(value=rel_path)),
@@ -216,6 +221,7 @@ def delete_other_points(
     )
     last_exc = None
     for _attempt in range(DELETE_MAX_ATTEMPTS):
+        check_cancel(cancel_event)
         try:
             client.delete(collection_name=collection_name, points_selector=selector)
             return

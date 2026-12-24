@@ -11,6 +11,7 @@ from pathlib import Path
 
 import yaml
 
+from carta.embed.sidecar_io import write_yaml_atomic
 from carta.embed.sidecar_walk import iter_sidecar_files
 
 SYNC_SIDECAR_REL = Path(".carta") / "sidecars" / "CLAUDE.md.sync.yaml"
@@ -41,9 +42,7 @@ def load_sync_sidecar(repo_root: Path) -> dict:
 
 
 def write_sync_sidecar(repo_root: Path, data: dict) -> None:
-    path = sync_sidecar_path(repo_root)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    write_yaml_atomic(sync_sidecar_path(repo_root), data, safe=True)
 
 
 def _parse_iso(ts) -> datetime | None:

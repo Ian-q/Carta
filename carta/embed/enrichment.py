@@ -8,7 +8,8 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from carta.embed.induct import read_sidecar, sidecar_path, write_sidecar
+from carta.embed.induct import sidecar_path, write_sidecar
+from carta.embed.sidecar_io import load_sidecar_for_update
 from carta.embed.lifecycle import compute_file_hash
 
 _COMPANIONS = (".carta", "companions")
@@ -61,7 +62,9 @@ def record_enrichment(repo_root: Path, source_rel: Path, enrichment_rel: Path) -
     """
     src = repo_root / source_rel
     sc_path = sidecar_path(src, repo_root)
-    sc = read_sidecar(sc_path) or {}
+    # Missing → {}; unreadable → SidecarUnreadable, never a rebuilt-from-empty
+    # sidecar written over the real one (#182).
+    sc = load_sidecar_for_update(sc_path)
     # A source with no prior sidecar gets a minimal one here — but it MUST carry
     # current_path, or iter_canonical_sidecars (and everything built on it: the
     # integrity scan, status counters) silently skips it forever (induct.py).

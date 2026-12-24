@@ -37,6 +37,8 @@ from carta.embed.embed import (
 )
 from carta.embed.sparse import embed_sparse_query
 from carta.embed.filetypes import EMBEDDABLE_SUFFIXES, EMBEDDABLE_SUFFIXES_ORDERED
+from carta.embed.cancel import EmbedCancelled, check_cancel
+from carta.embed.sidecar_io import SidecarUnreadable, load_sidecar_for_update, write_yaml_atomic
 from carta.embed.induct import generate_sidecar_stub, read_sidecar, write_sidecar, sidecar_path, iter_canonical_sidecars, SPREADSHEET_SUFFIXES
 from carta.embed.sidecar_walk import find_junk_sidecars, iter_sidecar_files
 from carta.graph.paths import is_excluded_rel
@@ -224,11 +226,16 @@ def is_lfs_pointer(file_path: Path) -> bool:
 
 
 def _update_sidecar(sidecar_path: Path, updates: dict) -> None:
-    """Merge updates into an existing sidecar file."""
-    data = read_sidecar(sidecar_path) or {}
+    """Merge updates into a sidecar file, atomically (#182).
+
+    A missing sidecar is created from ``updates``. One that exists but cannot be
+    read raises ``SidecarUnreadable`` (naming the file) and is left untouched:
+    writing back only ``updates`` would drop ``sidecar_id``, ``current_path``
+    and the generation history.
+    """
+    data = load_sidecar_for_update(sidecar_path)
     data.update(updates)
-    with open(sidecar_path, "w") as f:
-        yaml.dump(data, f, default_flow_style=False, sort_keys=False)
+    write_yaml_atomic(sidecar_path, data)
 
 
 # REPICKABLE_STATUSES lives in carta.embed.staleness (shared with doctor/status);
@@ -346,7 +353,11 @@ def _backfill_file_hashes(repo_root: Path, entries) -> int:
             h = compute_file_hash(e.source)
         except OSError:
             continue
-        _update_sidecar(e.sidecar_path, {"file_hash": h, "last_hash_check_at": now})
+        try:
+            _update_sidecar(e.sidecar_path, {"file_hash": h, "last_hash_check_at": now})
+        except SidecarUnreadable as exc:
+            print(f"Warning: {exc}", file=sys.stderr, flush=True)
+            continue
         n += 1
     return n
 
@@ -450,7 +461,13 @@ def _embed_one_file(
 
     Returns:
         Tuple of (chunk_count: int, sidecar_updates: dict).
+
+    Raises:
+        EmbedCancelled: ``cancel_event`` was set (the file timed out). Checked
+            between stages and before every Qdrant write, so an abandoned
+            worker stops writing instead of racing a later embed (#181).
     """
+    check_cancel(cancel_event)
     if progress:
         progress.step(f"extracting {file_path.suffix} text")
     elif verbose:
@@ -471,6 +488,7 @@ def _embed_one_file(
             # is installed. No mtime/hash fields are stamped.
             return 0, {"status": "pending"}
         frontmatter_meta = {}
+        check_cancel(cancel_event)
         # Companion note: transparency artifact, fail-open (not load-bearing).
         write_companion(
             repo_root, file_path.relative_to(repo_root),
@@ -497,6 +515,7 @@ def _embed_one_file(
     else:
         pages = extract_pdf_text(file_path)
         frontmatter_meta = {}
+    check_cancel(cancel_event)
     if progress:
         progress.step(f"chunking {len(pages)} page(s)")
     elif verbose:
@@ -572,7 +591,7 @@ def _embed_one_file(
             "_vision_events": [],
         }
 
-    count = upsert_chunks(enriched, cfg, client=client)
+    count = upsert_chunks(enriched, cfg, client=client, cancel_event=cancel_event)
 
     # A chunk the model cannot take even at the truncation floor will fail the
     # same way on every run (#103). Count it out of the expected set — so the
@@ -703,7 +722,8 @@ def _embed_one_file(
                     progress.step("ColPali: embedding visual pages")
                 try:
                     visual_pages_count = _embed_visual_pages_colpali(
-                        file_path, file_info, cfg, client, repo_root, verbose
+                        file_path, file_info, cfg, client, repo_root, verbose,
+                        cancel_event=cancel_event,
                     )
                 except Exception as exc:
                     # Fail-open: log error but continue with standard extraction
@@ -749,7 +769,8 @@ def _embed_one_file(
                     # and a clean drop must not read as a partial upsert to the gate.
                     kept_image_chunks = [c for c in image_chunks if (c.get("text") or "").strip()]
                     expected_images = len(kept_image_chunks)
-                    image_chunk_count = upsert_chunks(image_chunks, cfg, client=client)
+                    image_chunk_count = upsert_chunks(image_chunks, cfg, client=client,
+                                                      cancel_event=cancel_event)
                     unembeddable += [c for c in kept_image_chunks if c.get(UNEMBEDDABLE_KEY)]
                     kept_image_chunks = [c for c in kept_image_chunks if not c.get(UNEMBEDDABLE_KEY)]
                     expected_images = len(kept_image_chunks)
@@ -786,7 +807,8 @@ def _embed_one_file(
                             })
                         kept_image_chunks = [c for c in image_chunks if (c.get("text") or "").strip()]
                         expected_images = len(kept_image_chunks)
-                        image_chunk_count = upsert_chunks(image_chunks, cfg, client=client)
+                        image_chunk_count = upsert_chunks(image_chunks, cfg, client=client,
+                                                      cancel_event=cancel_event)
                         unembeddable += [c for c in kept_image_chunks if c.get(UNEMBEDDABLE_KEY)]
                         kept_image_chunks = [c for c in kept_image_chunks if not c.get(UNEMBEDDABLE_KEY)]
                         expected_images = len(kept_image_chunks)
@@ -866,6 +888,10 @@ def _embed_one_file(
                 flush=True,
             )
 
+    # Last check before the destructive steps: a cancelled (timed-out) file must
+    # not sweep points or stamp sidecars after the watchdog moved on (#181).
+    check_cancel(cancel_event)
+
     # File fully embedded — clear any per-page resume checkpoint.
     if suffix == ".pdf":
         cp = _vision_checkpoint_path(repo_root, slug)
@@ -889,7 +915,9 @@ def _embed_one_file(
             )
             for c in kept_text_chunks + kept_image_chunks
         ]
-        delete_other_points(client, coll, rel_path=rel_path, keep_ids=keep_ids)
+        check_cancel(cancel_event)
+        delete_other_points(client, coll, rel_path=rel_path, keep_ids=keep_ids,
+                            cancel_event=cancel_event)
         # That sweep also removed the visual drain's OCR points for this file
         # (their IDs are not in keep_ids), so the drain's per-page count restarts
         # from zero (#147). When no sweep ran, older drain points survive and
@@ -926,7 +954,12 @@ def _embed_one_file(
     # stale, permanently hiding the failure.
     if metadata.get("enriches") and sidecar_updates.get("status") == "embedded":
         from carta.embed.enrichment import record_enrichment
-        record_enrichment(repo_root, Path(metadata["enriches"]), rel_of_file)
+        check_cancel(cancel_event)
+        try:
+            record_enrichment(repo_root, Path(metadata["enriches"]), rel_of_file)
+        except SidecarUnreadable as exc:
+            print(f"Warning: enrichment not recorded on its source: {exc}",
+                  file=sys.stderr, flush=True)
 
     return count + image_chunk_count, sidecar_updates
 
@@ -968,7 +1001,8 @@ def _build_vision_metadata(img_descs: list[dict]) -> dict:
     }
 
 
-def _delete_visual_orphans(client, cfg: dict, rel_path: str, keep_page_nums: list[int]) -> None:
+def _delete_visual_orphans(client, cfg: dict, rel_path: str, keep_page_nums: list[int],
+                           cancel_event: Optional[threading.Event] = None) -> None:
     """Sweep stale visual points for one file.
 
     Deletes every ``{project}_visual`` point for ``rel_path`` except the stable
@@ -976,11 +1010,13 @@ def _delete_visual_orphans(client, cfg: dict, rel_path: str, keep_page_nums: lis
     ``delete_other_points`` call: id-set-based, so it removes legacy
     slug-keyed points, pre-fix generation-less points, and pages the document no
     longer has — regardless of doc_generation. Best-effort (delete_other_points
-    retries and never raises).
+    retries and never raises), except that a set ``cancel_event`` raises
+    ``EmbedCancelled`` before any further attempt (#181).
     """
     coll = f"{cfg['project_name']}_visual"
     keep_ids = [_visual_point_id(rel_path, p) for p in keep_page_nums]
-    delete_other_points(client, coll, rel_path=rel_path, keep_ids=keep_ids)
+    delete_other_points(client, coll, rel_path=rel_path, keep_ids=keep_ids,
+                        cancel_event=cancel_event)
 
 
 def _embed_visual_pages_colpali(
@@ -990,6 +1026,7 @@ def _embed_visual_pages_colpali(
     client,
     repo_root: Path,
     verbose: bool = False,
+    cancel_event: Optional[threading.Event] = None,
 ) -> int:
     """Embed visual PDF pages using ColPali/ColQwen2 late-interaction retrieval.
 
@@ -1063,6 +1100,7 @@ def _embed_visual_pages_colpali(
         # Save PNGs to cache and prepare for Qdrant upsert
         visual_pages = []
         for result in page_results:
+            check_cancel(cancel_event)  # no PNG-cache writes once timed out (#181)
             page_num = result["page_num"]
             vectors = result["vectors"]
             png_bytes = result["png_bytes"]
@@ -1091,9 +1129,13 @@ def _embed_visual_pages_colpali(
 
         # Upsert to visual collection
         if visual_pages:
-            upserted = upsert_visual_pages(visual_pages, cfg, client=client)
+            check_cancel(cancel_event)
+            upserted = upsert_visual_pages(visual_pages, cfg, client=client,
+                                           cancel_event=cancel_event)
             rel_path = str(file_path.relative_to(repo_root))
-            _delete_visual_orphans(client, cfg, rel_path, [p["page_num"] for p in visual_pages])
+            check_cancel(cancel_event)
+            _delete_visual_orphans(client, cfg, rel_path, [p["page_num"] for p in visual_pages],
+                                   cancel_event=cancel_event)
             if verbose:
                 print(f"    ColPali: embedded {upserted} visual page(s)", flush=True)
             return upserted
@@ -2074,6 +2116,71 @@ def run_embed_file(path: Path, cfg: dict, force: bool = False, verbose: bool = F
     return {"status": "ok", "chunks": count}
 
 
+def _embed_worker(holder: dict, *args) -> None:
+    """Thread body for one file: run ``_embed_one_file(*args)`` into ``holder``.
+
+    ``holder`` is this file's own dict, bound when the thread is created. A
+    cancel (``EmbedCancelled``) is recorded as ``"cancelled"``, apart from
+    real errors, so a cancelled file is never reported as an error.
+    """
+    try:
+        holder["value"] = _embed_one_file(*args)
+    except EmbedCancelled:
+        holder["cancelled"] = True
+    except BaseException as exc:
+        holder["error"] = exc
+
+
+# Added to UPSERT_CLIENT_TIMEOUT_S for the floor on the cancel grace: room for
+# the backoff sleep and thread scheduling around one in-flight request.
+CANCEL_GRACE_MARGIN_S = 5.0
+
+
+def _cancel_grace_s(cfg: dict) -> float:
+    """Seconds to wait, after the last timeout, for abandoned workers to stop.
+
+    Once a worker's cancel event is set it sends no new Qdrant request: every
+    upsert, delete (each retry attempt included) and collection create checks
+    the event first. The only write that can still land is a request whose
+    check passed just before the watchdog fired, and that request is bounded
+    by the client timeout ``UPSERT_CLIENT_TIMEOUT_S``. So the grace is never
+    less than that plus ``CANCEL_GRACE_MARGIN_S``; ``embed.cancel_grace_s`` can
+    only lengthen it. Default: twice the client timeout. A worker still inside
+    an Ollama/vision call is not writing; its next cancel check stops it.
+    """
+    floor = UPSERT_CLIENT_TIMEOUT_S + CANCEL_GRACE_MARGIN_S
+    grace = cfg.get("embed", {}).get("cancel_grace_s")
+    if grace is None:
+        grace = 2.0 * UPSERT_CLIENT_TIMEOUT_S
+    return max(floor, float(grace))
+
+
+def _join_abandoned_workers(abandoned: list, grace_s: float) -> list[str]:
+    """Wait, up to one shared deadline, for every timed-out worker to stop.
+
+    ``abandoned`` holds ``(thread, name, cancelled_at)``. The deadline is
+    ``grace_s`` after the LAST cancel, so each worker gets at least the grace
+    from its own cancel and the whole wait is bounded (#181). Returns the names
+    of workers still alive at the deadline: they are cancelled, so they make no
+    new Qdrant or sidecar write, but they may still be blocked in a call.
+    """
+    if not abandoned:
+        return []
+    deadline = max(cancelled_at for _, _, cancelled_at in abandoned) + grace_s
+    still_running: list[str] = []
+    for worker, name, _ in abandoned:
+        if worker.is_alive():
+            print(f"  waiting for timed-out embed of {name} to stop...",
+                  file=sys.stderr, flush=True)
+        worker.join(timeout=max(0.0, deadline - time.monotonic()))
+        if worker.is_alive():
+            still_running.append(name)
+            print(f"  WARNING: timed-out embed of {name} is still running after "
+                  f"{grace_s:.0f}s; it is cancelled and will make no further writes",
+                  file=sys.stderr, flush=True)
+    return still_running
+
+
 def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
               stale_only: bool = False) -> dict:
     """Run the embed pipeline on all pending and changed files under repo_root.
@@ -2095,7 +2202,11 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
         {"embedded": int, "skipped": int, "extraction_failed": int,
          "no_text_content": int, "reembedded": int, "hashes_backfilled": int,
          "failed": list[str], "partial": list[str],
-         "errors": list[str], "timed_out": list[str]}
+         "errors": list[str], "timed_out": list[str], "still_running": list[str]}
+
+    "still_running" names timed-out files whose worker had not stopped by the
+    bounded cancel grace (``_cancel_grace_s``); they are cancelled and make no
+    further writes, but may still be blocked in an Ollama/vision call.
 
     "failed"/"partial" hold the names of files whose chunks did not fully persist
     (transient Ollama/Qdrant errors). Their sidecars keep a re-pickable status so
@@ -2104,7 +2215,8 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
     """
     summary: dict = {"embedded": 0, "skipped": 0, "extraction_failed": 0,
                      "no_text_content": 0, "reembedded": 0, "hashes_backfilled": 0,
-                     "failed": [], "partial": [], "errors": [], "timed_out": []}
+                     "failed": [], "partial": [], "errors": [], "timed_out": [],
+                     "still_running": []}
 
     # Migrate any co-located sidecars from old format to .carta/sidecars/
     # (fenced: never enters worktrees, nested repos or excluded paths).
@@ -2203,6 +2315,13 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
                   f"{summary['hashes_backfilled']} unchanged sidecar(s).", flush=True)
     status.start(total)
     still_stale = len(changed)
+    # Workers abandoned on timeout. Python cannot kill a thread: each one stops at
+    # its next cancel check. They are joined before run_embed returns, so the
+    # caller's embed lock stays held while a write may still be in flight (#181)
+    # — the MCP server is long-lived, so "the daemon dies at exit" does not cover
+    # it. The join is bounded by one shared deadline (_cancel_grace_s): a worker
+    # blocked in a hung call is reported, not waited on forever.
+    abandoned: list[tuple[threading.Thread, str, float]] = []
 
     try:
         for idx, file_info in enumerate(work, start=1):
@@ -2252,21 +2371,17 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
             # up to file_timeout_s. Daemon thread dies cleanly at interpreter exit,
             # avoiding the "cannot schedule new futures after interpreter shutdown"
             # races a ThreadPoolExecutor-based watchdog left behind on timeout.
+            # Per-file state is passed to the thread, never closed over: the loop
+            # rebinds these names for the next file, and a worker abandoned on
+            # timeout that finishes late must write only into its OWN holder.
             cancel_event = threading.Event()
             result_holder: dict = {}
 
-            def _worker():
-                try:
-                    result_holder["value"] = _embed_one_file(
-                        file_path, file_info, cfg, client, repo_root,
-                        max_tokens, overlap_fraction, verbose, progress,
-                        cancel_event,
-                    )
-                except BaseException as exc:
-                    result_holder["error"] = exc
-
             worker = threading.Thread(
-                target=_worker, daemon=True, name=f"carta-embed-{file_path.name}"
+                target=_embed_worker,
+                args=(result_holder, file_path, file_info, cfg, client, repo_root,
+                      max_tokens, overlap_fraction, verbose, progress, cancel_event),
+                daemon=True, name=f"carta-embed-{file_path.name}",
             )
             worker.start()
             # file_timeout_s <= 0 means UNBOUNDED (matches visual_timeout_s "0 =
@@ -2276,10 +2391,12 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
             worker.join(timeout=join_timeout)
             elapsed = time.monotonic() - t0
 
-            if worker.is_alive():
-                # Timeout — signal cancel and move on. Daemon thread will be killed
-                # at process exit; we do not block here.
+            if worker.is_alive() or "cancelled" in result_holder:
+                # Timeout — signal cancel and move on to the next file. The worker
+                # stops at its next cancel check (between stages, before every
+                # Qdrant write); it is joined before run_embed returns.
                 cancel_event.set()
+                abandoned.append((worker, file_path.name, time.monotonic()))
                 if progress:
                     progress.skip(f"timeout after {file_timeout_s}s")
                 elif verbose:
@@ -2333,7 +2450,23 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
                             "last_hash_check_at": reembed_now.isoformat(),
                             **sidecar_updates,
                         }
-                _update_sidecar(sc_path, sidecar_updates)
+                try:
+                    _update_sidecar(sc_path, sidecar_updates)
+                except SidecarUnreadable as exc:
+                    # The points are written but the sidecar cannot be stamped
+                    # without wiping it (#182): report the file, count it as an
+                    # error, and leave the sidecar for the operator to fix.
+                    if progress:
+                        progress.error(str(exc))
+                    print(f"  [{idx}/{total}] ERROR: {exc}", file=sys.stderr, flush=True)
+                    summary["errors"].append(str(exc))
+                    _write_perf_log_entry(perf_log_path, {
+                        **perf_context, "file": rel_file, "status": "error",
+                        "chunks": count, "elapsed_s": round(elapsed, 2),
+                        "error": str(exc)[:200],
+                    })
+                    status.file_done(errors=1)
+                    continue
                 if progress:
                     progress.done(chunks=count, elapsed=elapsed)
                     if vision_events:
@@ -2375,6 +2508,9 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
     except BaseException:
         status.finish("failed")
         raise
+    finally:
+        summary["still_running"] = _join_abandoned_workers(
+            abandoned, _cancel_grace_s(cfg))
 
     # Emit stale alert after embed loop: changed files this run did not manage
     # to re-embed (timeouts, errors, partial upserts). Counted, not re-hashed.

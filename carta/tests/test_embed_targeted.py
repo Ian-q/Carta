@@ -533,7 +533,7 @@ def test_empty_image_chunks_do_not_trip_partial_upsert_gate(
     mock_extract.side_effect = Exception("classify boom")
 
     real_counts = {}
-    def fake_upsert(chunks, cfg, client=None):
+    def fake_upsert(chunks, cfg, client=None, **kw):
         # emulate upsert_chunks' drop filter faithfully
         kept = [c for c in chunks if (c.get("text") or "").strip()]
         real_counts["attempted"] = len(chunks)
@@ -567,7 +567,7 @@ def test_empty_image_description_does_not_trip_partial_upsert_gate(
     doc.parent.mkdir(parents=True)
     doc.write_bytes(b"%PDF-1.4 fake")
 
-    def fake_upsert(chunks, cfg, client=None):
+    def fake_upsert(chunks, cfg, client=None, **kw):
         return len([c for c in chunks if (c.get("text") or "").strip()])
 
     descs = [
