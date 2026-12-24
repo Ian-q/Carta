@@ -6,11 +6,14 @@ name: Release
 # Nothing here writes to the repository except the GitHub Release itself.
 #
 # The dists that get published come from the `build` job alone: a clean checkout of
-# the tagged commit that installs nothing but a hash-pinned `build`
-# (.github/release-build-requirements.txt). The `test` and `smoke` jobs install dev
-# dependencies and run the code, so they only ever *read* the `dist` artifact and
-# upload nothing; artifacts are immutable per name within a run, so no later job can
-# replace what `build` uploaded.
+# the tagged commit that installs nothing but a hash-pinned `build` and `setuptools`
+# (.github/release-build-requirements.txt) and builds without isolation. The `test`
+# and `smoke` jobs install dev dependencies and run the code; they read `dist` and are
+# not meant to upload anything, but code running there could still upload or replace
+# artifacts in this run. So `build` records each dist's sha256 as a job output before
+# any untrusted code runs, `verify` does the same for the release notes, and
+# `publish` / `github-release` download by artifact ID and `sha256sum -c` against
+# those outputs before anything leaves the runner.
 #
 # workflow_dispatch is a dry run: pick a branch or tag under "Use workflow from",
 # give the version it should be released as, and every check, the tests, the build
@@ -46,6 +49,8 @@ jobs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
       prerelease: ${{ steps.tag.outputs.prerelease }}
+      notes-artifact-id: ${{ steps.notes-upload.outputs.artifact-id }}
+      notes-sha256: ${{ steps.notes.outputs.sha256 }}
 
     steps:
       - name: Resolve the release tag
@@ -109,11 +114,15 @@ jobs:
 
       # Stdlib only; nothing is installed in this job.
       - name: Version files and CHANGELOG match the tag
+        id: notes
         env:
           TAG: ${{ steps.tag.outputs.tag }}
-        run: python -I scripts/check_release_version.py "$TAG" --notes-out release-notes.md
+        run: |
+          python -I scripts/check_release_version.py "$TAG" --notes-out release-notes.md
+          echo "sha256=$(sha256sum release-notes.md | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: notes-upload
         with:
           name: release-notes
           path: release-notes.md
@@ -124,6 +133,10 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      sdist-sha256: ${{ steps.build.outputs.sdist-sha256 }}
+      wheel-sha256: ${{ steps.build.outputs.wheel-sha256 }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -134,22 +147,28 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install the hash-pinned build front-end only
+      - name: Install the hash-pinned build front-end and backend only
         run: python -m pip install --require-hashes -r .github/release-build-requirements.txt
 
+      # --no-isolation: build with the pinned setuptools above instead of fetching
+      # an unpinned one; build still checks build-system.requires is satisfied.
       - name: Build sdist and wheel
+        id: build
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          python -m build --outdir dist
+          python -m build --no-isolation --outdir dist
           ls -l dist
           test -f "dist/carta_cc-${VERSION}.tar.gz"
           test -f "dist/carta_cc-${VERSION}-py3-none-any.whl"
           # Exactly those two files, nothing else gets published.
           test "$(ls dist | wc -l)" -eq 2
           sha256sum dist/*
+          echo "sdist-sha256=$(sha256sum "dist/carta_cc-${VERSION}.tar.gz" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "wheel-sha256=$(sha256sum "dist/carta_cc-${VERSION}-py3-none-any.whl" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
         with:
           name: dist
           path: dist/
@@ -160,7 +179,8 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Runs the code under test with dev dependencies installed. Uploads nothing.
+    # Runs the code under test with dev dependencies installed. Uploads nothing; what
+    # it could upload is never trusted (see the hash checks in publish/github-release).
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -197,7 +217,7 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
           path: dist/
 
       - name: Smoke-test the installed wheel
@@ -217,11 +237,23 @@ jobs:
     permissions:
       id-token: write   # PyPI trusted publishing (OIDC); no API token
     steps:
-      # Only the build job uploads an artifact named `dist`.
+      # By the build job's artifact ID, then checked against the hashes it recorded
+      # before any untrusted code ran in this workflow.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
           path: dist/
+
+      - name: Dists match the hashes the build job recorded
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          SDIST_SHA256: ${{ needs.build.outputs.sdist-sha256 }}
+          WHEEL_SHA256: ${{ needs.build.outputs.wheel-sha256 }}
+        run: |
+          test "$(ls dist | wc -l)" -eq 2
+          printf '%s  %s\n' \
+            "$SDIST_SHA256" "dist/carta_cc-${VERSION}.tar.gz" \
+            "$WHEEL_SHA256" "dist/carta_cc-${VERSION}-py3-none-any.whl" | sha256sum -c -
 
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
@@ -231,7 +263,7 @@ jobs:
 
   github-release:
     name: Create GitHub Release
-    needs: [verify, publish]
+    needs: [verify, build, publish]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -240,12 +272,29 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-notes
+          artifact-ids: ${{ needs.verify.outputs.notes-artifact-id }}
+          path: notes/
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
           path: dist/
+
+      - name: Dists match the hashes the build job recorded
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          SDIST_SHA256: ${{ needs.build.outputs.sdist-sha256 }}
+          WHEEL_SHA256: ${{ needs.build.outputs.wheel-sha256 }}
+        run: |
+          test "$(ls dist | wc -l)" -eq 2
+          printf '%s  %s\n' \
+            "$SDIST_SHA256" "dist/carta_cc-${VERSION}.tar.gz" \
+            "$WHEEL_SHA256" "dist/carta_cc-${VERSION}-py3-none-any.whl" | sha256sum -c -
+
+      - name: Release notes match the hash the verify job recorded
+        env:
+          NOTES_SHA256: ${{ needs.verify.outputs.notes-sha256 }}
+        run: printf '%s  %s\n' "$NOTES_SHA256" notes/release-notes.md | sha256sum -c -
 
       - name: Create the release from the CHANGELOG section
         env:
@@ -262,5 +311,5 @@ jobs:
               flags+=(--prerelease)
             fi
             gh release create "$TAG" -R "$REPO" --verify-tag --title "$TAG" \
-              "${flags[@]}" --notes-file release-notes.md dist/*
+              "${flags[@]}" --notes-file notes/release-notes.md dist/*
           fi
