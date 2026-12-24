@@ -307,6 +307,7 @@ def upsert_chunks(chunks: list[dict], cfg: dict, client: QdrantClient = None,
     if client is None:
         qdrant_url = cfg["qdrant_url"]
         client = QdrantClient(url=qdrant_url, timeout=UPSERT_CLIENT_TIMEOUT_S)
+    check_cancel(cancel_event)  # not even a create_collection once cancelled
     ensure_collection(client, coll_name)
 
     # Determine schema ONCE before the chunk loop so every point in this batch
@@ -497,6 +498,7 @@ def upsert_visual_pages(
     if client is None:
         qdrant_url = cfg["qdrant_url"]
         client = QdrantClient(url=qdrant_url, timeout=UPSERT_CLIENT_TIMEOUT_S)
+    check_cancel(cancel_event)  # not even a create_collection once cancelled
     ensure_visual_collection(client, coll_name)
 
     upserted = 0

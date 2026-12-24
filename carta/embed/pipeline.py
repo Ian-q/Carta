@@ -913,7 +913,8 @@ def _embed_one_file(
             for c in kept_text_chunks + kept_image_chunks
         ]
         check_cancel(cancel_event)
-        delete_other_points(client, coll, rel_path=rel_path, keep_ids=keep_ids)
+        delete_other_points(client, coll, rel_path=rel_path, keep_ids=keep_ids,
+                            cancel_event=cancel_event)
         # That sweep also removed the visual drain's OCR points for this file
         # (their IDs are not in keep_ids), so the drain's per-page count restarts
         # from zero (#147). When no sweep ran, older drain points survive and
@@ -997,7 +998,8 @@ def _build_vision_metadata(img_descs: list[dict]) -> dict:
     }
 
 
-def _delete_visual_orphans(client, cfg: dict, rel_path: str, keep_page_nums: list[int]) -> None:
+def _delete_visual_orphans(client, cfg: dict, rel_path: str, keep_page_nums: list[int],
+                           cancel_event: Optional[threading.Event] = None) -> None:
     """Sweep stale visual points for one file.
 
     Deletes every ``{project}_visual`` point for ``rel_path`` except the stable
@@ -1005,11 +1007,13 @@ def _delete_visual_orphans(client, cfg: dict, rel_path: str, keep_page_nums: lis
     ``delete_other_points`` call: id-set-based, so it removes legacy
     slug-keyed points, pre-fix generation-less points, and pages the document no
     longer has — regardless of doc_generation. Best-effort (delete_other_points
-    retries and never raises).
+    retries and never raises), except that a set ``cancel_event`` raises
+    ``EmbedCancelled`` before any further attempt (#181).
     """
     coll = f"{cfg['project_name']}_visual"
     keep_ids = [_visual_point_id(rel_path, p) for p in keep_page_nums]
-    delete_other_points(client, coll, rel_path=rel_path, keep_ids=keep_ids)
+    delete_other_points(client, coll, rel_path=rel_path, keep_ids=keep_ids,
+                        cancel_event=cancel_event)
 
 
 def _embed_visual_pages_colpali(
@@ -1127,7 +1131,8 @@ def _embed_visual_pages_colpali(
                                            cancel_event=cancel_event)
             rel_path = str(file_path.relative_to(repo_root))
             check_cancel(cancel_event)
-            _delete_visual_orphans(client, cfg, rel_path, [p["page_num"] for p in visual_pages])
+            _delete_visual_orphans(client, cfg, rel_path, [p["page_num"] for p in visual_pages],
+                                   cancel_event=cancel_event)
             if verbose:
                 print(f"    ColPali: embedded {upserted} visual page(s)", flush=True)
             return upserted
@@ -1943,19 +1948,28 @@ def _embed_worker(holder: dict, *args) -> None:
         holder["error"] = exc
 
 
+# Added to UPSERT_CLIENT_TIMEOUT_S for the floor on the cancel grace: room for
+# the backoff sleep and thread scheduling around one in-flight request.
+CANCEL_GRACE_MARGIN_S = 5.0
+
+
 def _cancel_grace_s(cfg: dict) -> float:
     """Seconds to wait, after the last timeout, for abandoned workers to stop.
 
-    ``embed.cancel_grace_s`` if set. Otherwise twice the Qdrant client timeout:
-    once a worker's cancel event is set, the only write it can still make is a
-    request whose cancel check passed before the watchdog fired, and that
-    request is bounded by ``UPSERT_CLIENT_TIMEOUT_S``. A worker still inside an
-    Ollama/vision call is not writing; its next cancel check stops it.
+    Once a worker's cancel event is set it sends no new Qdrant request: every
+    upsert, delete (each retry attempt included) and collection create checks
+    the event first. The only write that can still land is a request whose
+    check passed just before the watchdog fired, and that request is bounded
+    by the client timeout ``UPSERT_CLIENT_TIMEOUT_S``. So the grace is never
+    less than that plus ``CANCEL_GRACE_MARGIN_S``; ``embed.cancel_grace_s`` can
+    only lengthen it. Default: twice the client timeout. A worker still inside
+    an Ollama/vision call is not writing; its next cancel check stops it.
     """
+    floor = UPSERT_CLIENT_TIMEOUT_S + CANCEL_GRACE_MARGIN_S
     grace = cfg.get("embed", {}).get("cancel_grace_s")
     if grace is None:
-        return 2.0 * UPSERT_CLIENT_TIMEOUT_S
-    return max(0.0, float(grace))
+        grace = 2.0 * UPSERT_CLIENT_TIMEOUT_S
+    return max(floor, float(grace))
 
 
 def _join_abandoned_workers(abandoned: list, grace_s: float) -> list[str]:

@@ -199,6 +199,8 @@ def test_run_embed_join_is_bounded_when_a_worker_hangs(tmp_path, monkeypatch):
         raise EmbedCancelled()
 
     monkeypatch.setattr(pipeline, "_embed_one_file", hung)
+    monkeypatch.setattr(pipeline, "UPSERT_CLIENT_TIMEOUT_S", 0.1)
+    monkeypatch.setattr(pipeline, "CANCEL_GRACE_MARGIN_S", 0.1)
     t0 = time.monotonic()
     try:
         summary = pipeline.run_embed(
@@ -215,8 +217,78 @@ def test_cancel_grace_defaults_cover_an_in_flight_qdrant_write():
     from carta.embed import pipeline
     from carta.embed.embed import UPSERT_CLIENT_TIMEOUT_S
 
-    assert pipeline._cancel_grace_s(_cfg()) >= UPSERT_CLIENT_TIMEOUT_S
-    assert pipeline._cancel_grace_s(_cfg(cancel_grace_s=2)) == 2
+    assert pipeline._cancel_grace_s(_cfg()) > UPSERT_CLIENT_TIMEOUT_S
+    # A configured grace can lengthen the wait, never cut it below the bound
+    # on one Qdrant request already in flight.
+    assert pipeline._cancel_grace_s(_cfg(cancel_grace_s=2)) > UPSERT_CLIENT_TIMEOUT_S
+    assert pipeline._cancel_grace_s(_cfg(cancel_grace_s=500)) == 500
+
+
+def test_delete_other_points_checks_cancel_before_each_attempt():
+    from carta.embed.lifecycle import delete_other_points
+
+    ev = threading.Event()
+    client = Mock()
+
+    def failing_delete(**kw):
+        ev.set()                        # the watchdog fires during attempt 1
+        raise RuntimeError("connection reset")
+
+    client.delete.side_effect = failing_delete
+    with pytest.raises(EmbedCancelled):
+        delete_other_points(client, "demo_doc", rel_path="docs/widget.md",
+                            keep_ids=[], cancel_event=ev)
+    assert client.delete.call_count == 1   # no retry once cancelled
+
+    client2 = Mock()
+    with pytest.raises(EmbedCancelled):
+        delete_other_points(client2, "demo_doc", rel_path="docs/widget.md",
+                            keep_ids=[], cancel_event=ev)
+    client2.delete.assert_not_called()
+
+
+def test_visual_orphan_sweep_is_cancellable():
+    from carta.embed import pipeline
+
+    ev = threading.Event()
+    ev.set()
+    client = Mock()
+    with pytest.raises(EmbedCancelled):
+        pipeline._delete_visual_orphans(client, _cfg(), "docs/invented.pdf", [1],
+                                        cancel_event=ev)
+    client.delete.assert_not_called()
+
+
+def test_embed_one_file_sweep_receives_the_cancel_event(tmp_path, monkeypatch):
+    from carta.embed import pipeline
+
+    f = _md(tmp_path)
+    ev = threading.Event()
+    seen = {}
+    monkeypatch.setattr(pipeline, "upsert_chunks",
+                        lambda chunks, cfg, client=None, cancel_event=None, **kw:
+                        len([c for c in chunks if (c.get("text") or "").strip()]))
+    monkeypatch.setattr(pipeline, "delete_other_points",
+                        lambda *a, **kw: seen.update(kw))
+    pipeline._embed_one_file(f, {"slug": "widget", "doc_type": "guide"}, _cfg(),
+                             Mock(), tmp_path, 400, 0.15, cancel_event=ev)
+    assert seen.get("cancel_event") is ev
+
+
+@pytest.mark.parametrize("fn", ["upsert_chunks", "upsert_visual_pages"])
+def test_upserts_create_no_collection_once_cancelled(monkeypatch, fn):
+    from carta.embed import embed as embed_mod
+
+    ev = threading.Event()
+    ev.set()
+    client = Mock()
+    client.collection_exists.return_value = False
+    with pytest.raises(EmbedCancelled):
+        getattr(embed_mod, fn)([{"slug": "w", "file_path": "docs/w.md", "chunk_index": 0,
+                                 "page_num": 1, "vectors": [[0.0]], "text": "x"}],
+                               _cfg(), client=client, cancel_event=ev)
+    client.create_collection.assert_not_called()
+    client.upsert.assert_not_called()
 
 
 @pytest.mark.parametrize("workers", [1, 2])

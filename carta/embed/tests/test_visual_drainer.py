@@ -209,7 +209,7 @@ def test_inline_colpali_sweeps_orphans(monkeypatch, tmp_path):
 
     swept = []
     monkeypatch.setattr(pipeline, "_delete_visual_orphans",
-                        lambda client, cfg, rel_path, keep: swept.append((rel_path, list(keep))))
+                        lambda client, cfg, rel_path, keep, **kw: swept.append((rel_path, list(keep))))
 
     pdf = tmp_path / "docs" / "x.pdf"
     pdf.parent.mkdir(parents=True)
@@ -257,7 +257,7 @@ def test_drainer_sweeps_orphans_after_clean_file(monkeypatch, tmp_path):
 
     swept = []
     monkeypatch.setattr(pipeline, "_delete_visual_orphans",
-                        lambda client, cfg, rel_path, keep: swept.append((rel_path, list(keep))))
+                        lambda client, cfg, rel_path, keep, **kw: swept.append((rel_path, list(keep))))
 
     pipeline.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
 
@@ -295,7 +295,7 @@ def test_delete_visual_orphans_keeps_only_listed_pages(monkeypatch):
     calls = []
     monkeypatch.setattr(
         pipeline, "delete_other_points",
-        lambda client, collection_name, rel_path, keep_ids: calls.append((collection_name, rel_path, keep_ids)),
+        lambda client, collection_name, rel_path, keep_ids, **kw: calls.append((collection_name, rel_path, keep_ids)),
     )
 
     pipeline._delete_visual_orphans(MagicMock(), {"project_name": "proj"}, "docs/x.pdf", [1, 2])
