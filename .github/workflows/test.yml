@@ -9,6 +9,9 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # A hung test fails at the per-test pytest-timeout (pyproject.toml); this
+    # caps the job itself instead of GitHub's 6-hour default (#186).
+    timeout-minutes: 30
     strategy:
       matrix:
         python-version: ["3.11", "3.12", "3.13", "3.14"]
@@ -21,11 +24,12 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install package and pytest
+      - name: Install package with dev extras
+        # .[dev] brings pytest, pytest-timeout and openpyxl — without openpyxl
+        # the .xlsx tests skip silently (#186).
         run: |
           python -m pip install --upgrade pip
-          pip install -e .
-          pip install pytest
+          pip install -e '.[dev]'
 
       - name: Run tests
         run: pytest carta/ -v

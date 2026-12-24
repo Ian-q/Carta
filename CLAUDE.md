@@ -38,6 +38,7 @@ Carta is a semantic memory sidecar for Claude Code that gives agents automatic a
 ## Configuration
 - `CARTA_QDRANT_URL` / `CARTA_OLLAMA_URL` - **Seed values, not runtime overrides.** Read only by `carta/install/bootstrap.py` (at `carta init`, to write the URL *into* the config) and `carta/install/preflight.py` (so a remote backend isn't reported as down). `load_config` never consults them, so setting one at runtime does **not** redirect `carta search`, the MCP tools, or the hook — those follow `qdrant_url` / `embed.ollama_url` in `.carta/config.yaml`. To point an existing project elsewhere, edit the config.
 - `PYTHONPATH` - Set during tests in `carta/tests/test_cli.py`
+- `CARTA_UPDATE_CHECK=0` - Turns off the passive "newer version on PyPI" notice (same as `update_check: false` in config, for CI and the test suite); `carta update` itself is unaffected
 - `pyproject.toml` - Single source of truth for package metadata and dependencies
 ## Platform Requirements
 - Python 3.11+ (command: `python3 --version`)

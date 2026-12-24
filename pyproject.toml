@@ -40,7 +40,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7.0", "openpyxl>=3.1"]
+dev = ["pytest>=7.0", "pytest-timeout>=2.1", "openpyxl>=3.1"]
 spreadsheet = ["openpyxl>=3.1"]
 # Kept so existing `carta-cc[hybrid]` install commands still resolve; fastembed is
 # now a core dependency (#180), so this extra adds nothing.
@@ -91,3 +91,10 @@ include = ["carta*"]
 
 [tool.setuptools.dynamic]
 version = {attr = "carta.__version__"}
+
+[tool.pytest.ini_options]
+# Per-test ceiling (#186): a test that hangs (a stuck subprocess, a socket
+# with no timeout) fails with a traceback instead of eating the CI job.
+# Generous because the suite also runs on loaded laptops; override one test
+# with @pytest.mark.timeout(N).
+timeout = 300

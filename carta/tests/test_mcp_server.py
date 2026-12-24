@@ -15,10 +15,11 @@ from datetime import datetime, timezone
 import pytest
 import yaml
 
-# Mock mcp module before importing server
-sys.modules['mcp'] = MagicMock()
-sys.modules['mcp.server'] = MagicMock()
-sys.modules['mcp.server.fastmcp'] = MagicMock()
+# No module-level mock of the ``mcp`` package (#186). ``mcp`` is a hard
+# dependency, and replacing it in ``sys.modules`` at import time ran during
+# collection, so every later test that imported carta.mcp.server got a
+# MagicMock server (test_mcp_recall_is_registered failed in either file order).
+# The tests below call the server's plain helpers and patch what they need.
 
 
 def test_carta_embed_imports_correctly():

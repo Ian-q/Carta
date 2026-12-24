@@ -913,6 +913,8 @@ def test_suggest_related_skips_doc_with_existing_links(tmp_path):
 
 def test_suggest_related_degrades_gracefully_when_qdrant_unavailable(tmp_path):
     """suggest_related_for_doc must return [] when Qdrant is not running."""
+    from unittest.mock import patch
+
     (tmp_path / "docs").mkdir()
     doc = tmp_path / "docs" / "ARCH.md"
     doc.write_text("# Arch — some content\n")
@@ -930,6 +932,23 @@ def test_suggest_related_degrades_gracefully_when_qdrant_unavailable(tmp_path):
         mock_qc.return_value.query_points.side_effect = down
         results = suggest_related_for_doc(doc, fm, tmp_path, _make_cfg_with_qdrant("http://localhost:19999"))
     assert results == []
+
+
+def test_suggest_related_degrades_gracefully_when_ollama_unavailable(tmp_path):
+    """An embedding failure returns [] without querying Qdrant."""
+    from unittest.mock import patch
+    import requests
+
+    (tmp_path / "docs").mkdir()
+    doc = tmp_path / "docs" / "ARCH.md"
+    doc.write_text("# Arch — some content\n")
+
+    with patch("carta.scanner.scanner.get_embedding",
+               side_effect=requests.ConnectionError("ollama down")), \
+         patch("carta.scanner.scanner.QdrantClient") as qdrant:
+        results = suggest_related_for_doc(doc, {"related": []}, tmp_path, _make_cfg_with_qdrant())
+    assert results == []
+    qdrant.return_value.query_points.assert_not_called()
 
 
 def test_suggest_related_returns_suggestions_above_threshold(tmp_path):

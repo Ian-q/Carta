@@ -110,6 +110,23 @@ with pytest.raises(ConfigError, match="field_name"):
     load_config(bad_path)
 ```
 
+### Isolation (root `conftest.py`, #186)
+
+Every test runs with:
+
+- **No network.** Connections to any non-loopback host, and to loopback on the
+  Qdrant (6333/6334) and Ollama (11434) ports, are refused at once with a
+  `ConnectionRefusedError` naming the "test netguard" — in the pytest process and in
+  Python subprocesses (`testsupport/netguard/sitecustomize.py` via `PYTHONPATH`).
+  Mock the client; a test that needs a socket binds its own loopback port.
+- **A throwaway HOME**: `HOME`, the `XDG_*` dirs and `CARTA_HOME` point under
+  `tmp`, and `GIT_CONFIG_GLOBAL` is a temp file with an identity and signing off.
+- **No update check**: `CARTA_UPDATE_CHECK=0`.
+- **A per-test timeout** (`pytest-timeout`, 300 s; `@pytest.mark.timeout(N)` to
+  tighten). Give every `subprocess.run` in a test a `timeout=`. Do not assert
+  wall-clock durations: block the slow side on an event, use a fake clock, or bound
+  the test with a timeout marker.
+
 ## Architecture Notes
 
 - CLI (`carta/cli.py`) dispatches to command handlers

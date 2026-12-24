@@ -5,7 +5,6 @@ import hashlib
 import io
 import random
 import sqlite3
-import time
 import zlib
 
 import pytest
@@ -273,12 +272,13 @@ def test_history_rows_with_a_first_commit_that_is_not_one_are_kept_not_a_crash()
 
 # -- the holdout's external graph --------------------------------------------------
 
+@pytest.mark.timeout(60)
 def test_external_graph_rows_are_bounded_before_the_work(tmp_path, monkeypatch):
     path = tmp_path / "g.tsv"
     path.write_text("./" * 400_000 + "a\tb\n" + "src/a.py\tsrc/b.py\n")
-    started = time.perf_counter()
+    # Bounded by the timeout marker, not a wall-clock assert (#186): it was
+    # quadratic (minutes), so a regression still fails, and load cannot flake it.
     graph, info = load_external_graph(path)
-    assert time.perf_counter() - started < 5.0              # it was quadratic: minutes
     assert (info["edges"], info["rejected"]) == (1, 1)
     monkeypatch.setattr("carta.graph.eval.holdout.MAX_EXTERNAL_GRAPH_EDGES", 5)
     path.write_text("not an edge\n" * 10)                   # rejected rows count too
