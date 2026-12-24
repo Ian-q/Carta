@@ -4,6 +4,10 @@ All notable changes to **carta-cc** are documented here. The format is loosely b
 
 ## [Unreleased]
 
+## [0.20.1] — 2026-12-23
+
+**A fix release: `carta embed` no longer empties git worktrees, and `carta init` no longer deletes the installed plugin.** If a project commits its sidecars and keeps worktrees inside the repo, earlier releases moved each worktree's sidecars into the main `.carta/sidecars/` on every embed. After upgrading, run `carta doctor` to see the stray copies and `carta doctor --fix` to move them to `.carta/quarantine/`, then `git restore -- .carta/sidecars` in each worktree. If `carta init` removed your plugin, reinstall it with `/plugin install carta-cc@carta-cc`.
+
 ### Fixed
 
 - **`carta init` no longer deletes the installed Carta plugin.** Init removed `~/.claude/plugins/cache/carta-cc/`, a cleanup meant for v0.1.x, which hand-wrote its skills there. That directory is now where Claude Code installs the `carta-cc` plugin, so installing the plugin and then running `/carta-init` deleted its hooks, skills and MCP config, and init aborted when it could not. Init now removes only the v0.1.x `~/.claude/plugins/carta/` and leaves the plugin cache to Claude Code. If init removed your plugin, reinstall it with `/plugin install carta-cc@carta-cc`.
