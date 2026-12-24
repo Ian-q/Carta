@@ -2529,6 +2529,12 @@ def _focus_outline(client, collections: list[str], ff: Filter, source: str) -> l
              "doc_type": ""} for _sort, page, heading in rows]
 
 
+class QueryEmbeddingError(RuntimeError):
+    """The search query (or its HyDE hypothetical) could not be embedded: the
+    embedding backend is down or misconfigured. A RuntimeError, so callers that catch
+    RuntimeError keep working; the MCP tool tells it apart from a Qdrant failure (#79)."""
+
+
 def _embed_query_or_raise(query: str, cfg: dict, collections: list[str],
                           timeout: float | None = None) -> list[float] | None:
     """Embed the text query ONCE, before any per-collection loop.
@@ -2554,7 +2560,7 @@ def _embed_query_or_raise(query: str, cfg: dict, collections: list[str],
     try:
         return get_embedding(query, **kwargs)
     except Exception as e:
-        raise RuntimeError(
+        raise QueryEmbeddingError(
             f"Could not embed the query — is Ollama running at {ollama_url} and the "
             f"'{model}' model pulled? Run: carta doctor\n(Detail: {e})"
         ) from e
@@ -2830,7 +2836,9 @@ def _apply_graph_expansion(results: list[dict], cfg: dict, repo_root) -> list[di
 def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None = None,
                timeout_s: float | None = None, *,
                trace_stages: dict | None = None,
-               hypothetical: str | None = None) -> list[dict]:
+               hypothetical: str | None = None,
+               scope: str = "repo",
+               visual_floor: int = 0) -> list[dict]:
     """Search both text and visual collections for results matching query.
 
     Args:
@@ -2859,6 +2867,12 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
             state the answer (HyDE; it need not be correct). Blended into the DENSE
             query vector only — BM25 and ColPali keep the raw query. None or blank
             leaves behaviour unchanged. See carta/search/hyde.py.
+        scope: which collections to search — "repo" (default), "shared" or "global";
+            see carta/search/scoped.py. The MCP tool passes its caller's choice.
+        visual_floor: minimum visual slots in the shown results when the
+            visual_max_ratio cap would round to fewer (see ``_apply_visual_cap``).
+            0, the default, keeps the CLI's swept behaviour; the MCP tool, whose
+            depth an agent chooses, passes 1.
 
     Returns:
         List of dicts: {"score": float, "source": str, "excerpt": str}
@@ -2913,7 +2927,7 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
 
     # Get all collections to search
     try:
-        collections = get_search_collections(cfg, "repo")
+        collections = get_search_collections(cfg, scope)
     except ValueError:
         # Fall back to default collections
         collections = [collection_name(cfg, "doc")]
@@ -2935,7 +2949,7 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
                 hypothetical, query_ollama_url(cfg), cfg["embed"]["ollama_model"],
                 timeout=_remaining())
         except Exception as e:
-            raise RuntimeError(
+            raise QueryEmbeddingError(
                 f"Could not embed the hypothetical — is Ollama running? Run: carta doctor\n"
                 f"(Detail: {e})"
             ) from e
@@ -3013,6 +3027,8 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
                             "page": payload.get("page_num"),
                             "section_heading": "",
                             "text_source": "visual",
+                            # Repo-relative page render; the MCP tool attaches the image.
+                            "png_path": payload.get("png_path", ""),
                         })
                         
                 except Exception:
@@ -3091,7 +3107,8 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
         trace_stages["collections_queried"] = list(queried_collections)
 
     all_results = _rrf_merge_collections(
-        per_collection, fetch_limit, visual_max_ratio=merge_ratio
+        per_collection, fetch_limit, visual_max_ratio=merge_ratio,
+        visual_floor=0 if dedupe_results else visual_floor,
     )
 
     # Graph-aware expansion: promote related:-adjacent docs into the pool the reranker
@@ -3183,6 +3200,7 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
         # swallow every plain rank loss and report it as a visual-cap drop.
         cap_diverted: list = [] if trace_stages is not None else None
         all_results = _apply_visual_cap(all_results, top_n, visual_max_ratio,
+                                        visual_floor=visual_floor,
                                         diverted=cap_diverted)
         if trace_stages is not None:
             trace_stages["cap_diverted"] = cap_diverted

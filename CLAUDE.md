@@ -201,7 +201,8 @@ keeping the board honest.
 Claude-initiated tools: `carta_search`, `carta_focus`, `carta_embed`, `carta_scan`, `carta_remember`,
 `carta_impact` (the `carta impact --json` object; the graph package is imported inside the handler),
 `carta_recall` (past sessions; same results as `carta recall --json`).
-`carta_search` takes an optional `hypothetical` (HyDE) — the calling agent writes it; Carta never
+`carta_search` runs the CLI's `run_search` (hybrid, one result per file, rerank when enabled — same
+ranking as `carta search`; `top_k` sets the depth) and takes an optional `hypothetical` (HyDE) — the calling agent writes it; Carta never
 generates one (a local 9b writer did not help — see the HyDE spec).
 
 ### Hook — `carta-hook` (+ `carta/hooks/*.sh`)
