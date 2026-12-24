@@ -224,7 +224,7 @@ def _import(bundle: Path, carta_dir: Path) -> dict:
     client.collection_exists.return_value = False
     ver = SimpleNamespace(status_code=200, json=lambda: {"version": "1.17.1"},
                           raise_for_status=lambda: None)
-    with patch("carta.share.QdrantClient", return_value=client), \
+    with patch("carta.share.make_client", return_value=client), \
          patch("carta.share.requests.get", return_value=ver), \
          patch("carta.share._upload_snapshot"):
         return share.run_import(bundle, carta_dir, verbose=False)
@@ -254,7 +254,7 @@ def test_export_import_round_trip_keeps_names_and_contents(tmp_path):
         return SimpleNamespace(status_code=200, content=b"SNAP",
                                raise_for_status=lambda: None)
 
-    with patch("carta.share.QdrantClient", return_value=client), \
+    with patch("carta.share.make_client", return_value=client), \
          patch("carta.share.requests.get", side_effect=fake_get):
         bundle = share.run_export(CFG, src_repo / ".carta",
                                   output_path=tmp_path / "out.tar.gz", verbose=False)

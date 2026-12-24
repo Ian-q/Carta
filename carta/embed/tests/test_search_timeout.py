@@ -124,7 +124,7 @@ def _patch_search_deps(monkeypatch, *, collections, client_timeouts,
             queried.append(kwargs.get("collection_name"))
             return resp
 
-    monkeypatch.setattr("carta.search.search.QdrantClient", FakeQdrantClient)
+    monkeypatch.setattr("carta.search.search.make_client", FakeQdrantClient)
 
     if clock is not None:
         # Patch pipeline's `time` reference, NOT the real time module. Doing

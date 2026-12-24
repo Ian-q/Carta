@@ -34,7 +34,7 @@ def _drain_env(monkeypatch, queued, embed_one):
     monkeypatch.setattr("carta.embed.visual_drain._update_sidecar", lambda *a, **k: None)
     monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page", embed_one, raising=False)
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True, raising=False)
-    monkeypatch.setattr("carta.embed.visual_drain.QdrantClient", lambda **k: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: MagicMock())
     monkeypatch.setattr("carta.embed.visual_drain._delete_visual_orphans", lambda *a, **k: None)
     _mock_router_embedder(monkeypatch)
 
@@ -237,7 +237,7 @@ def test_drainer_checkpoints_each_page(monkeypatch, tmp_path):
                         lambda sidecar, page, cfg, client, repo_root, router, embedder, verbose=False, deep=False, watch=None: True,
                         raising=False)
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True, raising=False)
-    monkeypatch.setattr("carta.embed.visual_drain.QdrantClient", lambda **k: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: MagicMock())
     monkeypatch.setattr("carta.embed.visual_drain._delete_visual_orphans", lambda *a, **k: None)
     _mock_router_embedder(monkeypatch)
     summary = carta.embed.visual_drain.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {"visual_timeout_s": 0}})
@@ -256,7 +256,7 @@ def test_drainer_writes_status_file(monkeypatch, tmp_path):
     monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page",
                         lambda *a, **k: True, raising=False)
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True, raising=False)
-    monkeypatch.setattr("carta.embed.visual_drain.QdrantClient", lambda **k: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: MagicMock())
     monkeypatch.setattr("carta.embed.visual_drain._delete_visual_orphans", lambda *a, **k: None)
     _mock_router_embedder(monkeypatch)
     (tmp_path / ".carta").mkdir()  # StatusWriter writes into an existing .carta/
@@ -280,7 +280,7 @@ def test_drainer_leaves_failed_page_pending(monkeypatch, tmp_path):
         raise RuntimeError("model crashed")
     monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page", boom, raising=False)
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True, raising=False)
-    monkeypatch.setattr("carta.embed.visual_drain.QdrantClient", lambda **k: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: MagicMock())
     _mock_router_embedder(monkeypatch)
     summary = carta.embed.visual_drain.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
     assert summary["pages_embedded"] == 0
@@ -441,7 +441,7 @@ def test_drainer_sweeps_orphans_after_clean_file(monkeypatch, tmp_path):
     monkeypatch.setattr("carta.embed.visual_drain._update_sidecar", lambda *a, **k: None)
     monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page", lambda *a, **k: True, raising=False)
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True, raising=False)
-    monkeypatch.setattr("carta.embed.visual_drain.QdrantClient", lambda **k: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: MagicMock())
     _mock_router_embedder(monkeypatch)
 
     swept = []
@@ -464,7 +464,7 @@ def test_drainer_skips_sweep_when_a_page_fails(monkeypatch, tmp_path):
         raise RuntimeError("colpali failed")
     monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page", boom, raising=False)
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True, raising=False)
-    monkeypatch.setattr("carta.embed.visual_drain.QdrantClient", lambda **k: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: MagicMock())
     _mock_router_embedder(monkeypatch)
 
     swept = []
@@ -590,7 +590,7 @@ def test_drain_processes_out_of_scope_file(monkeypatch, tmp_path):
     monkeypatch.setattr("carta.embed.visual_drain._update_sidecar", lambda *a, **k: None)
     monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page", lambda *a, **k: True, raising=False)
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True)
-    monkeypatch.setattr("carta.embed.visual_drain.QdrantClient", lambda **k: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: MagicMock())
     monkeypatch.setattr("carta.embed.visual_drain._delete_visual_orphans", lambda *a, **k: None)
     _mock_router_embedder(monkeypatch)
     cfg = {"qdrant_url": "x", "embed": {"colpali_scoped_paths": ["docs/components/"]}}
@@ -750,7 +750,7 @@ def test_drain_deep_scan_requested_marks_done_on_clean(monkeypatch, tmp_path):
     monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page",
                         lambda *a, **k: True, raising=False)
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True)
-    monkeypatch.setattr("carta.embed.visual_drain.QdrantClient", lambda **k: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: MagicMock())
     monkeypatch.setattr("carta.embed.visual_drain._delete_visual_orphans", lambda *a, **k: None)
     _mock_router_embedder(monkeypatch)
 
@@ -791,7 +791,7 @@ def test_drain_respects_sort_order_flagged_first_when_discovered_second(monkeypa
     monkeypatch.setattr("carta.embed.visual_drain._update_sidecar", lambda *a, **k: None)
 
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True)
-    monkeypatch.setattr("carta.embed.visual_drain.QdrantClient", lambda **k: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: MagicMock())
     monkeypatch.setattr("carta.embed.visual_drain._delete_visual_orphans", lambda *a, **k: None)
     _mock_router_embedder(monkeypatch)
 
@@ -980,7 +980,7 @@ def test_run_visual_embed_computes_deep_flag_per_file(monkeypatch, tmp_path):
     monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page", record_deep, raising=False)
 
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True)
-    monkeypatch.setattr("carta.embed.visual_drain.QdrantClient", lambda **k: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: MagicMock())
     monkeypatch.setattr("carta.embed.visual_drain._delete_visual_orphans", lambda *a, **k: None)
     _mock_router_embedder(monkeypatch)
 

@@ -29,7 +29,7 @@ def rig(monkeypatch):
         def __init__(self, *a, **k):
             pass
 
-    monkeypatch.setattr("carta.search.search.QdrantClient", FakeClient)
+    monkeypatch.setattr("carta.search.search.make_client", FakeClient)
 
     def fake_hybrid(client, coll_name, query, dense_vec, top_n, **kw):
         calls["lane"].append((query, list(dense_vec)))
@@ -107,7 +107,7 @@ def test_dense_only_path_also_receives_the_blend(rig, monkeypatch):
             sent.append(kw["query"])
             return Resp()
 
-    monkeypatch.setattr("carta.search.search.QdrantClient", FakeClient)
+    monkeypatch.setattr("carta.search.search.make_client", FakeClient)
     carta.search.search.run_search("why are prices stale", cfg, hypothetical="h")
     assert sent and sent[0] == pytest.approx(BLEND)
 

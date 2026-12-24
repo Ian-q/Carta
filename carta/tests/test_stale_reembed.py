@@ -146,7 +146,7 @@ def stub_pipeline(monkeypatch):
     def fake_mark_stale(client, coll, sidecar_id, now, exclude_generation=None):
         calls["stale_flagged"].append((sidecar_id, exclude_generation))
 
-    monkeypatch.setattr("carta.embed.orchestrator.QdrantClient", _FakeClient)
+    monkeypatch.setattr("carta.embed.orchestrator.make_client", _FakeClient)
     monkeypatch.setattr("carta.embed.orchestrator.ensure_collection", lambda *a, **k: None)
     monkeypatch.setattr("carta.embed.orchestrator.collection_name", lambda *a, **k: "t_doc")
     monkeypatch.setattr("carta.embed.sidecar_updates.collection_name", lambda *a, **k: "t_doc")

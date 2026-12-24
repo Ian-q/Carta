@@ -240,7 +240,7 @@ def test_bulk_path_persists_generation_in_sidecar_updates(mock_del, mock_upsert,
 @patch("carta.embed.file_embed.upsert_chunks", return_value=3)
 @patch("carta.embed.sidecar_updates.mark_sidecar_stale")
 @patch("carta.embed.orchestrator.ensure_collection")
-@patch("carta.embed.orchestrator.QdrantClient")
+@patch("carta.embed.orchestrator.make_client")
 @patch("carta.embed.orchestrator._update_sidecar")
 @patch("carta.embed.orchestrator.read_sidecar")
 @patch("carta.embed.orchestrator.write_sidecar")
@@ -611,7 +611,7 @@ class TestRunEmbedFileLifecycle:
         doc.write_text("# hi\n\ncontent\n")
         return repo, doc
 
-    @patch("carta.embed.orchestrator.QdrantClient")
+    @patch("carta.embed.orchestrator.make_client")
     @patch("carta.embed.orchestrator.ensure_collection")
     @patch("carta.embed.sidecar_updates.mark_sidecar_stale")
     @patch("carta.embed.orchestrator._embed_one_file",
@@ -637,7 +637,7 @@ class TestRunEmbedFileLifecycle:
             f"Expected stale_as_of=None after successful re-embed, got {sc['stale_as_of']!r}."
         )
 
-    @patch("carta.embed.orchestrator.QdrantClient")
+    @patch("carta.embed.orchestrator.make_client")
     @patch("carta.embed.orchestrator.ensure_collection")
     @patch("carta.embed.sidecar_updates.mark_sidecar_stale")
     @patch("carta.embed.orchestrator._embed_one_file",
@@ -663,7 +663,7 @@ class TestRunEmbedFileLifecycle:
             f"Expected stale_as_of=None even on extraction_failed, got {sc['stale_as_of']!r}."
         )
 
-    @patch("carta.embed.orchestrator.QdrantClient")
+    @patch("carta.embed.orchestrator.make_client")
     @patch("carta.embed.orchestrator.ensure_collection")
     @patch("carta.embed.sidecar_updates.mark_sidecar_stale")
     @patch("carta.embed.orchestrator.find_config")
@@ -697,7 +697,7 @@ class TestRunEmbedFileLifecycle:
                 f"got {mock_embed.call_count} calls."
             )
 
-    @patch("carta.embed.orchestrator.QdrantClient")
+    @patch("carta.embed.orchestrator.make_client")
     @patch("carta.embed.orchestrator.ensure_collection")
     @patch("carta.embed.sidecar_updates.mark_sidecar_stale")
     @patch("carta.embed.orchestrator.find_config")

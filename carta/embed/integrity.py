@@ -9,7 +9,6 @@ from __future__ import annotations
 from collections import defaultdict
 from pathlib import Path
 
-from qdrant_client import QdrantClient
 
 from carta.config import collection_name, collection_for_doc_type
 from carta.embed.lifecycle import compute_file_hash
@@ -19,6 +18,7 @@ from carta.embed.staleness import (
     REEMBED_KINDS, UNHASHED_CHANGED, UNHASHED_UNCHANGED, scan_staleness,
 )
 from carta.embed.visual_queue import VISUAL_FAILED_KEY, VISUAL_TEXT_CHUNKS_KEY
+from carta.qdrant import make_client
 
 # Payload `source` of the points the `--visual` drain writes (visual_drain.VISUAL_DRAIN_SOURCE;
 # not imported from there — integrity must not pull in the embed pipeline).
@@ -130,7 +130,7 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
                               extraction needs relocating or re-authoring.
     """
     if client is None:
-        client = QdrantClient(url=cfg["qdrant_url"], timeout=30)
+        client = make_client(url=cfg["qdrant_url"], timeout=30)
 
     coll = collection_name(cfg, "doc")
 

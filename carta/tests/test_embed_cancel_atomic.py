@@ -102,7 +102,7 @@ def _stub_run_embed(monkeypatch, work):
     monkeypatch.setattr("carta.embed.orchestrator.discover_pending_files", lambda *a, **k: work)
     monkeypatch.setattr("carta.embed.orchestrator.scan_staleness", lambda *a, **k: [])
     monkeypatch.setattr("carta.embed.orchestrator.ensure_collection", lambda *a, **k: None)
-    monkeypatch.setattr("carta.embed.orchestrator.QdrantClient", _FakeClient)
+    monkeypatch.setattr("carta.embed.orchestrator.make_client", _FakeClient)
     monkeypatch.setattr("carta.embed.orchestrator._resolve_perf_log_path", lambda *a, **k: None)
 
 

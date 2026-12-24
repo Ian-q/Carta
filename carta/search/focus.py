@@ -8,21 +8,15 @@ expansion; visual and doubted diagram-OCR hits carry a rendered page image.
 import re
 from pathlib import Path
 
-from qdrant_client import QdrantClient
 from qdrant_client import models as qmodels
 from qdrant_client.models import Filter
 
 from carta.config import collection_name, find_config
-from carta.embed.embed import (
-    collection_is_hybrid,
-    DENSE_VECTOR_NAME,
-)
+from carta.embed.embed import collection_is_hybrid, DENSE_VECTOR_NAME
 from carta.embed.sparse import bm25_model_for
+from carta.qdrant import make_client
 from carta.search.hybrid import (
-    _embed_query_or_raise,
-    _hybrid_query_collection,
-    _text_hit,
-    _visual_collection_ready,
+    _embed_query_or_raise, _hybrid_query_collection, _text_hit, _visual_collection_ready,
 )
 from carta.search.search import _rrf_merge_collections
 
@@ -249,7 +243,7 @@ def run_focus(source: str, cfg: dict, *, query: str = "",
     source = _normalize_source(source)
     repo_root = Path(find_config()).parent.parent
     try:
-        client = QdrantClient(url=cfg["qdrant_url"], timeout=10)
+        client = make_client(url=cfg["qdrant_url"], timeout=10)
     except Exception as e:
         raise RuntimeError(f"Cannot connect to Qdrant: {e}") from e
 

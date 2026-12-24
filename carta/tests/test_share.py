@@ -194,7 +194,7 @@ class TestRunExport:
         cfg = {"project_name": "myproj", "qdrant_url": "http://localhost:6333"}
         client = _export_mock_client(["myproj_doc", "myproj_visual"])
 
-        with patch("carta.share.QdrantClient", return_value=client), \
+        with patch("carta.share.make_client", return_value=client), \
              patch("carta.share.requests.get", side_effect=_fake_requests_get), \
              patch("carta.share._now_iso", return_value="2026-06-08T00:00:00Z"):
             out = share.run_export(cfg, carta_dir, output_path=tmp_path / "bundle.tar.gz",
@@ -218,7 +218,7 @@ class TestRunExport:
         cfg = {"project_name": "myproj", "qdrant_url": "http://localhost:6333"}
         client = _export_mock_client(["myproj_doc"])
 
-        with patch("carta.share.QdrantClient", return_value=client), \
+        with patch("carta.share.make_client", return_value=client), \
              patch("carta.share.requests.get", side_effect=_fake_requests_get), \
              patch("carta.share._now_iso", return_value="2026-06-08T00:00:00Z"):
             out = share.run_export(cfg, carta_dir, output_path=tmp_path / "bundle.tar.gz",
@@ -231,7 +231,7 @@ class TestRunExport:
         cfg = {"project_name": "myproj", "qdrant_url": "http://localhost:6333"}
         client = _export_mock_client(["myproj_doc"], points=42)
 
-        with patch("carta.share.QdrantClient", return_value=client), \
+        with patch("carta.share.make_client", return_value=client), \
              patch("carta.share.requests.get", side_effect=_fake_requests_get), \
              patch("carta.share._now_iso", return_value="2026-06-08T00:00:00Z"):
             out = share.run_export(cfg, carta_dir, output_path=tmp_path / "b.tar.gz",
@@ -250,7 +250,7 @@ class TestRunExport:
         cfg = {"project_name": "myproj", "qdrant_url": "http://localhost:6333"}
         client = _export_mock_client(["myproj_doc", "myproj_visual"])
 
-        with patch("carta.share.QdrantClient", return_value=client), \
+        with patch("carta.share.make_client", return_value=client), \
              patch("carta.share.requests.get", side_effect=_fake_requests_get), \
              patch("carta.share._now_iso", return_value="2026-06-08T00:00:00Z"):
             out = share.run_export(cfg, carta_dir, output_path=tmp_path / "b.tar.gz",
@@ -265,7 +265,7 @@ class TestRunExport:
         cfg = {"project_name": "myproj", "qdrant_url": "http://localhost:6333"}
         client = _export_mock_client(["myproj_doc", "myproj_sessions"])
 
-        with patch("carta.share.QdrantClient", return_value=client), \
+        with patch("carta.share.make_client", return_value=client), \
              patch("carta.share.requests.get", side_effect=_fake_requests_get), \
              patch("carta.share._now_iso", return_value="2026-06-08T00:00:00Z"):
             out = share.run_export(cfg, carta_dir, output_path=tmp_path / "b.tar.gz",
@@ -282,7 +282,7 @@ class TestRunExport:
         cfg = {"project_name": "myproj", "qdrant_url": "http://localhost:6333"}
         client = _export_mock_client([])  # nothing embedded
 
-        with patch("carta.share.QdrantClient", return_value=client), \
+        with patch("carta.share.make_client", return_value=client), \
              patch("carta.share.requests.get", side_effect=_fake_requests_get):
             with pytest.raises(RuntimeError, match="[Nn]othing"):
                 share.run_export(cfg, carta_dir, output_path=tmp_path / "b.tar.gz",
@@ -293,7 +293,7 @@ class TestRunExport:
         cfg = {"project_name": "myproj", "qdrant_url": "http://localhost:6333"}
         client = _export_mock_client(["myproj_doc"])
 
-        with patch("carta.share.QdrantClient", return_value=client), \
+        with patch("carta.share.make_client", return_value=client), \
              patch("carta.share.requests.get", side_effect=_fake_requests_get), \
              patch("carta.share._now_iso", return_value="2026-06-08T00:00:00Z"):
             share.run_export(cfg, carta_dir, output_path=tmp_path / "b.tar.gz",
@@ -309,7 +309,7 @@ class TestRunExport:
         client = _export_mock_client(["myproj_doc"])
         monkeypatch.chdir(tmp_path)
 
-        with patch("carta.share.QdrantClient", return_value=client), \
+        with patch("carta.share.make_client", return_value=client), \
              patch("carta.share.requests.get", side_effect=_fake_requests_get), \
              patch("carta.share._now_iso", return_value="2026-06-08T00:00:00Z"):
             out = share.run_export(cfg, carta_dir, output_path=None,
@@ -380,7 +380,7 @@ class TestRunImport:
         target_carta.mkdir(parents=True)
         client = _import_mock_client()
 
-        with patch("carta.share.QdrantClient", return_value=client), \
+        with patch("carta.share.make_client", return_value=client), \
              patch("carta.share.requests.get", side_effect=_fake_get_version), \
              patch("carta.share._upload_snapshot") as up:
             summary = share.run_import(bundle, target_carta, verbose=False)
@@ -398,7 +398,7 @@ class TestRunImport:
         target_carta = tmp_path / ".carta"; target_carta.mkdir()
         client = _import_mock_client(existing=["myproj_doc"])
 
-        with patch("carta.share.QdrantClient", return_value=client), \
+        with patch("carta.share.make_client", return_value=client), \
              patch("carta.share.requests.get", side_effect=_fake_get_version), \
              patch("carta.share._upload_snapshot") as up:
             with pytest.raises(RuntimeError, match="already exist"):
@@ -410,7 +410,7 @@ class TestRunImport:
         target_carta = tmp_path / ".carta"; target_carta.mkdir()
         client = _import_mock_client(existing=["myproj_doc"])
 
-        with patch("carta.share.QdrantClient", return_value=client), \
+        with patch("carta.share.make_client", return_value=client), \
              patch("carta.share.requests.get", side_effect=_fake_get_version), \
              patch("carta.share._upload_snapshot") as up:
             share.run_import(bundle, target_carta, force=True, verbose=False)
@@ -431,7 +431,7 @@ class TestRunImport:
         target_carta.mkdir(parents=True)
         client = _import_mock_client()
 
-        with patch("carta.share.QdrantClient", return_value=client), \
+        with patch("carta.share.make_client", return_value=client), \
              patch("carta.share.requests.get", side_effect=_fake_get_version), \
              patch("carta.share._upload_snapshot"):
             share.run_import(bundle, target_carta, verbose=False)
@@ -446,7 +446,7 @@ class TestRunImport:
         target_carta = tmp_path / ".carta"; target_carta.mkdir()
         client = _import_mock_client()
 
-        with patch("carta.share.QdrantClient", return_value=client), \
+        with patch("carta.share.make_client", return_value=client), \
              patch("carta.share.requests.get", side_effect=_fake_get_version), \
              patch("carta.share._upload_snapshot") as up:
             summary = share.run_import(bundle, target_carta, project="newproj", verbose=False)
@@ -461,7 +461,7 @@ class TestRunImport:
         target_carta = tmp_path / ".carta"; target_carta.mkdir()
         client = _import_mock_client()
 
-        with patch("carta.share.QdrantClient", return_value=client), \
+        with patch("carta.share.make_client", return_value=client), \
              patch("carta.share.requests.get", side_effect=_fake_get_version), \
              patch("carta.share._upload_snapshot"):
             share.run_import(bundle, target_carta, verbose=True)
@@ -477,7 +477,7 @@ class TestRunImport:
         (existing_sc / "guide.embed-meta.yaml").write_text("LOCAL-NEWER\n")
         client = _import_mock_client()
 
-        with patch("carta.share.QdrantClient", return_value=client), \
+        with patch("carta.share.make_client", return_value=client), \
              patch("carta.share.requests.get", side_effect=_fake_get_version), \
              patch("carta.share._upload_snapshot"):
             share.run_import(bundle, target_carta, verbose=False)
@@ -491,7 +491,7 @@ class TestRunImport:
         target_carta = tmp_path / "dest" / ".carta"
         client = _import_mock_client()
 
-        with patch("carta.share.QdrantClient", return_value=client), \
+        with patch("carta.share.make_client", return_value=client), \
              patch("carta.share.requests.get", side_effect=_fake_get_version), \
              patch("carta.share._upload_snapshot"):
             summary = share.run_import(bundle, target_carta, verbose=False)
@@ -502,7 +502,7 @@ class TestRunImport:
 
         # Second import into a tree whose companion was regenerated locally.
         restored.write_text("LOCAL-NEWER\n")
-        with patch("carta.share.QdrantClient", return_value=_import_mock_client()), \
+        with patch("carta.share.make_client", return_value=_import_mock_client()), \
              patch("carta.share.requests.get", side_effect=_fake_get_version), \
              patch("carta.share._upload_snapshot"):
             summary = share.run_import(bundle, target_carta, force=True, verbose=False)
@@ -513,7 +513,7 @@ class TestRunImport:
         """Bundles from before #99 have no companions/ dir; import still succeeds."""
         bundle = _write_bundle(tmp_path / "b.tar.gz")
         target_carta = tmp_path / ".carta"
-        with patch("carta.share.QdrantClient", return_value=_import_mock_client()), \
+        with patch("carta.share.make_client", return_value=_import_mock_client()), \
              patch("carta.share.requests.get", side_effect=_fake_get_version), \
              patch("carta.share._upload_snapshot"):
             summary = share.run_import(bundle, target_carta, verbose=False)
@@ -525,7 +525,7 @@ class TestRunImport:
         target_carta = tmp_path / ".carta"; target_carta.mkdir()
         client = _import_mock_client()
 
-        with patch("carta.share.QdrantClient", return_value=client) as qc, \
+        with patch("carta.share.make_client", return_value=client) as qc, \
              patch("carta.share.requests.get", side_effect=_fake_get_version), \
              patch("carta.share._upload_snapshot"):
             share.run_import(bundle, target_carta, qdrant_url=None, verbose=False)
@@ -540,7 +540,7 @@ class TestRunImport:
             tf.add(junk, arcname="junk.txt")
         target_carta = tmp_path / ".carta"; target_carta.mkdir()
 
-        with patch("carta.share.QdrantClient"), \
+        with patch("carta.share.make_client"), \
              patch("carta.share.requests.get", side_effect=_fake_get_version):
             with pytest.raises(ValueError, match="manifest"):
                 share.run_import(bad, target_carta, verbose=False)
@@ -660,7 +660,7 @@ class TestImportPartialFailureReporting:
             if calls["n"] == 2:
                 raise RuntimeError("upload failed")
 
-        with patch("carta.share.QdrantClient", return_value=client), \
+        with patch("carta.share.make_client", return_value=client), \
              patch("carta.share.requests.get", side_effect=_fake_get_version), \
              patch("carta.share._upload_snapshot", side_effect=flaky_upload):
             with pytest.raises(RuntimeError):

@@ -63,7 +63,7 @@ def backend(tmp_path, monkeypatch):
     cfg_path.write_text("project_name: p\n")
     fake = HybridLaneFakeQdrant(LANES)
     embed = lambda *a, **k: [1.0, 0.0]
-    monkeypatch.setattr("carta.search.search.QdrantClient", lambda **kw: fake)
+    monkeypatch.setattr("carta.search.search.make_client", lambda **kw: fake)
     monkeypatch.setattr("carta.search.hybrid.get_embedding", embed)
     monkeypatch.setattr("carta.search.search.find_config", lambda *a, **k: cfg_path)
     monkeypatch.setattr("carta.search.hybrid.embed_sparse_query",

@@ -12,8 +12,6 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from qdrant_client import QdrantClient
-
 from carta.config import collection_name, find_config
 from carta.embed.cancel import EmbedCancelled
 from carta.embed.discovery import (
@@ -39,6 +37,7 @@ from carta.embed.sidecar_walk import iter_sidecar_files
 from carta.embed.staleness import REPICKABLE_STATUSES, REEMBED_KINDS, scan_staleness
 from carta.embed.status import StatusWriter
 from carta.embed.visual_queue import queue_summary, format_summary_line
+from carta.qdrant import make_client
 
 
 # Maximum seconds to allow a single file's embed processing to run
@@ -125,7 +124,7 @@ def run_embed_file(path: Path, cfg: dict, force: bool = False, verbose: bool = F
         "generation": new_generation,
     }
 
-    client = QdrantClient(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
+    client = make_client(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
     ensure_collection(client, collection_name(cfg, "doc"), allow_dense_only=dense_only_allowed(cfg))
 
     chunking = cfg.get("embed", {}).get("chunking", {})
@@ -269,7 +268,7 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
     if verbose:
         print("carta embed: checking Qdrant connectivity...", flush=True)
     try:
-        QdrantClient(url=cfg["qdrant_url"], timeout=5).get_collections()
+        make_client(url=cfg["qdrant_url"], timeout=5).get_collections()
     except Exception as e:
         err = (
             f"carta embed: ERROR — Qdrant is not reachable at {cfg['qdrant_url']}.\n"
@@ -283,7 +282,7 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
     # Working client for the embed loop: a longer timeout than the fail-fast
     # preflight above so bulk dense+sparse upserts don't spuriously time out
     # (and silently drop a batch) when Qdrant is briefly busy under a large re-embed.
-    client = QdrantClient(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
+    client = make_client(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
 
     coll_name = collection_name(cfg, "doc")
     try:

@@ -187,7 +187,7 @@ def test_run_search_forwards_configured_visual_max_ratio(monkeypatch, tmp_path):
         return list(ordered)[:limit]
 
     monkeypatch.setattr("carta.search.search._apply_visual_cap", fake_cap)
-    monkeypatch.setattr("carta.search.search.QdrantClient", lambda *a, **kw: MagicMock())
+    monkeypatch.setattr("carta.search.search.make_client", lambda *a, **kw: MagicMock())
     monkeypatch.setattr("carta.search.search.find_config", lambda: str(tmp_path / ".carta" / "config.yaml"))
     # No collections -> the per-collection loop is skipped and the merge is still called.
     monkeypatch.setattr("carta.search.scoped.get_search_collections", lambda cfg, scope: [])

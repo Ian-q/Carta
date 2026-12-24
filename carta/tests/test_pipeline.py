@@ -96,7 +96,7 @@ class TestRunEmbedFileMinimalPath:
 
         # Mock find_config to return the test config path
         with patch("carta.embed.orchestrator.find_config") as mock_find_cfg:
-            with patch("carta.embed.orchestrator.QdrantClient") as mock_client_cls:
+            with patch("carta.embed.orchestrator.make_client") as mock_client_cls:
                 with patch("carta.embed.orchestrator.ensure_collection"):
                     with patch("carta.embed.orchestrator.needs_rehash", return_value=False) as mock_needs:
                         mock_client_cls.return_value = mock_qdrant
@@ -145,7 +145,7 @@ class TestRunEmbedFileMinimalPath:
         current_hash = "abc123"  # Same hash
 
         with patch("carta.embed.orchestrator.find_config") as mock_find_cfg:
-            with patch("carta.embed.orchestrator.QdrantClient") as mock_client_cls:
+            with patch("carta.embed.orchestrator.make_client") as mock_client_cls:
                 with patch("carta.embed.orchestrator.ensure_collection"):
                     with patch("carta.embed.orchestrator.needs_rehash", return_value=True):
                         with patch("carta.embed.orchestrator.compute_file_hash", return_value=current_hash):
@@ -206,7 +206,7 @@ class TestRunEmbedFileMinimalPath:
         current_mtime = os.path.getmtime(str(test_file))
 
         with patch("carta.embed.orchestrator.find_config") as mock_find_cfg:
-            with patch("carta.embed.orchestrator.QdrantClient") as mock_client_cls:
+            with patch("carta.embed.orchestrator.make_client") as mock_client_cls:
                 with patch("carta.embed.orchestrator.ensure_collection"):
                     with patch("carta.embed.orchestrator.needs_rehash", return_value=True):
                         with patch("carta.embed.orchestrator.compute_file_hash", return_value=new_hash):
@@ -278,7 +278,7 @@ class TestRunEmbedFileMinimalPath:
             yaml.dump(sidecar, f)
 
         with patch("carta.embed.orchestrator.find_config") as mock_find_cfg:
-            with patch("carta.embed.orchestrator.QdrantClient") as mock_client_cls:
+            with patch("carta.embed.orchestrator.make_client") as mock_client_cls:
                 with patch("carta.embed.orchestrator.ensure_collection"):
                     with patch("carta.embed.orchestrator.needs_rehash", return_value=True):
                         with patch("carta.embed.orchestrator.compute_file_hash", return_value=new_hash):
@@ -334,7 +334,7 @@ class TestRunEmbedFileMinimalPath:
             yaml.dump(sidecar, f)
 
         with patch("carta.embed.orchestrator.find_config") as mock_find_cfg:
-            with patch("carta.embed.orchestrator.QdrantClient") as mock_client_cls:
+            with patch("carta.embed.orchestrator.make_client") as mock_client_cls:
                 with patch("carta.embed.orchestrator.ensure_collection"):
                     with patch("carta.embed.orchestrator.needs_rehash", return_value=True):
                         with patch("carta.embed.orchestrator.compute_file_hash", return_value=new_hash):
@@ -388,7 +388,7 @@ class TestRunEmbedStaleAlert:
                 yaml.dump(sidecar, f)
 
         with patch("carta.embed.orchestrator.find_config") as mock_find_cfg:
-            with patch("carta.embed.orchestrator.QdrantClient") as mock_client_cls:
+            with patch("carta.embed.orchestrator.make_client") as mock_client_cls:
                 with patch("carta.embed.orchestrator.ensure_collection"):
                     with patch("carta.embed.orchestrator.discover_pending_files") as mock_discover:
                         with patch("carta.embed.orchestrator._embed_one_file") as mock_embed:
@@ -486,7 +486,7 @@ class TestVisionIntegration:
         test_pdf.write_bytes(b"%PDF-1.4\n...")  # Minimal PDF header
 
         # Mock the embedding pipeline
-        with patch("carta.embed.orchestrator.QdrantClient") as mock_client_cls:
+        with patch("carta.embed.orchestrator.make_client") as mock_client_cls:
             with patch("carta.embed.file_embed.extract_pdf_text", return_value=[{"page": 1, "text": "Sample text"}]):
                 with patch("carta.embed.file_embed.chunk_text", return_value=[{"text": "Chunk 1", "page": 1}]):
                     with patch("carta.vision.router.extract_image_descriptions_intelligent") as mock_vision:
@@ -534,7 +534,7 @@ class TestVisionIntegration:
         test_pdf = docs_dir / "test.pdf"
         test_pdf.write_bytes(b"%PDF-1.4\n...")
 
-        with patch("carta.embed.orchestrator.QdrantClient") as mock_client_cls:
+        with patch("carta.embed.orchestrator.make_client") as mock_client_cls:
             with patch("carta.embed.file_embed.extract_pdf_text", return_value=[{"page": 1, "text": "Text content"}]):
                 with patch("carta.embed.file_embed.chunk_text", return_value=[{"text": "Chunk", "page": 1, "chunk_index": 0}]):
                     with patch("carta.vision.router.extract_image_descriptions_intelligent") as mock_vision:
@@ -586,7 +586,7 @@ class TestRunSearch:
         mock_client = MagicMock()
         mock_client.query_points.side_effect = Exception("Connection refused")
 
-        with patch("carta.search.search.QdrantClient", return_value=mock_client), \
+        with patch("carta.search.search.make_client", return_value=mock_client), \
              patch("carta.search.hybrid.get_embedding", return_value=[0.0] * 768), \
              patch("carta.search.scoped.get_search_collections", return_value=["test-project_doc"]), \
              patch("carta.search.search.find_config", return_value="/fake/.carta/config.yaml"):
@@ -614,7 +614,7 @@ class TestRunSearch:
         # Simulate collection-not-found with a generic exception containing "404" or "Not found"
         mock_client.query_points.side_effect = Exception("Collection not found: status_code=404")
 
-        with patch("carta.search.search.QdrantClient", return_value=mock_client), \
+        with patch("carta.search.search.make_client", return_value=mock_client), \
              patch("carta.search.hybrid.get_embedding", return_value=[0.0] * 768), \
              patch("carta.search.scoped.get_search_collections", return_value=["test-project_doc"]), \
              patch("carta.search.search.find_config", return_value="/fake/.carta/config.yaml"):
@@ -644,7 +644,7 @@ class TestRunSearch:
         mock_client = MagicMock()
         mock_client.query_points.return_value = resp
 
-        with patch("carta.search.search.QdrantClient", return_value=mock_client), \
+        with patch("carta.search.search.make_client", return_value=mock_client), \
              patch("carta.search.hybrid.get_embedding", return_value=[0.0] * 768), \
              patch("carta.search.search.collection_is_hybrid", return_value=False), \
              patch("carta.search.scoped.get_search_collections", return_value=["test-project_doc"]), \
@@ -669,7 +669,7 @@ class TestRunSearch:
                          "doc_type": "image_description", "model_used": "llava", "page_num": 3}
         resp = MagicMock(); resp.points = [point]
         client = MagicMock(); client.query_points.return_value = resp
-        with patch("carta.search.search.QdrantClient", return_value=client), \
+        with patch("carta.search.search.make_client", return_value=client), \
              patch("carta.search.hybrid.get_embedding", return_value=[0.0] * 768), \
              patch("carta.search.search.collection_is_hybrid", return_value=False), \
              patch("carta.search.scoped.get_search_collections", return_value=["test-project_doc"]), \
@@ -697,7 +697,7 @@ class TestRunSearch:
         }
         mock_client = MagicMock()  # Qdrant is healthy; the embed hop is what fails.
 
-        with patch("carta.search.search.QdrantClient", return_value=mock_client), \
+        with patch("carta.search.search.make_client", return_value=mock_client), \
              patch("carta.search.hybrid.get_embedding",
                    side_effect=RuntimeError("Ollama embedding failed (404): model 'x' not found")), \
              patch("carta.search.scoped.get_search_collections", return_value=["test-project_doc"]), \
@@ -754,7 +754,7 @@ class TestVisionProgressWiring:
         mock_client = Mock()
         mock_client.get_collections.return_value = Mock()
 
-        with patch("carta.embed.orchestrator.QdrantClient", return_value=mock_client), \
+        with patch("carta.embed.orchestrator.make_client", return_value=mock_client), \
              patch("carta.embed.orchestrator.ensure_collection"), \
              patch("carta.embed.orchestrator._heal_sidecar_current_paths"), \
              patch("carta.embed.orchestrator._update_sidecar", side_effect=fake_update_sidecar), \
@@ -807,7 +807,7 @@ class TestVisionProgressWiring:
         mock_client = Mock()
         mock_client.get_collections.return_value = Mock()
 
-        with patch("carta.embed.orchestrator.QdrantClient", return_value=mock_client), \
+        with patch("carta.embed.orchestrator.make_client", return_value=mock_client), \
              patch("carta.embed.orchestrator.ensure_collection"), \
              patch("carta.embed.orchestrator._heal_sidecar_current_paths"), \
              patch("carta.embed.orchestrator._update_sidecar"), \
@@ -855,7 +855,7 @@ class TestVisionProgressWiring:
         mock_client = Mock()
         mock_client.get_collections.return_value = Mock()
 
-        with patch("carta.embed.orchestrator.QdrantClient", return_value=mock_client), \
+        with patch("carta.embed.orchestrator.make_client", return_value=mock_client), \
              patch("carta.embed.orchestrator.ensure_collection"), \
              patch("carta.embed.orchestrator._heal_sidecar_current_paths"), \
              patch("carta.embed.orchestrator._update_sidecar"), \
@@ -907,7 +907,7 @@ class TestVisionProgressWiring:
         mock_client = Mock()
 
         with patch("carta.embed.orchestrator.find_config", return_value=repo_root / ".carta" / "config.yaml"), \
-             patch("carta.embed.orchestrator.QdrantClient", return_value=mock_client), \
+             patch("carta.embed.orchestrator.make_client", return_value=mock_client), \
              patch("carta.embed.orchestrator.ensure_collection"), \
              patch("carta.embed.orchestrator._update_sidecar", side_effect=fake_update_sidecar), \
              patch("carta.embed.orchestrator._embed_one_file", return_value=(
@@ -1073,7 +1073,7 @@ class TestRunEmbedStatusWriter:
         monkeypatch.setattr("carta.embed.orchestrator.ensure_collection", lambda *a, **k: None)
         monkeypatch.setattr("carta.embed.orchestrator.collection_name", lambda *a, **k: "t_doc")
         monkeypatch.setattr("carta.embed.sidecar_updates.collection_name", lambda *a, **k: "t_doc")
-        monkeypatch.setattr("carta.embed.orchestrator.QdrantClient", _FakeClient)
+        monkeypatch.setattr("carta.embed.orchestrator.make_client", _FakeClient)
 
     def test_run_embed_writes_status_done(self, tmp_path, monkeypatch):
         """run_embed should leave a phase=done status file when status_file is on."""
@@ -1161,7 +1161,7 @@ class TestRunSearchRerankStats:
         mock_client.query_points.return_value = MagicMock(points=[point] if points else [])
 
         patches = [
-            patch("carta.search.search.QdrantClient", return_value=mock_client),
+            patch("carta.search.search.make_client", return_value=mock_client),
             patch("carta.search.hybrid.get_embedding", return_value=[0.0] * 768),
             patch("carta.search.search.collection_is_hybrid", return_value=False),
             patch("carta.search.scoped.get_search_collections", return_value=["test-project_doc"]),
@@ -1227,7 +1227,7 @@ class TestRunSearchDocType:
                "embed": {"ollama_url": "u", "ollama_model": "m", "colpali_enabled": False},
                "search": {"top_n": 5}, "modules": {"doc_search": True}}
 
-        with patch("carta.search.search.QdrantClient", return_value=mock_client), \
+        with patch("carta.search.search.make_client", return_value=mock_client), \
              patch("carta.search.hybrid.get_embedding", return_value=[0.0] * 768), \
              patch("carta.search.search.collection_is_hybrid", return_value=False), \
              patch("carta.search.scoped.get_search_collections", return_value=["p_doc"]), \
@@ -1263,7 +1263,7 @@ class TestRunSearchDenseScore:
 
         dense = [self._point(0.77, "docs/a.md")]
         sparse = [self._point(14.2, "docs/a.md")]
-        with patch("carta.search.search.QdrantClient", return_value=MagicMock()), \
+        with patch("carta.search.search.make_client", return_value=MagicMock()), \
              patch("carta.search.hybrid.get_embedding", return_value=[0.0] * 768), \
              patch("carta.search.search.collection_is_hybrid", return_value=True), \
              patch("carta.search.hybrid._lane_queries", return_value=(dense, sparse)), \
@@ -1282,7 +1282,7 @@ class TestRunSearchDenseScore:
 
         client = MagicMock()
         client.query_points.return_value = MagicMock(points=[self._point(0.9, "docs/a.md")])
-        with patch("carta.search.search.QdrantClient", return_value=client), \
+        with patch("carta.search.search.make_client", return_value=client), \
              patch("carta.search.hybrid.get_embedding", return_value=[0.0] * 768), \
              patch("carta.search.search.collection_is_hybrid", return_value=False), \
              patch("carta.search.scoped.get_search_collections", return_value=["p_doc"]), \
@@ -1315,7 +1315,7 @@ class TestRunEmbedExtractionFailedSummary:
                      "file_path": doc, "sidecar_path": sc_path}
 
         with patch("carta.embed.orchestrator.find_config") as mock_find_cfg, \
-             patch("carta.embed.orchestrator.QdrantClient"), \
+             patch("carta.embed.orchestrator.make_client"), \
              patch("carta.embed.orchestrator.ensure_collection"), \
              patch("carta.embed.orchestrator.discover_pending_files", return_value=[file_info]), \
              patch("carta.embed.orchestrator._embed_one_file") as mock_embed, \
@@ -1353,7 +1353,7 @@ def test_run_search_passes_repo_root_not_dotcarta_to_graph_expansion(tmp_path):
         return results
 
     with patch("carta.search.search.find_config", return_value=str(cfg_path)), \
-         patch("carta.search.search.QdrantClient", return_value=MagicMock()), \
+         patch("carta.search.search.make_client", return_value=MagicMock()), \
          patch("carta.search.scoped.get_search_collections", return_value=[]), \
          patch("carta.search.search._apply_graph_expansion", side_effect=fake_graph):
         carta.search.search.run_search("q", cfg)
@@ -1550,7 +1550,7 @@ class TestRunFocus:
         resp = MagicMock(); resp.points = [mk(10), mk(11), mk(12)]
         client = MagicMock(); client.query_points.return_value = resp
 
-        with patch("carta.search.focus.QdrantClient", return_value=client), \
+        with patch("carta.search.focus.make_client", return_value=client), \
              patch("carta.search.hybrid.get_embedding", return_value=[0.0] * 768), \
              patch("carta.search.focus.collection_is_hybrid", return_value=False), \
              patch("carta.search.focus._ensure_file_path_index"), \
@@ -1574,7 +1574,7 @@ class TestRunFocus:
             p = MagicMock(); p.payload = {"page": page, "section_heading": heading}; return p
         client = MagicMock(); client.scroll.return_value = ([mk(1, "Cover"), mk(2, "Setup")], None)
 
-        with patch("carta.search.focus.QdrantClient", return_value=client), \
+        with patch("carta.search.focus.make_client", return_value=client), \
              patch("carta.search.focus._ensure_file_path_index"), \
              patch("carta.search.hybrid.get_embedding") as mock_embed, \
              patch("carta.search.scoped.get_search_collections", return_value=["test-project_doc"]), \
@@ -1599,7 +1599,7 @@ class TestRunFocus:
         cfg = dict(self.BASE_CFG)
         cfg["embed"] = {**self.BASE_CFG["embed"], "colpali_enabled": True}
 
-        with patch("carta.search.focus.QdrantClient", return_value=client), \
+        with patch("carta.search.focus.make_client", return_value=client), \
              patch("carta.search.hybrid.get_embedding", return_value=[0.0] * 768), \
              patch("carta.search.focus.collection_is_hybrid", return_value=False), \
              patch("carta.search.focus._ensure_file_path_index"), \
@@ -1625,7 +1625,7 @@ class TestRunFocus:
                          "doc_type": "image_description", "model_used": "llava", "page_num": 3}
         resp = MagicMock(); resp.points = [point]
         client = MagicMock(); client.query_points.return_value = resp
-        with patch("carta.search.focus.QdrantClient", return_value=client), \
+        with patch("carta.search.focus.make_client", return_value=client), \
              patch("carta.search.hybrid.get_embedding", return_value=[0.0] * 768), \
              patch("carta.search.focus.collection_is_hybrid", return_value=False), \
              patch("carta.search.focus._ensure_file_path_index"), \
@@ -1645,7 +1645,7 @@ class TestRunFocus:
         from unittest.mock import patch, MagicMock
         from carta.search.focus import run_focus
         client = MagicMock()
-        with patch("carta.search.focus.QdrantClient", return_value=client), \
+        with patch("carta.search.focus.make_client", return_value=client), \
              patch("carta.search.hybrid.get_embedding",
                    side_effect=RuntimeError("Ollama embedding failed (500): backend down")), \
              patch("carta.search.focus.collection_is_hybrid", return_value=False), \
@@ -1721,7 +1721,7 @@ class TestRunEmbedNoTextContentCounting:
         (sc_dir / "ids.csv.embed-meta.yaml").write_text(
             "current_path: docs/ids.csv\nstatus: pending\nslug: ids\ndoc_type: unknown\n")
         cfg = {"project_name": "p", "qdrant_url": "http://localhost:6333", "embed": {}}
-        with patch("carta.embed.orchestrator.QdrantClient"), \
+        with patch("carta.embed.orchestrator.make_client"), \
              patch("carta.embed.orchestrator.ensure_collection"), \
              patch("carta.embed.orchestrator._embed_one_file",
                    return_value=(0, {"status": "no_text_content"})):

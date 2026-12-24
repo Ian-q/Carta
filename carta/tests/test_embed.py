@@ -33,7 +33,7 @@ class TestUpsertChunksPayload:
     """Test PAYLOAD-01: upsert_chunks includes lifecycle fields in payload."""
 
     @patch("carta.embed.embed.requests.post")
-    @patch("carta.embed.embed.QdrantClient")
+    @patch("carta.embed.embed.make_client")
     def test_upsert_chunks_with_doc_generation_uses_versioned_id(self, mock_client_class, mock_post):
         """When chunk contains doc_generation, upsert_chunks uses _point_id_versioned."""
         mock_client = MagicMock()
@@ -76,7 +76,7 @@ class TestUpsertChunksPayload:
         assert str(point.id) == expected_id
 
     @patch("carta.embed.embed.requests.post")
-    @patch("carta.embed.embed.QdrantClient")
+    @patch("carta.embed.embed.make_client")
     def test_upsert_chunks_without_doc_generation_uses_file_path_id(self, mock_client_class, mock_post):
         """When chunk lacks doc_generation, upsert_chunks uses _point_id_versioned with generation=1."""
         mock_client = MagicMock()
@@ -116,7 +116,7 @@ class TestUpsertChunksPayload:
         assert str(point.id) == expected_id
 
     @patch("carta.embed.embed.requests.post")
-    @patch("carta.embed.embed.QdrantClient")
+    @patch("carta.embed.embed.make_client")
     def test_upsert_chunks_payload_includes_lifecycle_fields(self, mock_client_class, mock_post):
         """PointStruct payload includes all six new lifecycle fields."""
         mock_client = MagicMock()
@@ -169,7 +169,7 @@ class TestUpsertChunksPayload:
         assert payload["chunk_source_hash"] == "hash123"
 
     @patch("carta.embed.embed.requests.post")
-    @patch("carta.embed.embed.QdrantClient")
+    @patch("carta.embed.embed.make_client")
     def test_upsert_chunks_payload_defaults_for_missing_fields(self, mock_client_class, mock_post):
         """Lifecycle fields get defaults when absent from chunk dict."""
         mock_client = MagicMock()

@@ -462,11 +462,11 @@ def _create_qdrant_collections(project_name: str, qdrant_url: str) -> bool:
 
     Returns True if all collections are present with no hard failure.
     """
-    from qdrant_client import QdrantClient
+    from carta.qdrant import make_client
     from carta.embed.embed import ensure_collection, collection_is_hybrid
 
     try:
-        client = QdrantClient(url=qdrant_url, timeout=10)
+        client = make_client(url=qdrant_url, timeout=10)
     except Exception as e:
         print(f"  Error: could not connect to Qdrant at {qdrant_url}: {e}")
         return False

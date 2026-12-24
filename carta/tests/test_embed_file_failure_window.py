@@ -62,7 +62,7 @@ class TestRunEmbedFileFailureWindow:
         self._prior_sidecar(tmp_path, doc)
 
         with patch("carta.embed.orchestrator.find_config", return_value=cfg_path), \
-             patch("carta.embed.orchestrator.QdrantClient"), \
+             patch("carta.embed.orchestrator.make_client"), \
              patch("carta.embed.orchestrator.ensure_collection"), \
              patch("carta.embed.sidecar_updates.mark_sidecar_stale") as mark, \
              patch("carta.embed.orchestrator._embed_one_file",
@@ -80,7 +80,7 @@ class TestRunEmbedFileFailureWindow:
         self._prior_sidecar(tmp_path, doc)
 
         with patch("carta.embed.orchestrator.find_config", return_value=cfg_path), \
-             patch("carta.embed.orchestrator.QdrantClient"), \
+             patch("carta.embed.orchestrator.make_client"), \
              patch("carta.embed.orchestrator.ensure_collection"), \
              patch("carta.embed.sidecar_updates.mark_sidecar_stale") as mark:
             run_embed_file(doc, CFG)
@@ -97,7 +97,7 @@ class TestRunEmbedFileFailureWindow:
         self._prior_sidecar(tmp_path, doc)
 
         with patch("carta.embed.orchestrator.find_config", return_value=cfg_path), \
-             patch("carta.embed.orchestrator.QdrantClient"), \
+             patch("carta.embed.orchestrator.make_client"), \
              patch("carta.embed.orchestrator.ensure_collection"), \
              patch("carta.embed.file_embed.delete_other_points"), \
              patch("carta.embed.file_embed.upsert_chunks", return_value=1), \
@@ -119,7 +119,7 @@ class TestRunEmbedFileFailureWindow:
         sc = self._prior_sidecar(tmp_path, doc)
 
         with patch("carta.embed.orchestrator.find_config", return_value=cfg_path), \
-             patch("carta.embed.orchestrator.QdrantClient"), \
+             patch("carta.embed.orchestrator.make_client"), \
              patch("carta.embed.orchestrator.ensure_collection"), \
              patch("carta.embed.file_embed.delete_other_points"), \
              patch("carta.embed.file_embed.upsert_chunks", return_value=1), \
@@ -154,7 +154,7 @@ class TestRunEmbedFileFailureWindow:
         })
 
         with patch("carta.embed.orchestrator.find_config", return_value=cfg_path), \
-             patch("carta.embed.orchestrator.QdrantClient"), \
+             patch("carta.embed.orchestrator.make_client"), \
              patch("carta.embed.orchestrator.ensure_collection"), \
              patch("carta.embed.file_embed.delete_other_points"), \
              patch("carta.embed.file_embed.upsert_chunks", return_value=1) as up:

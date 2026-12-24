@@ -208,7 +208,7 @@ def _patch_run_search_deps(monkeypatch, *, captured_limits,
             captured_limits.append(kwargs.get("limit"))
             return fake_resp
 
-    monkeypatch.setattr("carta.search.search.QdrantClient", FakeQdrantClient)
+    monkeypatch.setattr("carta.search.search.make_client", FakeQdrantClient)
 
     # Patch _hybrid_query_collection to capture its limit arg too. Returns the
     # new list-of-dicts shape (see _fuse_lanes) rather than a raw Qdrant

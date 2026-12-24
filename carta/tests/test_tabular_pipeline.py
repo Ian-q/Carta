@@ -99,7 +99,7 @@ class TestSpreadsheetDispatch:
         cfg_path = tmp_path / ".carta" / "config.yaml"
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         with patch("carta.embed.orchestrator.find_config", return_value=cfg_path), \
-             patch("carta.embed.orchestrator.QdrantClient"), \
+             patch("carta.embed.orchestrator.make_client"), \
              patch("carta.embed.orchestrator.ensure_collection"), \
              patch.dict(sys.modules, {"openpyxl": None}):
             result = run_embed_file(wb, CFG)

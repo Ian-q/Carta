@@ -12,19 +12,12 @@ carta/embed/tests/test_import_cost.py.
 import time
 from pathlib import Path
 
-from qdrant_client import QdrantClient
-
 from carta.config import collection_name, find_config, query_ollama_url
-from carta.embed.embed import (
-    collection_is_hybrid,
-    DENSE_VECTOR_NAME,
-)
+from carta.embed.embed import collection_is_hybrid, DENSE_VECTOR_NAME
 from carta.embed.sparse import bm25_model_for
+from carta.qdrant import make_client
 from carta.search.hybrid import (
-    QueryEmbeddingError,
-    _embed_query_or_raise,
-    _hybrid_query_collection,
-    _text_hit,
+    QueryEmbeddingError, _embed_query_or_raise, _hybrid_query_collection, _text_hit,
     _visual_collection_ready,
 )
 
@@ -355,7 +348,7 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
     # QdrantClient does not connect on construction, so this try/except never
     # actually fired on a dead backend — the failure surfaces at query time.
     try:
-        client = QdrantClient(url=cfg["qdrant_url"], timeout=_remaining() or 10)
+        client = make_client(url=cfg["qdrant_url"], timeout=_remaining() or 10)
     except Exception as e:
         raise RuntimeError(f"Cannot connect to Qdrant: {e}") from e
 

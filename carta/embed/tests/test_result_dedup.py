@@ -38,7 +38,7 @@ def _run_search_with_merge(monkeypatch, tmp_path, merged, cfg):
     """Drive run_search with _rrf_merge_collections stubbed to return `merged`."""
     import carta.search.search
     monkeypatch.setattr("carta.search.search._rrf_merge_collections", lambda *a, **k: list(merged))
-    monkeypatch.setattr("carta.search.search.QdrantClient", lambda *a, **kw: MagicMock())
+    monkeypatch.setattr("carta.search.search.make_client", lambda *a, **kw: MagicMock())
     monkeypatch.setattr("carta.search.search.find_config", lambda: str(tmp_path / ".carta" / "config.yaml"))
     monkeypatch.setattr("carta.search.scoped.get_search_collections", lambda cfg, scope: [])
     return carta.search.search.run_search("query", cfg)
@@ -262,7 +262,7 @@ def test_rerank_first_trace_blames_dedup_after_rerank(monkeypatch, tmp_path):
     stages: dict = {}
     import carta.search.search
     monkeypatch.setattr("carta.search.search._rrf_merge_collections", lambda *a, **k: list(_RERANK_MERGED))
-    monkeypatch.setattr("carta.search.search.QdrantClient", lambda *a, **kw: MagicMock())
+    monkeypatch.setattr("carta.search.search.make_client", lambda *a, **kw: MagicMock())
     monkeypatch.setattr("carta.search.search.find_config", lambda: str(tmp_path / ".carta" / "config.yaml"))
     monkeypatch.setattr("carta.search.scoped.get_search_collections", lambda cfg, scope: [])
     results = carta.search.search.run_search("query", cfg, trace_stages=stages)

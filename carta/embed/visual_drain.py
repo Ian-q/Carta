@@ -12,7 +12,6 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from qdrant_client import QdrantClient
 from qdrant_client.models import Filter
 
 from carta.config import collection_for_doc_type
@@ -31,6 +30,7 @@ from carta.embed.visual_queue import (
     move_to_done, requeue_failed_pages, VISUAL_PENDING_KEY, VISUAL_DONE_KEY,
     VISUAL_TEXT_CHUNKS_KEY, VISUAL_FAILED_KEY,
 )
+from carta.qdrant import make_client
 
 
 def _drain_sort_key(item: tuple, triage_paths: list[str]) -> tuple:
@@ -516,7 +516,7 @@ def run_visual_embed(
         summary["status"] = "visual_unavailable"
         return summary
 
-    client = QdrantClient(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
+    client = make_client(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
     if retry_failed:
         summary["pages_requeued"] = _requeue_failed_descriptions(repo_root, verbose=verbose)
     queued = _skip_missing_sources(repo_root, _discover_visual_pending(repo_root), summary)

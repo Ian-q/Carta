@@ -107,9 +107,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr("carta.embed.embed.get_embedding",
                         lambda text, **kw: _vec(text))
     monkeypatch.setattr("carta.embed.orchestrator.find_config", lambda: cfg_path)
-    monkeypatch.setattr("carta.embed.orchestrator.QdrantClient", lambda **kw: client)
-    monkeypatch.setattr("carta.embed.visual_drain.QdrantClient", lambda **kw: client)
-    monkeypatch.setattr(repair, "QdrantClient", lambda **kw: client)
+    monkeypatch.setattr("carta.embed.orchestrator.make_client", lambda **kw: client)
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **kw: client)
+    monkeypatch.setattr(repair, "make_client", lambda **kw: client)
     # Pages 1 and 2 are the image-heavy ones the text pass queues for the drain.
     monkeypatch.setattr("carta.embed.file_embed._mark_or_collect_visual_pages",
                         lambda classes, cfg, rel="": {VISUAL_PENDING_KEY: [1, 2]})

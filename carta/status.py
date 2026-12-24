@@ -141,8 +141,8 @@ def _gather_corpus(repo_root: Path) -> dict:
 def _gather_check(name: str, qdrant_url: str, ollama_url: str | None) -> dict:
     out = {"qdrant": {"reachable": False}, "ollama": {"reachable": False}}
     try:
-        from qdrant_client import QdrantClient
-        client = QdrantClient(url=qdrant_url, timeout=2)
+        from carta.qdrant import make_client
+        client = make_client(url=qdrant_url, timeout=2)
         prefix = f"{name}_"
         collections = {}
         for c in client.get_collections().collections:

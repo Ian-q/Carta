@@ -283,7 +283,7 @@ class TestReadersIgnoreJunk:
         _write(repo / ".carta" / "config.yaml", "project_name: acme\n")
         client = MagicMock()
         client.count.return_value.count = 0
-        with patch("carta.share.QdrantClient", return_value=client), \
+        with patch("carta.share.make_client", return_value=client), \
              patch("carta.share._discover_collections", return_value=["acme_doc"]), \
              patch("carta.share._create_and_download_snapshot"), \
              patch("carta.share._qdrant_server_version", return_value="1.17.1"):

@@ -20,7 +20,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from qdrant_client import QdrantClient
 from qdrant_client.models import FieldCondition, Filter, MatchValue
 
 from carta.config import collection_name
@@ -28,6 +27,7 @@ from carta.embed.induct import read_sidecar, sidecar_path
 from carta.embed.integrity import scan_corpus_integrity
 from carta.embed.orchestrator import run_embed_file
 from carta.embed.visual_queue import VISUAL_TEXT_CHUNKS_KEY
+from carta.qdrant import make_client
 
 
 def _delete_file_points(client, coll: str, rel_path: str) -> None:
@@ -39,7 +39,7 @@ def _delete_file_points(client, coll: str, rel_path: str) -> None:
 
 def run_repair(repo_root: Path, cfg: dict, verbose: bool = True) -> dict:
     """Detect and repair corpus-integrity issues. Returns a summary dict."""
-    client = QdrantClient(url=cfg["qdrant_url"], timeout=30)
+    client = make_client(url=cfg["qdrant_url"], timeout=30)
     report = scan_corpus_integrity(cfg, repo_root, client=client)
     coll = collection_name(cfg, "doc")
 

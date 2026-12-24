@@ -154,7 +154,7 @@ def test_run_embed_reports_refusal_instead_of_traceback(tmp_path, monkeypatch, c
     summary['errors'] and on stderr, before touching any sidecar."""
     client = MagicMock()
     client.collection_exists.return_value = False
-    monkeypatch.setattr("carta.embed.orchestrator.QdrantClient", lambda **kw: client)
+    monkeypatch.setattr("carta.embed.orchestrator.make_client", lambda **kw: client)
     monkeypatch.setattr("carta.embed.embed._fastembed_available", lambda: False)
     monkeypatch.setattr("carta.embed.orchestrator.migrate_sidecars", lambda *a, **k: None)
     monkeypatch.setattr("carta.embed.orchestrator._warn_junk_sidecars", lambda *a, **k: None)

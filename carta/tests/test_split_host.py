@@ -140,7 +140,7 @@ def test_no_module_reads_ollama_url_from_config_directly():
     assert offenders == [], f"read embed.ollama_url via carta.config helpers: {offenders}"
 
 
-@patch("carta.embed.embed.QdrantClient")
+@patch("carta.embed.embed.make_client")
 def test_document_embeds_use_ingest_url(_client_cls):
     from carta.embed import embed as embed_mod
     seen = []
@@ -159,7 +159,7 @@ def test_document_embeds_use_ingest_url(_client_cls):
     assert seen == [INGEST]
 
 
-@patch("carta.embed.embed.QdrantClient")
+@patch("carta.embed.embed.make_client")
 def test_document_embeds_single_host_unchanged(_client_cls):
     from carta.embed import embed as embed_mod
     seen = []

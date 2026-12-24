@@ -351,7 +351,7 @@ class TestCompanionInternalIngestion:
         enr_path.write_text("# Schematic extraction\n\nStructured content describing the schematic.")
 
         with patch("carta.embed.orchestrator.find_config") as mock_find_cfg, \
-             patch("carta.embed.orchestrator.QdrantClient") as mock_client_cls, \
+             patch("carta.embed.orchestrator.make_client") as mock_client_cls, \
              patch("carta.embed.orchestrator.ensure_collection"), \
              patch("carta.embed.file_embed.upsert_chunks", return_value=1):
             mock_find_cfg.return_value = carta_dir / "config.yaml"
