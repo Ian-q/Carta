@@ -7,16 +7,6 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-# Allow running this file directly from a copied runtime directory like
-# `python .carta/carta/cli.py scan`.
-# When executed as a script, `sys.path[0]` becomes the script directory
-# (e.g. `.../.carta/carta`), but importing the `carta` package requires
-# its parent directory (e.g. `.../.carta`) to be on `sys.path`.
-if __name__ == "__main__" and __package__ is None:
-    package_parent = Path(__file__).resolve().parent.parent
-    if str(package_parent) not in sys.path:
-        sys.path.insert(0, str(package_parent))
-
 from carta import __version__
 from carta.config import find_config
 
@@ -724,6 +714,22 @@ def _doctor_sidecar_hygiene(repo_root: Path, fix: bool, quiet: bool) -> dict:
     return out
 
 
+def _doctor_retired_config_keys(cfg_path: Path, quiet: bool) -> list[str]:
+    """Name config keys Carta no longer reads (#190) in one line; never raises.
+
+    They are harmless: load_config accepts them. The note only says they can go.
+    """
+    try:
+        from carta.config import load_config, retired_config_keys
+        found = retired_config_keys(load_config(cfg_path))
+    except Exception:
+        return []
+    if found and not quiet:
+        print(f"\nℹ️  Config keys no longer read (safe to delete from "
+              f".carta/config.yaml): {', '.join(found)}")
+    return found
+
+
 def _doctor_quarantine_ignored(repo_root: Path, quiet: bool) -> Optional[bool]:
     """Warn when ``.carta/quarantine/`` exists but git does not ignore it (#174).
 
@@ -808,6 +814,7 @@ def cmd_doctor(args):
                                           quiet=bool(args.json))
         hygiene["quarantine_ignored"] = _doctor_quarantine_ignored(
             cfg_path.parent.parent, quiet=bool(args.json))
+        _doctor_retired_config_keys(cfg_path, quiet=bool(args.json))
         try:
             from carta.config import load_config
             from carta.embed.integrity import scan_corpus_integrity

@@ -13,7 +13,6 @@ from unittest.mock import Mock, patch, MagicMock
 from datetime import datetime, timezone
 
 import pytest
-import yaml
 
 # No module-level mock of the ``mcp`` package (#186). ``mcp`` is a hard
 # dependency, and replacing it in ``sys.modules`` at import time ran during
@@ -27,12 +26,6 @@ def test_carta_embed_imports_correctly():
     from carta import mcp
     # If this imports without error, the structure is correct
     assert mcp is not None
-
-
-def test_discover_stale_files_in_pipeline():
-    """Verify discover_stale_files is properly exported from pipeline."""
-    from carta.embed.pipeline import discover_stale_files
-    assert callable(discover_stale_files)
 
 
 def test_scope_parameter_validation():
@@ -60,61 +53,6 @@ def test_scope_parameter_validation():
 
     # Test invalid scope with no path becomes file scope
     assert test_backward_compat_logic("docs/x.md", None) == ("file", "docs/x.md")
-
-
-class TestDiscoverStaleFilesIntegration:
-    """discover_stale_files (MCP carta_embed scope='stale') returns files whose
-    content changed since embed — current hash != sidecar file_hash (#39)."""
-
-    def _sidecar(self, repo_root, rel, file_hash):
-        from carta.embed.induct import sidecar_path as get_sidecar_path
-        sc = get_sidecar_path(repo_root / rel, repo_root)
-        sc.parent.mkdir(parents=True, exist_ok=True)
-        sc.write_text(yaml.dump({
-            "slug": Path(rel).stem, "current_path": rel,
-            "status": "embedded", "file_hash": file_hash,
-        }))
-
-    def test_returns_files_whose_hash_changed(self):
-        import tempfile
-        from carta.embed.pipeline import discover_stale_files
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            repo_root = Path(tmpdir)
-            (repo_root / "docs").mkdir()
-            changed = repo_root / "docs" / "changed.md"
-            changed.write_text("# new content")
-            self._sidecar(repo_root, "docs/changed.md", "stalehash000")  # != real
-
-            assert discover_stale_files(repo_root) == [changed]
-
-    def test_returns_empty_when_hash_matches(self):
-        import tempfile
-        from carta.embed.pipeline import discover_stale_files
-        from carta.embed.lifecycle import compute_file_hash
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            repo_root = Path(tmpdir)
-            (repo_root / "docs").mkdir()
-            same = repo_root / "docs" / "same.md"
-            same.write_text("# unchanged")
-            self._sidecar(repo_root, "docs/same.md", compute_file_hash(same))
-
-            assert discover_stale_files(repo_root) == []
-
-    def test_sidecar_without_hash_or_timestamps_is_stale(self):
-        import tempfile
-        from carta.embed.pipeline import discover_stale_files
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            repo_root = Path(tmpdir)
-            (repo_root / "docs").mkdir()
-            f = repo_root / "docs" / "nohash.md"
-            f.write_text("# content")
-            self._sidecar(repo_root, "docs/nohash.md", None)
-
-            # #152: unknown (no hash, no timestamps) -> re-embed once.
-            assert discover_stale_files(repo_root) == [f]
 
 
 def test_remember_returns_ok_shape(tmp_path):

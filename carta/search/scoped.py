@@ -1,19 +1,27 @@
 """Collection scoping logic for multi-project search.
 
-Determines which Qdrant collections to search based on scope (repo/shared/global)
+Determines which Qdrant collections to search based on scope (repo/shared)
 and cross-project recall configuration.
 """
 import re
 from typing import Optional
 import requests
 
-# Pattern: {project_name}_{type} or carta_global_{type}
-CARTA_COLLECTION_PATTERN = re.compile(
-    r"^(?:(\w+)_(doc|notes|session|visual)|carta_global_(doc|notes|session|visual))$"
-)
+# Pattern: {project_name}_{type}
+CARTA_COLLECTION_PATTERN = re.compile(r"^(\w+)_(doc|notes|session|visual)$")
 
 # Valid collection types
 COLLECTION_TYPES = ["doc", "notes", "session", "visual"]
+
+SEARCH_SCOPES = ("repo", "shared")
+
+# scope="global" searched carta_global_* collections, which nothing ever wrote, so
+# it always returned nothing. Removed in #190; the old value gets this message.
+GLOBAL_SCOPE_REMOVED = (
+    "scope 'global' was removed: nothing ever wrote the carta_global_* collections "
+    "it searched, so it always returned no results. Use 'repo' (this project) or "
+    "'shared' (this project plus the projects cross_project_recall permits)."
+)
 
 
 def get_search_collections(cfg: dict, scope: str = "repo") -> list[str]:
@@ -21,7 +29,7 @@ def get_search_collections(cfg: dict, scope: str = "repo") -> list[str]:
     
     Args:
         cfg: Carta config dict with project_name and cross_project_recall
-        scope: Search scope - "repo" (default), "shared", or "global"
+        scope: Search scope - "repo" (default) or "shared"
     
     Returns:
         List of collection names to query
@@ -29,8 +37,10 @@ def get_search_collections(cfg: dict, scope: str = "repo") -> list[str]:
     Raises:
         ValueError: If scope is not one of the valid values
     """
-    if scope not in ("repo", "shared", "global"):
-        raise ValueError(f"Invalid scope: {scope}. Must be 'repo', 'shared', or 'global'.")
+    if scope == "global":
+        raise ValueError(GLOBAL_SCOPE_REMOVED)
+    if scope not in SEARCH_SCOPES:
+        raise ValueError(f"Invalid scope: {scope}. Must be 'repo' or 'shared'.")
     
     project_name = cfg.get("project_name", "carta-project")
 
@@ -38,14 +48,6 @@ def get_search_collections(cfg: dict, scope: str = "repo") -> list[str]:
     # (colpali_enabled: false). Default (None=auto) and True both list it; run_search
     # then only queries it when the collection actually exists and is non-empty.
     visual_opted_out = cfg.get("embed", {}).get("colpali_enabled", None) is False
-
-    # Filter collection types based on config
-    if scope == "global":
-        # Global scope: only carta_global_* collections
-        types = COLLECTION_TYPES.copy()
-        if visual_opted_out:
-            types.remove("visual")
-        return [f"carta_global_{t}" for t in types]
 
     if scope == "repo":
         # Repo scope: only current project collections
@@ -75,7 +77,7 @@ def discover_collections(qdrant_url: str, timeout: int = 5) -> list[str]:
     """Discover all Carta collections from Qdrant.
     
     Queries the /collections endpoint and filters to only Carta-related
-    collections (matching project_* or carta_global_* patterns).
+    collections (matching the {project}_{type} pattern).
     
     Args:
         qdrant_url: Base URL of Qdrant instance
@@ -125,8 +127,7 @@ def filter_by_permission(
     def get_project(collection_name: str) -> Optional[str]:
         match = CARTA_COLLECTION_PATTERN.match(collection_name)
         if match:
-            # Group 1 is project name for project_* pattern, None for carta_global_*
-            return match.group(1) or "carta_global"
+            return match.group(1)
         return None
     
     if mode == "all":
@@ -134,20 +135,19 @@ def filter_by_permission(
         return all_collections
     
     if mode == "include":
-        # Include only specified projects + current + global
-        permitted_projects = set(projects) | {current_project, "carta_global"}
+        # Include only specified projects + current
+        permitted_projects = set(projects) | {current_project}
         return [
             c for c in all_collections
             if get_project(c) in permitted_projects
         ]
     
     if mode == "exclude":
-        # Exclude specified projects, but always keep current + global
+        # Exclude specified projects, but always keep current
         excluded_projects = set(projects)
         return [
             c for c in all_collections
-            if get_project(c) == current_project 
-            or get_project(c) == "carta_global"
+            if get_project(c) == current_project
             or get_project(c) not in excluded_projects
         ]
     
@@ -162,17 +162,9 @@ def _is_carta_collection(name: str) -> bool:
         name: Collection name to check
     
     Returns:
-        True if name matches project_* or carta_global_* patterns
+        True if name matches the {project}_{type} pattern
     """
     if not name:
         return False
     return CARTA_COLLECTION_PATTERN.match(name) is not None
 
-
-def get_global_collections() -> list[str]:
-    """Return the list of global collection names.
-    
-    Returns:
-        List of carta_global_* collection names
-    """
-    return [f"carta_global_{t}" for t in COLLECTION_TYPES]

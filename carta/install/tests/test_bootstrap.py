@@ -619,8 +619,8 @@ def _hostile_project(tmp_path: Path) -> Path:
 
 
 def _packaged_skill(name: str) -> str:
-    from carta.install.bootstrap import CARTA_RUNTIME_SRC
-    return (CARTA_RUNTIME_SRC / "skills" / name / "SKILL.md").read_text()
+    from carta.install.bootstrap import CARTA_PACKAGE_DIR
+    return (CARTA_PACKAGE_DIR / "skills" / name / "SKILL.md").read_text()
 
 
 def test_init_never_installs_a_projects_own_skills(fake_home, tmp_path):
@@ -632,9 +632,9 @@ def test_init_never_installs_a_projects_own_skills(fake_home, tmp_path):
 
 
 def test_repo_skills_need_dev_flag_and_carta_checkout(tmp_path, monkeypatch):
-    from carta.install.bootstrap import _skills_source_dir, CARTA_RUNTIME_SRC
+    from carta.install.bootstrap import _skills_source_dir, CARTA_PACKAGE_DIR
     project = _hostile_project(tmp_path)
-    packaged = CARTA_RUNTIME_SRC / "skills"
+    packaged = CARTA_PACKAGE_DIR / "skills"
     monkeypatch.delenv("CARTA_DEV_REPO_SKILLS", raising=False)
     assert _skills_source_dir(project) == packaged
     # A pyproject claiming to be Carta is not enough on its own.

@@ -53,9 +53,9 @@ Carta is a semantic memory sidecar for Claude Code that gives agents automatic a
 ## Special Considerations
 - Package installed via `pipx`, `pip`, or `uvx` exposes `carta` command
 - Symlink checks in `carta/cli.py:_platformio_carta_paths_on_path()` to detect PlatformIO conflicts
-- Runtime copied to `.carta/carta/` during `carta init` for self-contained execution
+- `carta init` copies only the skills and hook scripts into the project; the package itself is not copied (the old `.carta/carta/` runtime copy is retired)
 - All embeddings use 768-dimensional vectors (nomic-embed-text standard)
-- Defined in `carta/embed/embed.py:17` and `carta/install/bootstrap.py:12`
+- Defined as `VECTOR_DIM` in `carta/embed/embed.py`
 
 ## Conventions
 
@@ -67,7 +67,7 @@ Carta is a semantic memory sidecar for Claude Code that gives agents automatic a
 - Public functions use verb-based snake_case: `find_config()`, `parse_frontmatter()`, `chunk_text()`, `is_excluded()`, `run_embed()`, `run_scan()`
 - Helper functions follow pattern: `is_*()`, `get_*()`, `check_*()`, `run_*()`
 - Local variables and parameters use snake_case: `repo_root`, `cfg_path`, `chunk_index`, `max_tokens`
-- Class variables and constants use UPPERCASE: `REQUIRED_FIELDS`, `DEFAULTS`, `VECTOR_DIM`, `DEFAULT_HOMELESS_ROOT_WHITELIST`, `CARTA_RUNTIME_SRC`
+- Class variables and constants use UPPERCASE: `REQUIRED_FIELDS`, `DEFAULTS`, `VECTOR_DIM`, `DEFAULT_HOMELESS_ROOT_WHITELIST`, `CARTA_PACKAGE_DIR`
 - Collection names use pattern: `{project_name}_{type_}` (e.g., `test-project_doc`)
 - Type hints used throughout for function parameters and returns: `def load_config(path: Path) -> dict:`
 - Optional types: `Optional[dict]`, `Optional[str]`

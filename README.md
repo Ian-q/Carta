@@ -312,11 +312,14 @@ contradiction_types:
   - configuration values
   # add domain-specific ones: pin numbers, CAN IDs, SQL table names, etc.
 anchor_doc: CLAUDE.md              # fallback comparison anchor
+anchor_docs: []                    # more anchors the scanner accepts outside docs_root
 modules:
   doc_embed: true                  # set false to skip embed layer
   doc_search: true                 # set false to skip search
 embed:
   ollama_model: nomic-embed-text:latest
+  max_generations: 2               # version_history entries kept when a changed file is re-embedded
+  stale_alert_threshold: 0.30      # warn after `carta embed` when this fraction of files is still stale
 ```
 
 ### Search reranking

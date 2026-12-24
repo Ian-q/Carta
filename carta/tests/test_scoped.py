@@ -66,25 +66,20 @@ class TestGetSearchCollectionsRepoScope:
         assert all(c.startswith("myproject_") for c in result)
 
 
-class TestGetSearchCollectionsGlobalScope:
-    """scope='global' should return only carta_global_* collections."""
+class TestGlobalScopeRemoved:
+    """scope='global' was removed (#190): nothing ever wrote a carta_global_*
+    collection, so it always searched nothing. The old value gets a clear error."""
 
-    def test_global_scope_returns_global_collections(self, minimal_cfg):
-        """Should return carta_global_ doc, notes, session, visual (visual auto-included)."""
-        result = get_search_collections(minimal_cfg, scope="global")
-
-        assert sorted(result) == sorted([
-            "carta_global_doc",
-            "carta_global_notes",
-            "carta_global_session",
-            "carta_global_visual",
-        ])
-
-    def test_global_scope_does_not_discover(self, minimal_cfg):
-        """Global scope returns fixed list, does not query Qdrant."""
+    def test_global_scope_raises_with_explanation(self, minimal_cfg):
         with patch("carta.search.scoped.discover_collections") as mock_discover:
-            result = get_search_collections(minimal_cfg, scope="global")
+            with pytest.raises(ValueError, match="global.*removed"):
+                get_search_collections(minimal_cfg, scope="global")
             mock_discover.assert_not_called()
+
+    def test_global_scope_message_names_the_alternatives(self, minimal_cfg):
+        with pytest.raises(ValueError) as exc:
+            get_search_collections(minimal_cfg, scope="global")
+        assert "'repo'" in str(exc.value) and "'shared'" in str(exc.value)
 
 
 class TestGetSearchCollectionsSharedScope:
@@ -97,7 +92,7 @@ class TestGetSearchCollectionsSharedScope:
         
         with patch("carta.search.scoped.discover_collections") as mock_discover:
             mock_discover.return_value = [
-                "myproject_doc", "otherproject_doc", "carta_global_doc"
+                "myproject_doc", "otherproject_doc"
             ]
             result = get_search_collections(minimal_cfg, scope="shared")
         
@@ -139,7 +134,6 @@ class TestDiscoverCollections:
                     {"name": "myproject_doc"},
                     {"name": "myproject_notes"},
                     {"name": "system_config"},  # Should be filtered
-                    {"name": "carta_global_doc"},
                 ]
             }
         }
@@ -149,7 +143,6 @@ class TestDiscoverCollections:
         
         assert "myproject_doc" in result
         assert "myproject_notes" in result
-        assert "carta_global_doc" in result
         assert "system_config" not in result
 
     def test_handles_qdrant_error(self):
@@ -233,11 +226,6 @@ class TestIsCartaCollection:
         assert _is_carta_collection("myproject_doc") is True
         assert _is_carta_collection("myproject_notes") is True
         assert _is_carta_collection("myproject_session") is True
-
-    def test_recognizes_global_collections(self):
-        """Names like carta_global_{type} are carta collections."""
-        assert _is_carta_collection("carta_global_doc") is True
-        assert _is_carta_collection("carta_global_notes") is True
 
     def test_rejects_non_carta_collections(self):
         """System collections are rejected."""
