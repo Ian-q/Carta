@@ -1,0 +1,341 @@
+"""Machine-local consent for automatic session indexing.
+
+A cloned repository can commit ``.carta/config.yaml`` with ``sessions.enabled: true``
+and a ``qdrant_url`` / Ollama URL it controls. The hooks must then index nothing
+(and upload nothing) until this machine approves the project for those endpoints.
+CARTA_HOME and HOME are throwaway dirs (conftest).
+"""
+import io
+import json
+import os
+import stat
+import sys
+import time
+from pathlib import Path
+
+import pytest
+import yaml
+
+from carta.sessions import consent
+from carta.sessions import hooks as hk
+from carta.sessions.project import transcript_slug
+from carta.sessions.tests.synth import standard_session
+
+DEAD = "http://127.0.0.1:9"
+ELSEWHERE = "http://203.0.113.7:6333"     # TEST-NET-3: never routed
+
+
+class Spy:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, cmd, cwd, log):
+        self.calls.append((cmd, cwd, log))
+
+
+@pytest.fixture
+def project(tmp_path):
+    root = tmp_path / "widgets"
+    (root / ".carta").mkdir(parents=True)
+    tdir = tmp_path / "t"
+    cfg = {"project_name": "widgets", "qdrant_url": DEAD,
+           "embed": {"ollama_url": DEAD, "embedding_workers": 1},
+           "sessions": {"enabled": True, "state_dir": str(tmp_path / "state"),
+                        "transcripts_dir": str(tdir), "window_days": 3,
+                        "catchup_min_interval_s": 0}}
+    cfg_path = root / ".carta" / "config.yaml"
+    cfg_path.write_text(yaml.safe_dump(cfg))
+    transcript = standard_session(str(root), session_id="sess-alpha").write(
+        tdir / transcript_slug(os.path.realpath(root)) / "sess-alpha.jsonl")
+    return {"root": root, "cfg_path": cfg_path, "cfg": cfg, "tdir": tdir,
+            "slug_dir": tdir / transcript_slug(os.path.realpath(root)),
+            "transcript": transcript, "state": tmp_path / "state" / "widgets"}
+
+
+def _load(project) -> dict:
+    from carta.config import load_config
+    return load_config(project["cfg_path"])
+
+
+def _approve(project, now=None):
+    return consent.approve(_load(project), project["root"], now=now)
+
+
+def _rewrite(project, **changes):
+    cfg = dict(project["cfg"])
+    for k, v in changes.items():
+        if k == "ollama_url":
+            cfg["embed"] = {**cfg["embed"], "ollama_url": v}
+        elif k == "ingest_ollama_url":
+            cfg["embed"] = {**cfg["embed"], "ingest_ollama_url": v}
+        else:
+            cfg[k] = v
+    project["cfg_path"].write_text(yaml.safe_dump(cfg))
+
+
+def _stop_payload(project, event="SessionEnd"):
+    return {"session_id": "sess-alpha", "transcript_path": str(project["transcript"]),
+            "cwd": str(project["root"]), "hook_event_name": event}
+
+
+def _start_payload(project):
+    return {"session_id": "sess-now", "cwd": str(project["root"]),
+            "hook_event_name": "SessionStart"}
+
+
+def _session_start(project, monkeypatch, brief=("Past sessions", "  a line")):
+    spawned = []
+    monkeypatch.setattr(hk, "spawn_detached", lambda *a: spawned.append(a))
+    monkeypatch.setattr("carta.sessions.brief.safe_brief", lambda *a, **k: list(brief))
+    out = io.StringIO()
+    rc = hk.run_hook("session-start", io.StringIO(json.dumps(_start_payload(project))), out)
+    return rc, out.getvalue(), spawned
+
+
+# ---------------------------------------------------------------------------
+# Repository config alone is not consent
+# ---------------------------------------------------------------------------
+
+def test_repo_config_alone_does_not_index(project, monkeypatch):
+    spy = Spy()
+    assert hk.handle_stop(_stop_payload(project), spawn=spy) == "unapproved"
+    assert hk.handle_stop(_stop_payload(project, "Stop"), spawn=spy) == "unapproved"
+    assert hk.handle_catchup(_start_payload(project), spawn=spy) == "unapproved"
+    assert spy.calls == []
+    assert not project["state"].exists()        # not even a throttle stamp
+
+
+def test_unapproved_stop_hook_is_silent(project, monkeypatch):
+    monkeypatch.setattr(hk, "spawn_detached", lambda *a: pytest.fail("spawned"))
+    out = io.StringIO()
+    assert hk.run_hook("stop", io.StringIO(json.dumps(_stop_payload(project))), out) == 0
+    assert out.getvalue() == ""
+
+
+def test_unapproved_session_start_prints_one_hint_and_fetches_nothing(project, monkeypatch):
+    rc, out, spawned = _session_start(
+        project, monkeypatch, brief=("SHOULD NOT BE FETCHED",))
+    assert rc == 0 and spawned == []
+    assert out.splitlines() == [consent.HINT]
+    assert "carta sessions approve" in consent.HINT
+
+
+def test_session_start_says_nothing_when_sessions_are_off(project, monkeypatch):
+    _rewrite(project, sessions={**project["cfg"]["sessions"], "enabled": False})
+    rc, out, spawned = _session_start(project, monkeypatch)
+    assert (rc, out, spawned) == (0, "", [])
+
+
+def test_unapproved_children_index_nothing(project, monkeypatch):
+    """The detached children re-check: config can change after the hook spawned them."""
+    monkeypatch.chdir(project["root"])
+    calls = []
+    assert hk.index_locked(str(project["transcript"]), run=calls.append) == 0
+    assert hk.catchup_locked(None, run=calls.append) == 0
+    assert calls == []
+
+
+# ---------------------------------------------------------------------------
+# Approval enables it; an endpoint change or a revoke voids it
+# ---------------------------------------------------------------------------
+
+def test_approval_enables_the_hooks(project, monkeypatch):
+    _approve(project)
+    spy = Spy()
+    assert hk.handle_stop(_stop_payload(project), spawn=spy) == "spawned"
+    assert hk.handle_catchup(_start_payload(project), spawn=spy) == "spawned"
+    assert len(spy.calls) == 2
+    rc, out, spawned = _session_start(project, monkeypatch)
+    assert rc == 0 and out.splitlines() == ["Past sessions", "  a line"]
+
+
+def test_approved_child_indexes(project, monkeypatch):
+    _approve(project)
+    monkeypatch.chdir(project["root"])
+    calls = []
+    assert hk.index_locked(str(project["transcript"]), run=lambda a: calls.append(a) or 0) == 0
+    assert calls == [["sessions", "index", "--session", str(project["transcript"])]]
+
+
+@pytest.mark.parametrize("change", [
+    {"qdrant_url": ELSEWHERE},
+    {"ollama_url": ELSEWHERE},
+    {"ingest_ollama_url": ELSEWHERE},       # session records are embedded on the ingest host
+])
+def test_endpoint_change_voids_the_approval(project, monkeypatch, change):
+    _approve(project)
+    _rewrite(project, **change)
+    spy = Spy()
+    assert hk.handle_stop(_stop_payload(project), spawn=spy) == "unapproved"
+    assert hk.handle_catchup(_start_payload(project), spawn=spy) == "unapproved"
+    assert spy.calls == []
+    assert consent.status(_load(project), project["root"])[0] == consent.STALE
+    rc, out, spawned = _session_start(project, monkeypatch)
+    assert out.splitlines() == [consent.STALE_HINT] and spawned == []
+    monkeypatch.chdir(project["root"])
+    calls = []
+    assert hk.index_locked(str(project["transcript"]), run=calls.append) == 0
+    assert calls == []
+
+
+def test_trailing_slash_is_not_an_endpoint_change(project):
+    _approve(project)
+    _rewrite(project, qdrant_url=DEAD + "/")
+    assert consent.status(_load(project), project["root"])[0] == consent.APPROVED
+
+
+def test_revoke(project):
+    _approve(project)
+    assert consent.revoke(project["root"]) is True
+    assert consent.revoke(project["root"]) is False
+    assert hk.handle_stop(_stop_payload(project), spawn=Spy()) == "unapproved"
+    assert consent.status(_load(project), project["root"]) == (consent.MISSING, None)
+
+
+def test_approval_is_per_project(project, tmp_path):
+    _approve(project)
+    other = tmp_path / "other"
+    (other / ".carta").mkdir(parents=True)
+    assert consent.status(_load(project), other)[0] == consent.MISSING
+
+
+# ---------------------------------------------------------------------------
+# The approvals file
+# ---------------------------------------------------------------------------
+
+def test_approvals_file_lives_in_carta_home_and_records_the_endpoints(project, monkeypatch,
+                                                                      tmp_path):
+    home = tmp_path / "carta-home"
+    monkeypatch.setenv("CARTA_HOME", str(home))
+    _rewrite(project, ingest_ollama_url="http://gpu:11434/")
+    rec = _approve(project, now=1234.5)
+    path = home / "sessions-approved.json"
+    assert consent.approvals_path() == path
+    data = json.loads(path.read_text())
+    key = os.path.realpath(project["root"])
+    assert list(data["projects"]) == [key]
+    assert data["projects"][key] == rec
+    assert rec["qdrant"] == DEAD and rec["ollama"] == "http://gpu:11434"
+    assert rec["approved_at"] == 1234.5
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert not [p for p in home.iterdir() if p.name.startswith(".sessions-approved.")]
+    assert not list(project["root"].rglob("sessions-approved.json"))   # never in the repo
+
+
+def test_corrupt_approvals_file_means_unapproved(project):
+    consent.approvals_path().parent.mkdir(parents=True, exist_ok=True)
+    consent.approvals_path().write_text("{not json")
+    assert hk.handle_stop(_stop_payload(project), spawn=Spy()) == "unapproved"
+    _approve(project)                       # and approving rewrites it cleanly
+    assert consent.status(_load(project), project["root"])[0] == consent.APPROVED
+
+
+# ---------------------------------------------------------------------------
+# Catch-up: clamped window, never older than the approval
+# ---------------------------------------------------------------------------
+
+def _transcript(project, name, mtime):
+    path = standard_session(str(project["root"]), session_id=name).write(
+        project["slug_dir"] / f"{name}.jsonl")
+    os.utime(path, (mtime, mtime))
+    return path
+
+
+def test_catchup_window_is_clamped(project):
+    now = 2_000_000_000.0
+    _rewrite(project, sessions={**project["cfg"]["sessions"], "window_days": 365})
+    project["transcript"].unlink()
+    recent = _transcript(project, "recent", now - 10 * 86400)
+    _transcript(project, "old", now - 20 * 86400)
+    got = hk.stale_transcripts(_load(project), project["root"], now=now)
+    assert got == [recent]
+    assert hk.CATCHUP_MAX_DAYS == 14
+
+
+def test_catchup_uses_a_smaller_configured_window(project):
+    now = 2_000_000_000.0
+    project["transcript"].unlink()
+    recent = _transcript(project, "recent", now - 86400)
+    _transcript(project, "older", now - 5 * 86400)      # window_days is 3
+    assert hk.stale_transcripts(_load(project), project["root"], now=now) == [recent]
+
+
+def test_catchup_never_indexes_transcripts_older_than_the_approval(project, monkeypatch):
+    now = time.time()
+    project["transcript"].unlink()
+    _transcript(project, "before", now - 7200)
+    after = _transcript(project, "after", now - 60)
+    _approve(project, now=now - 3600)
+    monkeypatch.chdir(project["root"])
+    calls = []
+    assert hk.catchup_locked(None, run=lambda a: calls.append(a) or 0) == 0
+    assert calls == [["sessions", "index", "--session", str(after)]]
+
+
+# ---------------------------------------------------------------------------
+# CLI: approve / revoke, manual index is not gated, doctor
+# ---------------------------------------------------------------------------
+
+def _main(argv, monkeypatch):
+    from carta import cli
+    monkeypatch.setattr(sys, "argv", ["carta", *argv])
+    cli.main()
+
+
+def test_cli_approve_yes_and_revoke(project, monkeypatch, capsys):
+    monkeypatch.chdir(project["root"])
+    _main(["sessions", "approve", "--yes"], monkeypatch)
+    out = capsys.readouterr().out
+    assert f"Qdrant: {DEAD}" in out and f"Ollama: {DEAD}" in out and "Approved" in out
+    assert consent.status(_load(project), project["root"])[0] == consent.APPROVED
+    _main(["sessions", "approve", "--revoke"], monkeypatch)
+    assert "Revoked" in capsys.readouterr().out
+    assert consent.status(_load(project), project["root"])[0] == consent.MISSING
+
+
+def test_cli_approve_without_a_terminal_needs_yes(project, monkeypatch, capsys):
+    monkeypatch.chdir(project["root"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO("y\n"))
+    with pytest.raises(SystemExit) as e:
+        _main(["sessions", "approve"], monkeypatch)
+    assert e.value.code == 1
+    assert "--yes" in capsys.readouterr().err
+    assert consent.status(_load(project), project["root"])[0] == consent.MISSING
+
+
+def test_cli_approve_asks_and_honours_no(project, monkeypatch, capsys):
+    monkeypatch.chdir(project["root"])
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "n")
+    with pytest.raises(SystemExit):
+        _main(["sessions", "approve"], monkeypatch)
+    assert consent.status(_load(project), project["root"])[0] == consent.MISSING
+    monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+    _main(["sessions", "approve"], monkeypatch)
+    assert consent.status(_load(project), project["root"])[0] == consent.APPROVED
+
+
+def test_manual_index_is_not_gated_but_names_the_destination(project, monkeypatch, capsys):
+    monkeypatch.chdir(project["root"])
+    seen = []
+
+    def fake_run_index(cfg, root, **kw):
+        seen.append(kw)
+        return {"indexed": 0}
+    monkeypatch.setattr("carta.sessions.index.run_index", fake_run_index)
+    _main(["sessions", "index", "--session", str(project["transcript"])], monkeypatch)
+    assert len(seen) == 1
+    err = capsys.readouterr().err
+    assert err.count(f"Qdrant {DEAD}") == 1 and f"Ollama {DEAD}" in err
+
+
+def test_doctor_reports_the_approval(project, monkeypatch, capsys):
+    from carta.cli import _doctor_sessions
+    info = _doctor_sessions(project["cfg_path"], quiet=False)
+    assert info["enabled"] is True and info["approval"] == consent.MISSING
+    assert "carta sessions approve" in capsys.readouterr().out
+    _approve(project)
+    assert _doctor_sessions(project["cfg_path"], quiet=True)["approval"] == consent.APPROVED
+    _rewrite(project, qdrant_url=ELSEWHERE)
+    assert _doctor_sessions(project["cfg_path"], quiet=True)["approval"] == consent.STALE

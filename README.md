@@ -275,9 +275,38 @@ provided by the plugin instead of missing.
 | `carta focus` / `carta_focus` | Deep retrieval scoped to one file: page-anchored passages, an outline (omit query), and table/figure pages as images. Two-step partner to `/doc-search` (locate → go deep) |
 | `carta remember` / `carta_remember` | Save a curated project note (quirk / bug-note / helpful-note) as a repo markdown file and embed it. `--about <file>` records which file the note is about |
 | `carta impact` / `carta_impact` | Reverse lookup: given the files you changed (or a git range), the docs that name them or that git history shows changing with them, ranked and labelled, with the lines to re-read. No model, no Qdrant, no Ollama |
-| `carta recall` / `carta_recall` | Search past Claude Code sessions of this project ("we fixed this last week"): date, worktree, issue/PR refs and the matching passages, each with its citation (transcript path, session id, turn range). A model-written summary whose quote is not found in the cited transcript turns is marked unverified. Filters: `--since 14d`, `--worktree`, `--branch`. Sessions are indexed by `carta sessions index --backfill`, and by the Stop/SessionEnd hook once the project sets `sessions.enabled: true` (off by default); a session that crashed before SessionEnd is caught up at the next SessionStart |
-| `carta sessions brief` | The session-start primer: recent sessions of this worktree, then this repo, one line each, ending with a `[session t<turns>]` citation, at most 15 lines, no model call; an unverified summary is never shown. Printed at session start only when `sessions.enabled: true` |
+| `carta recall` / `carta_recall` | Search past Claude Code sessions of this project ("we fixed this last week"): date, worktree, issue/PR refs and the matching passages, each with its citation (transcript path, session id, turn range). A model-written summary whose quote is not found in the cited transcript turns is marked unverified. Filters: `--since 14d`, `--worktree`, `--branch`. Sessions are indexed by `carta sessions index --backfill`, and by the Stop/SessionEnd hook once the project sets `sessions.enabled: true` (off by default) **and** you approve it on this machine with `carta sessions approve` (see [Session memory consent](#session-memory-consent)); a session that crashed before SessionEnd is caught up at the next SessionStart |
+| `carta sessions brief` | The session-start primer: recent sessions of this worktree, then this repo, one line each, ending with a `[session t<turns>]` citation, at most 15 lines, no model call; an unverified summary is never shown. Printed at session start only when `sessions.enabled: true` and the project is approved (`carta sessions approve`); enabled but unapproved, one line saying how to approve |
 | `carta sessions import-claude-mem` | One-off import of this project's history from a claude-mem store (read-only) into the sessions collection, for sessions whose transcripts are gone. Records are marked `source: claude-mem`, `verified: false`: searchable by recall (flagged UNVERIFIED, with a citation), never in the brief. Sessions already indexed from a transcript, or with a transcript still on disk, are skipped. `--dry-run` counts by month; `--purge` removes every import |
+
+### Session memory consent
+
+The session hooks read your Claude Code transcripts (your prompts, the assistant's final replies,
+the files and commits a session named) and send them to the Qdrant and Ollama in the project's
+`.carta/config.yaml`. That file is usually committed, so it says what the repository's author
+wants, not what you agreed to: a cloned repo could set `sessions.enabled: true` and point
+`qdrant_url` at a server it controls. So automatic indexing needs two things:
+
+1. `sessions.enabled: true` in the project config, and
+2. your approval on this machine: `carta sessions approve` in the project. It prints the Qdrant
+   and Ollama URLs session records would go to and asks you to confirm (`--yes` skips the
+   question). The approval is stored outside every repo, in `~/.carta/sessions-approved.json`
+   (`$CARTA_HOME` if set), for this project's main checkout (its worktrees included) and those
+   two URLs. If the config later names a different Qdrant or Ollama, the approval no longer
+   counts until you run `carta sessions approve` again. `carta sessions approve --revoke`
+   withdraws it.
+
+Without both, the hooks index nothing and contact nothing; the SessionStart hook prints one line
+saying how to approve. The SessionStart catch-up looks back at most 14 days (less if
+`sessions.window_days` is smaller) and never picks up a transcript last modified before you
+approved; run `carta sessions index --backfill` yourself for older sessions. Commands you run by
+hand (`carta sessions index`, `carta recall`, `carta sessions brief`) are not gated, since running
+them is the consent; `carta sessions index` prints where it is sending records. `carta doctor`
+shows the approval under "Session memory".
+
+**Upgrading:** if a project already had `sessions.enabled: true`, its hooks stop indexing after
+the upgrade until you run `carta sessions approve` once in that project (once per project, per
+machine). Nothing already indexed is touched.
 
 ---
 

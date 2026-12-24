@@ -776,6 +776,36 @@ def _doctor_retired_config_keys(cfg_path: Path, quiet: bool) -> list[str]:
     return found
 
 
+def _doctor_sessions(cfg_path: Path, quiet: bool) -> dict:
+    """Session memory: whether the hooks may index this project automatically, i.e.
+    ``sessions.enabled`` in the repo config AND a machine-local approval for the
+    current endpoints (``carta.sessions.consent``). Filesystem only; never raises."""
+    try:
+        from carta.config import load_config, sessions_auto_enabled
+        from carta.sessions import consent
+        cfg = load_config(cfg_path)
+        root = cfg_path.parent.parent
+        enabled = sessions_auto_enabled(cfg)
+        state, rec = consent.status(cfg, root)
+        info = {"enabled": enabled, "approval": state,
+                "endpoints": consent.endpoints(cfg),
+                "approved_at": (rec or {}).get("approved") if state == consent.APPROVED
+                else None}
+        line = consent.describe(cfg, root)
+    except Exception as e:
+        return {"error": str(e)}
+    if not quiet:
+        print("\n🧠 Session memory")
+        if not enabled:
+            print("  ℹ️  automatic indexing off (sessions.enabled is not true)"
+                  + (f"; approval: {line}" if state != consent.MISSING else ""))
+        elif state == consent.APPROVED:
+            print(f"  ✅ hooks index automatically: {line}")
+        else:
+            print(f"  ⚠️  sessions.enabled is true, but the hooks index nothing: {line}")
+    return info
+
+
 def _doctor_quarantine_ignored(repo_root: Path, quiet: bool) -> Optional[bool]:
     """Warn when ``.carta/quarantine/`` exists but git does not ignore it (#174).
 
@@ -861,6 +891,7 @@ def cmd_doctor(args):
         hygiene["quarantine_ignored"] = _doctor_quarantine_ignored(
             cfg_path.parent.parent, quiet=bool(args.json))
         _doctor_retired_config_keys(cfg_path, quiet=bool(args.json))
+        sessions_info = _doctor_sessions(cfg_path, quiet=bool(args.json))
         try:
             from carta.config import load_config
             from carta.embed.integrity import scan_corpus_integrity
@@ -871,6 +902,7 @@ def cmd_doctor(args):
                 doc = result.to_dict()
                 doc["corpus_integrity"] = report
                 doc["sidecar_hygiene"] = hygiene
+                doc["sessions"] = sessions_info
                 print(_json.dumps(doc, indent=2))
             else:
                 print("\n📦 Corpus integrity")
@@ -966,6 +998,7 @@ def cmd_doctor(args):
                 doc = result.to_dict()
                 doc["corpus_integrity"] = {"skipped": str(e)}
                 doc["sidecar_hygiene"] = hygiene
+                doc["sessions"] = sessions_info
                 print(_json.dumps(doc, indent=2))
             else:
                 print(f"\n📦 Corpus integrity: check skipped ({e})")

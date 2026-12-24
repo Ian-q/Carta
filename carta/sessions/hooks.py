@@ -18,6 +18,14 @@ last indexed record (``stale_transcripts``), at most once per
 ``sessions.catchup_min_interval_s`` per project. The hook only spawns it; the scan
 itself runs in the child, so the brief is never delayed.
 
+None of this runs on repository config alone (``carta.sessions.consent``): a
+cloned repository can commit ``sessions.enabled: true`` and endpoints it controls.
+Every automatic path (the Stop/SessionEnd index, the catch-up, and the detached
+children, which check again before indexing) requires a machine-local approval
+from ``carta sessions approve`` for this project and its current endpoints.
+Without one the hooks index nothing and contact nothing; the SessionStart hook
+prints a single line saying how to approve.
+
 Every handler is fail-open: any error means no output and exit status 0.
 """
 from __future__ import annotations
@@ -34,6 +42,7 @@ from typing import Callable
 DEFAULT_MIN_INTERVAL_S = 300
 DEFAULT_CATCHUP_INTERVAL_S = 3600
 CATCHUP_MAX = 20                 # transcripts one catch-up indexes; the rest wait for the next
+CATCHUP_MAX_DAYS = 14            # the catch-up never looks further back, whatever window_days says
 CATCHUP_STAMP = "catchup.stamp"
 STATE_FILE = "index-state.json"  # carta.sessions.index.state_path(cfg).name
 LOG_MAX_BYTES = 1 << 20
@@ -97,6 +106,13 @@ def spawn_detached(cmd: list[str], cwd: Path, log_path: Path) -> None:
                          stderr=log, start_new_session=True, close_fds=True)
 
 
+def _approved(cfg: dict, repo_root) -> bool:
+    """Whether this machine approved automatic indexing of this project for its
+    current endpoints (``carta.sessions.consent``). Never raises."""
+    from carta.sessions.consent import approved_at
+    return approved_at(cfg, repo_root) is not None
+
+
 def _throttled(stamp: Path, min_interval: float, now: float) -> bool:
     try:
         return now - stamp.stat().st_mtime < min_interval
@@ -121,7 +137,7 @@ def handle_stop(payload: dict, *, now: float | None = None,
                 spawn: Callable[[list[str], Path, Path], None] = spawn_detached) -> str:
     """Start indexing the ended session in the background. Returns what it did
     (for tests and ``--verbose``): ``spawned``, ``throttled``, ``disabled``,
-    ``no-transcript`` or ``no-project``. Raises only on unexpected errors, which
+    ``unapproved``, ``no-transcript`` or ``no-project``. Raises only on unexpected errors, which
     ``run_hook`` swallows.
     """
     transcript = payload.get("transcript_path")
@@ -137,6 +153,8 @@ def handle_stop(payload: dict, *, now: float | None = None,
     from carta.config import sessions_auto_enabled
     if not sessions_auto_enabled(cfg):
         return "disabled"
+    if not _approved(cfg, repo_root):
+        return "unapproved"
 
     state_dir = _state_dir(cfg)
     now = time.time() if now is None else now
@@ -224,8 +242,17 @@ def index_locked(transcript: str, *, run: Callable[[list[str]], int] | None = No
     nothing: this process is already detached. Gives up (exit 1) after ``wait_s``.
     """
     run = run or _default_index
-    return _run_locked(lambda: run(["sessions", "index", "--session", transcript]),
-                       transcript, wait_s=wait_s, poll_s=poll_s)
+
+    def body() -> int:
+        # Checked again here: the config may have changed since the hook spawned us.
+        cfg, root = _project(None)
+        if not _approved(cfg, root):
+            print("Skipped: automatic session indexing is not approved for this "
+                  "project's endpoints (run `carta sessions approve`).", file=sys.stderr)
+            return 0
+        return run(["sessions", "index", "--session", transcript])
+
+    return _run_locked(body, transcript, wait_s=wait_s, poll_s=poll_s)
 
 
 # ---------------------------------------------------------------------------
@@ -233,11 +260,14 @@ def index_locked(transcript: str, *, run: Callable[[list[str]], int] | None = No
 # ---------------------------------------------------------------------------
 
 def stale_transcripts(cfg: dict, repo_root: Path, *, exclude: str | None = None,
-                      now: float | None = None, limit: int = CATCHUP_MAX) -> list[Path]:
+                      now: float | None = None, limit: int = CATCHUP_MAX,
+                      not_before: float | None = None) -> list[Path]:
     """This project's transcripts modified since their last indexed record, newest first.
 
     Candidates are those ``carta sessions index`` would consider without
-    ``--backfill`` (modified within ``sessions.window_days``). A transcript with no
+    ``--backfill`` (modified within ``sessions.window_days``, clamped to
+    ``CATCHUP_MAX_DAYS``), and none modified before ``not_before`` (the approval
+    time: consent given today does not reach back to older sessions). A transcript with no
     state entry, or whose mtime is newer than the entry's, is stale. Only
     transcripts whose recorded cwd is inside this repo or one of its worktrees are
     kept (the #168 rule: a namesake checkout's sessions are not this project's).
@@ -254,7 +284,13 @@ def stale_transcripts(cfg: dict, repo_root: Path, *, exclude: str | None = None,
     root = main_checkout(Path(repo_root))
     worktrees = git_worktrees(root)
     tdir = Path(os.path.expanduser(str(scfg.get("transcripts_dir") or "~/.claude/projects")))
-    cutoff = now - float(scfg.get("window_days", 3)) * 86400
+    try:
+        days = float(scfg.get("window_days", 3))
+    except (TypeError, ValueError):
+        days = 3.0
+    cutoff = now - min(max(days, 0.0), CATCHUP_MAX_DAYS) * 86400
+    if not_before is not None:
+        cutoff = max(cutoff, float(not_before))
     try:
         entries = json.loads((_state_dir(cfg) / STATE_FILE).read_text()).get("transcripts")
     except (OSError, ValueError, AttributeError):
@@ -296,8 +332,15 @@ def catchup_locked(exclude: str | None = None, *,
     run = run or _default_index
 
     def body() -> int:
+        from carta.sessions.consent import approved_at
         cfg, root = _project(None)
-        for path in stale_transcripts(cfg, root, exclude=exclude):
+        since = approved_at(cfg, root)
+        if since is None:
+            print("Skipped catch-up: automatic session indexing is not approved for "
+                  "this project's endpoints (run `carta sessions approve`).",
+                  file=sys.stderr)
+            return 0
+        for path in stale_transcripts(cfg, root, exclude=exclude, not_before=since):
             rc = run(["sessions", "index", "--session", str(path)])
             if rc:
                 return rc
@@ -315,7 +358,7 @@ def catchup_command(repo_root: Path, exclude: str | None = None) -> list[str]:
 def handle_catchup(payload: dict, *, now: float | None = None,
                    spawn: Callable[[list[str], Path, Path], None] | None = None) -> str:
     """Start the catch-up index in the background. Returns ``spawned``,
-    ``throttled``, ``disabled`` or ``no-project``. Never scans or waits itself:
+    ``throttled``, ``disabled``, ``unapproved`` or ``no-project``. Never scans or waits itself:
     SessionStart must not be held up."""
     try:
         cfg, repo_root = _project(payload.get("cwd"))
@@ -324,6 +367,8 @@ def handle_catchup(payload: dict, *, now: float | None = None,
     from carta.config import sessions_auto_enabled
     if not sessions_auto_enabled(cfg):
         return "disabled"
+    if not _approved(cfg, repo_root):
+        return "unapproved"
     state_dir = _state_dir(cfg)
     now = time.time() if now is None else now
     stamp = state_dir / CATCHUP_STAMP
@@ -343,15 +388,24 @@ def handle_catchup(payload: dict, *, now: float | None = None,
 
 def handle_session_start(payload: dict, **brief_kwargs) -> list[str]:
     """The brief for the session being started; ``[]`` on any failure, and when
-    the project has not opted in (``sessions.enabled``)."""
+    the project has not opted in (``sessions.enabled``). When it has opted in but
+    this machine has not approved it (or its endpoints changed since), a single
+    line saying how to, and nothing is fetched from the configured Qdrant."""
     from carta.config import sessions_auto_enabled
+    from carta.sessions import consent
     from carta.sessions.brief import safe_brief
     try:
-        cfg, _root = _project(payload.get("cwd"))
+        cfg, root = _project(payload.get("cwd"))
     except Exception:
         return []
     if not sessions_auto_enabled(cfg):
         return []
+    try:
+        state, _rec = consent.status(cfg, root)
+    except Exception:
+        return []
+    if state != consent.APPROVED:
+        return [consent.STALE_HINT if state == consent.STALE else consent.HINT]
     sid = payload.get("session_id")
     return safe_brief(payload.get("cwd") or None,
                       exclude_session=sid if isinstance(sid, str) else None, **brief_kwargs)

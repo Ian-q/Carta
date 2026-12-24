@@ -31,6 +31,14 @@ class Spy:
         self.calls.append((cmd, cwd, log))
 
 
+def _approve(root: Path, now: float = 1.0) -> None:
+    """This machine's consent (carta.sessions.consent), which the hooks need on top
+    of sessions.enabled; CARTA_HOME is a throwaway dir (conftest)."""
+    from carta.config import load_config
+    from carta.sessions import consent
+    consent.approve(load_config(root / ".carta" / "config.yaml"), root, now=now)
+
+
 @pytest.fixture
 def project(tmp_path):
     root = tmp_path / "widgets"
@@ -43,6 +51,7 @@ def project(tmp_path):
                         "transcripts_dir": str(tdir), "window_days": 3}}
     cfg_path = root / ".carta" / "config.yaml"
     cfg_path.write_text(yaml.safe_dump(cfg))
+    _approve(root)
     return {"root": root, "state": state / "widgets", "tdir": tdir,
             "slug_dir": tdir / transcript_slug(os.path.realpath(root)),
             "cfg_path": cfg_path, "tmp": tmp_path}
@@ -248,12 +257,14 @@ def test_session_start_survives_a_failing_spawn(project, monkeypatch):
 
 
 def test_catchup_hook_does_not_import_the_index_stack(project):
-    """The hook only spawns: it must not pay for Qdrant or PyMuPDF at session start."""
+    """The hook only spawns: it must not pay for Qdrant or PyMuPDF at session start,
+    nor scan transcripts (carta.sessions.transcript). carta.sessions.project is
+    allowed: the consent check resolves the main checkout to find the approval."""
     code = ("import sys, json; from carta.sessions import hooks as hk; "
             f"r = hk.handle_catchup(json.loads({json.dumps(json.dumps(_payload(project)))}), "
             "spawn=lambda *a: None); "
             "bad = [m for m in ('qdrant_client', 'fitz', 'carta.sessions.index', "
-            "'carta.sessions.project') if m in sys.modules]; print(r, ','.join(bad))")
+            "'carta.sessions.transcript') if m in sys.modules]; print(r, ','.join(bad))")
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                        cwd=str(REPO), timeout=60)
     assert r.returncode == 0, r.stderr

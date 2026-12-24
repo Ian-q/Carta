@@ -193,7 +193,7 @@ keeping the board honest.
 | `impact` | Reverse lookup over the graph arm: `impact <path>...` or `impact --diff [range]` → the docs that name those paths, ranked, with evidence lines (`--json`). No model, Qdrant or Ollama (`carta/graph/query.py`) |
 | `graph` | The deterministic edge store at `.carta/graph/edges.db`: `graph build` (incremental by content hash; `--force`), `graph status` (never builds), `graph replay` (PR-replay eval over git history against popularity and basename baselines; reads git objects only, needs no config; `carta/graph/eval/`) |
 | `export` / `import` | Share / restore embeddings + sidecars (session collections only with `--include-sessions`) |
-| `sessions` | Session memory (#137): `sessions index [--backfill]` indexes Claude Code transcripts into `{project}_sessions`; `sessions brief` prints the SessionStart primer (≤15 lines, payloads only, no model call, silent when Qdrant is down); `sessions hook stop\|session-start` is the hook entry point (stdin JSON, always exit 0) |
+| `sessions` | Session memory (#137): `sessions approve [--revoke]` gives this machine's consent for the hooks to index this project to its current endpoints; `sessions index [--backfill]` indexes Claude Code transcripts into `{project}_sessions`; `sessions brief` prints the SessionStart primer (≤15 lines, payloads only, no model call, silent when Qdrant is down); `sessions hook stop\|session-start` is the hook entry point (stdin JSON, always exit 0) |
 | `recall` | Search past sessions: `recall "<words>" [--since 14d] [--worktree X\|.] [--branch B] [--limit N] [--json]` → session records with date, worktree, refs and the matching passages (`carta/sessions/recall.py`). `carta eval` scores a set with `target: sessions` (or `--sessions`) against it |
 | `update` | Self-update the installed package |
 
@@ -215,8 +215,18 @@ once (Stop at most once per `sessions.stop_hook_min_interval_s`, default 300), a
 `carta-session-start-hook.sh` on **SessionStart** prints `carta sessions brief`, then starts a
 detached catch-up that indexes this project's transcripts changed since their last indexed
 record — the tail of a crashed session that never fired SessionEnd (#193; at most once per
-`sessions.catchup_min_interval_s`, default 3600). Both are
+`sessions.catchup_min_interval_s`, default 3600; window clamped to 14 days). Both are
 fail-open and silent. There is deliberately no PreToolUse hook and no daemon.
+
+**Repo config is not consent.** A cloned repo can commit `sessions.enabled: true` with a
+`qdrant_url` / Ollama URL it controls, so every automatic path (both hooks and their detached
+children, which re-check) also needs a machine-local approval: `carta sessions approve`
+(`--revoke`, `--yes`) writes `<carta home>/sessions-approved.json`, keyed by the resolved main
+checkout and recording the Qdrant URL, the session-embedding Ollama URL (`ingest_ollama_url`) and
+the time (`carta/sessions/consent.py`). An endpoint change voids it; the catch-up never indexes
+transcripts modified before the approval. Unapproved, the hooks contact nothing and SessionStart
+prints one line saying how to approve. `carta sessions index` run by hand is not gated (it prints
+the destination); `carta doctor` shows the approval.
 
 Pre-prompt-submit proactive recall with a three-zone gate on the **top hit**.
 On the hybrid path it reads two different signals — **lane rank for agreement,

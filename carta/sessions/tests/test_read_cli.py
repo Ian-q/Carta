@@ -121,6 +121,10 @@ def test_sessions_brief_silent_outside_a_project(tmp_path, monkeypatch, capsys):
 
 
 def test_sessions_hook_session_start(project, monkeypatch, capsys):
+    from carta.config import load_config
+    from carta.sessions import consent
+    consent.approve(load_config(project["root"] / ".carta" / "config.yaml"), project["root"],
+                    now=1.0)
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(
         {"session_id": "sess-readme", "cwd": str(project["root"])})))
     monkeypatch.setattr("carta.sessions.hooks.spawn_detached", lambda *a: None)  # catch-up

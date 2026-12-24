@@ -21,6 +21,14 @@ SCRIPT_DIRS = [REPO / "carta" / "hooks", REPO / "hooks" / "scripts"]
 DEAD = "http://127.0.0.1:9"      # discard port: connection refused at once
 
 
+def _approve(root: Path, now: float = 1.0) -> None:
+    """This machine's consent (carta.sessions.consent), which the hooks need on top
+    of sessions.enabled; CARTA_HOME is a throwaway dir (conftest)."""
+    from carta.config import load_config
+    from carta.sessions import consent
+    consent.approve(load_config(root / ".carta" / "config.yaml"), root, now=now)
+
+
 @pytest.fixture
 def project(tmp_path):
     root = tmp_path / "widgets"
@@ -31,6 +39,7 @@ def project(tmp_path):
            "sessions": {"enabled": True, "state_dir": str(state),
                         "transcripts_dir": str(tmp_path / "t")}}
     (root / ".carta" / "config.yaml").write_text(yaml.safe_dump(cfg))
+    _approve(root)
     transcript = standard_session(str(root)).write(tmp_path / "t" / "x" / "sess-alpha.jsonl")
     return {"root": root, "state": state / "widgets", "transcript": transcript,
             "cfg_path": root / ".carta" / "config.yaml"}

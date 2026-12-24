@@ -309,7 +309,10 @@ DEFAULTS = {
         # Opt-in, per project. Off: the Stop/SessionEnd hook indexes nothing and the
         # SessionStart hook prints no brief. `carta sessions index`, `carta sessions
         # brief` and `carta recall` still work when run by hand, so a project can be
-        # backfilled and tried before anything runs on its own.
+        # backfilled and tried before anything runs on its own. On is not enough on
+        # its own: this file is usually committed, so the hooks also need this
+        # machine's approval for the current endpoints (`carta sessions approve`,
+        # carta/sessions/consent.py).
         "enabled": False,
         "transcripts_dir": "~/.claude/projects",
         # Where the incremental index state lives; "" = <carta home>/sessions/<project>/.
