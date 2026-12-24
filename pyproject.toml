@@ -32,11 +32,18 @@ dependencies = [
     # <2: mcp 2.0.0 (2026-07-28) removed the mcp.server.fastmcp module this
     # server imports. Lift the ceiling only together with a port to the 2.x API.
     "mcp>=1.7.1,<2",
+    # Hybrid search's BM25 lane and the recall hook's cross-encoder judge. Required,
+    # not an extra (#180): a collection's schema is fixed at creation, so a plain
+    # install without it built dense-only collections for good. ~40 MB of wheels
+    # (onnxruntime is most of it), available for every platform/Python we support.
+    "fastembed>=0.4",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0", "openpyxl>=3.1"]
 spreadsheet = ["openpyxl>=3.1"]
+# Kept so existing `carta-cc[hybrid]` install commands still resolve; fastembed is
+# now a core dependency (#180), so this extra adds nothing.
 hybrid = [
     "fastembed>=0.4",
 ]

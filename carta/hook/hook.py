@@ -688,8 +688,9 @@ _JUDGE_BACKENDS = ("auto", "crossenc", "ollama")
 def _resolve_judge_backend(cfg: dict) -> str:
     """Which judge actually runs: "crossenc" or "ollama".
 
-    The default is "auto" because fastembed — which the cross-encoder needs — is an
-    optional extra (`carta-cc[hybrid]`). A plain install has no cross-encoder, and
+    The default is "auto" because fastembed — which the cross-encoder needs — can be
+    missing despite being a core dependency (#180): a `--no-deps` upgrade, a broken
+    onnxruntime. Such an install has no cross-encoder, and
     hard-defaulting to it there would leave the gray zone permanently silent, which is
     exactly the silent-failure mode this gate has been bitten by before. So: prefer the
     cross-encoder when it is installed, fall back to the Ollama judge when it is not.
