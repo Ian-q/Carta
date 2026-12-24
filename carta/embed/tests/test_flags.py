@@ -18,10 +18,10 @@ def repo(tmp_path):
 
 
 def test_flag_sets_fields_and_stub_for_unembedded(repo):
-    sc = flag_file(repo, CFG, Path("docs/reference/note.md"), "fuse miss 2026-07-29")
+    sc = flag_file(repo, CFG, Path("docs/reference/note.md"), "topology miss 2026-07-29")
     assert sc["priority"] == "high"
     assert sc["deep_scan"] == "requested"
-    assert sc["deep_scan_reason"] == "fuse miss 2026-07-29"
+    assert sc["deep_scan_reason"] == "topology miss 2026-07-29"
     assert sc["deep_scan_requested_at"]
     on_disk = read_sidecar(sidecar_path(repo / "docs/reference/note.md", repo))
     assert on_disk["priority"] == "high"
