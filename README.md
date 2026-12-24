@@ -293,8 +293,11 @@ wants, not what you agreed to: a cloned repo could set `sessions.enabled: true` 
    question). The approval is stored outside every repo, in `~/.carta/sessions-approved.json`
    (`$CARTA_HOME` if set), for this project's main checkout (its worktrees included) and those
    two URLs. If the config later names a different Qdrant or Ollama, the approval no longer
-   counts until you run `carta sessions approve` again. `carta sessions approve --revoke`
-   withdraws it.
+   counts until you run `carta sessions approve` again, and an index run started by a hook
+   re-checks against the config it actually loads, so an edit made while it waits cannot
+   redirect it. `carta sessions approve --revoke` withdraws it. A URL the prompt could not show
+   faithfully (control or non-ASCII characters, `user@` userinfo, a `#fragment`, or anything
+   but `http(s)://host`) is refused rather than approved.
 
 Without both, the hooks index nothing and contact nothing; the SessionStart hook prints one line
 saying how to approve. The SessionStart catch-up looks back at most 14 days (less if

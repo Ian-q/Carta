@@ -223,7 +223,11 @@ fail-open and silent. There is deliberately no PreToolUse hook and no daemon.
 children, which re-check) also needs a machine-local approval: `carta sessions approve`
 (`--revoke`, `--yes`) writes `<carta home>/sessions-approved.json`, keyed by the resolved main
 checkout and recording the Qdrant URL, the session-embedding Ollama URL (`ingest_ollama_url`) and
-the time (`carta/sessions/consent.py`). An endpoint change voids it; the catch-up never indexes
+the time (`carta/sessions/consent.py`). The children bind the check to the config they index
+with: they run `carta sessions index --session <t> --approved-endpoints <qdrant> <ollama>`
+(hidden flag), which reloads the config and refuses unless it is approved for exactly those, and
+the catch-up re-checks before every transcript. Endpoints with control/non-ASCII characters,
+userinfo, a fragment, or no http(s) host cannot be approved. An endpoint change voids it; the catch-up never indexes
 transcripts modified before the approval. Unapproved, the hooks contact nothing and SessionStart
 prints one line saying how to approve. `carta sessions index` run by hand is not gated (it prints
 the destination); `carta doctor` shows the approval.

@@ -98,7 +98,8 @@ def test_background_index_runs_under_the_project_lock(project, monkeypatch):
 
     assert hk.index_locked(str(project["transcript"]), run=fake_index) == 0
     assert seen == {"locked": True,
-                    "argv": ["sessions", "index", "--session", str(project["transcript"])]}
+                    "argv": ["sessions", "index", "--session", str(project["transcript"]),
+                             "--approved-endpoints", DEAD, DEAD]}
 
 
 def test_background_index_gives_up_when_the_lock_stays_held(project, monkeypatch):

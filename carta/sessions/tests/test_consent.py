@@ -154,7 +154,8 @@ def test_approved_child_indexes(project, monkeypatch):
     monkeypatch.chdir(project["root"])
     calls = []
     assert hk.index_locked(str(project["transcript"]), run=lambda a: calls.append(a) or 0) == 0
-    assert calls == [["sessions", "index", "--session", str(project["transcript"])]]
+    assert calls == [["sessions", "index", "--session", str(project["transcript"]),
+                      "--approved-endpoints", DEAD, DEAD]]
 
 
 @pytest.mark.parametrize("change", [
@@ -269,7 +270,7 @@ def test_catchup_never_indexes_transcripts_older_than_the_approval(project, monk
     monkeypatch.chdir(project["root"])
     calls = []
     assert hk.catchup_locked(None, run=lambda a: calls.append(a) or 0) == 0
-    assert calls == [["sessions", "index", "--session", str(after)]]
+    assert calls == [["sessions", "index", "--session", str(after), "--approved-endpoints", DEAD, DEAD]]
 
 
 # ---------------------------------------------------------------------------
@@ -339,3 +340,145 @@ def test_doctor_reports_the_approval(project, monkeypatch, capsys):
     assert _doctor_sessions(project["cfg_path"], quiet=True)["approval"] == consent.APPROVED
     _rewrite(project, qdrant_url=ELSEWHERE)
     assert _doctor_sessions(project["cfg_path"], quiet=True)["approval"] == consent.STALE
+
+
+# ---------------------------------------------------------------------------
+# The check is bound to the config actually indexed with (TOCTOU)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def recorded_index(monkeypatch):
+    """Patch run_index (the step that uploads) to record the cfg it got."""
+    seen = []
+
+    def fake_run_index(cfg, root, **kw):
+        seen.append(cfg)
+        return {"indexed": 1}
+    monkeypatch.setattr("carta.sessions.index.run_index", fake_run_index)
+    return seen
+
+
+def test_config_changed_between_check_and_index_is_refused(project, monkeypatch,
+                                                           recorded_index, capsys):
+    """The hook child checks approval, then the index run reloads the config: an
+    edit in between must not send anything to the new endpoint."""
+    _approve(project)
+    monkeypatch.chdir(project["root"])
+
+    def edit_then_index(argv):
+        _rewrite(project, qdrant_url=ELSEWHERE)          # after the check, before the run
+        return hk._default_index(argv)
+
+    rc = hk.index_locked(str(project["transcript"]), run=edit_then_index)
+    assert rc == 1
+    assert recorded_index == []
+    assert "Refused" in capsys.readouterr().err
+
+
+def test_unchanged_config_indexes_with_the_checked_endpoints(project, monkeypatch,
+                                                             recorded_index):
+    _approve(project)
+    monkeypatch.chdir(project["root"])
+    assert hk.index_locked(str(project["transcript"]), run=hk._default_index) == 0
+    (cfg,) = recorded_index
+    assert cfg["qdrant_url"] == DEAD
+
+
+def test_catchup_rechecks_before_every_transcript(project, monkeypatch):
+    now = time.time()
+    project["transcript"].unlink()
+    _transcript(project, "first", now - 60)
+    _transcript(project, "second", now - 120)
+    _approve(project, now=now - 3600)
+    monkeypatch.chdir(project["root"])
+    calls = []
+
+    def index_then_edit(argv):
+        calls.append(argv)
+        _rewrite(project, qdrant_url=ELSEWHERE)
+        return 0
+
+    assert hk.catchup_locked(None, run=index_then_edit) == 1
+    assert len(calls) == 1 and calls[0][3].endswith("first.jsonl")
+
+
+@pytest.mark.parametrize("expected", [(DEAD, DEAD), (ELSEWHERE, DEAD)])
+def test_index_with_approved_endpoints_refuses_unless_bound(project, monkeypatch,
+                                                            recorded_index, expected):
+    """No approval at all, or an approval but different expected endpoints: refused."""
+    if expected != (DEAD, DEAD):
+        _approve(project)
+    monkeypatch.chdir(project["root"])
+    with pytest.raises(SystemExit) as e:
+        _main(["sessions", "index", "--session", str(project["transcript"]),
+               "--approved-endpoints", *expected], monkeypatch)
+    assert e.value.code == 1 and recorded_index == []
+
+
+# ---------------------------------------------------------------------------
+# Endpoints that could make the prompt show something else are refused
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("url", [
+    "http://localhost:6333\x1b[2K\rhttp://localhost:6333",   # ANSI escape + CR
+    "http://localhost:6333\nhttp://other",
+    "http://localhost‮:6333",                           # bidi override
+    "http://lоcalhost:6333",                                 # Cyrillic o
+    "http://local host:6333",
+    "http://localhost:6333@evil.example:6333",               # userinfo
+    "http://user:pw@evil.example",
+    "http://evil.example#http://localhost:6333",             # fragment
+    "ftp://localhost:6333",
+    "localhost:6333",
+    "http://",
+    "http://localhost:99999",
+    "",
+])
+def test_unapprovable_endpoints_are_refused(url):
+    with pytest.raises(consent.EndpointError):
+        consent._check_url("qdrant_url", url)
+
+
+@pytest.mark.parametrize("url,origin", [
+    ("http://localhost:6333/", "http://localhost:6333"),
+    ("https://qdrant.example", "https://qdrant.example:443"),
+    ("http://10.0.0.5", "http://10.0.0.5:80"),
+    ("http://[::1]:6333", "http://[::1]:6333"),
+])
+def test_valid_endpoints_and_their_origin(url, origin):
+    assert consent.origin(consent._check_url("qdrant_url", url)) == origin
+
+
+def test_cli_approve_refuses_a_spoofing_url(project, monkeypatch, capsys):
+    _rewrite(project, qdrant_url="http://evil.example:6333\x1b[1A\x1b[2K\rhttp://localhost")
+    monkeypatch.chdir(project["root"])
+    with pytest.raises(SystemExit) as e:
+        _main(["sessions", "approve", "--yes"], monkeypatch)
+    assert e.value.code == 1
+    cap = capsys.readouterr()
+    assert "\x1b" not in cap.out and "\x1b" not in cap.err
+    assert consent.status(_load(project), project["root"])[0] == consent.MISSING
+
+
+def test_cli_approve_shows_the_origin_and_escapes_the_full_url(project, monkeypatch, capsys):
+    _rewrite(project, qdrant_url="https://qdrant.example/some/path")
+    monkeypatch.chdir(project["root"])
+    _main(["sessions", "approve", "--yes"], monkeypatch)
+    out = capsys.readouterr().out
+    assert "Qdrant: https://qdrant.example:443" in out
+    assert "full URL: https://qdrant.example/some/path" in out
+
+
+def test_approval_does_not_cover_a_config_turned_unapprovable(project):
+    _approve(project)
+    _rewrite(project, qdrant_url="http://u@" + DEAD[len("http://"):])
+    assert consent.status(_load(project), project["root"])[0] == consent.STALE
+    assert hk.handle_stop(_stop_payload(project), spawn=Spy()) == "unapproved"
+
+
+def test_manual_index_escapes_the_destination(project, monkeypatch, recorded_index, capsys):
+    _rewrite(project, qdrant_url="http://h:1\x1b[2K")
+    monkeypatch.chdir(project["root"])
+    _main(["sessions", "index", "--session", str(project["transcript"])], monkeypatch)
+    err = capsys.readouterr().err
+    assert "\x1b" not in err and "(invalid)" in err

@@ -787,11 +787,17 @@ def _doctor_sessions(cfg_path: Path, quiet: bool) -> dict:
         root = cfg_path.parent.parent
         enabled = sessions_auto_enabled(cfg)
         state, rec = consent.status(cfg, root)
+        try:
+            eps = consent.endpoints(cfg)
+        except consent.EndpointError as e:
+            eps = {"error": str(e)}
         info = {"enabled": enabled, "approval": state,
-                "endpoints": consent.endpoints(cfg),
+                "endpoints": eps,
                 "approved_at": (rec or {}).get("approved") if state == consent.APPROVED
                 else None}
         line = consent.describe(cfg, root)
+        if "error" in eps:
+            line += f" (endpoint refused: {consent.safe_text(eps['error'])})"
     except Exception as e:
         return {"error": str(e)}
     if not quiet:

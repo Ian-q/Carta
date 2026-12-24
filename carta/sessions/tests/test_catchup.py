@@ -295,7 +295,7 @@ def test_catchup_child_indexes_each_stale_transcript_under_the_lock(project, mon
         return 0
 
     assert hk.catchup_locked(str(current), run=fake_index) == 0
-    assert calls == [(["sessions", "index", "--session", str(stale)], True)]
+    assert calls == [(["sessions", "index", "--session", str(stale), "--approved-endpoints", DEAD, DEAD], True)]
 
 
 def test_catchup_child_stops_at_the_first_failure(project, monkeypatch):

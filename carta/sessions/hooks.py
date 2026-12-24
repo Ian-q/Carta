@@ -113,6 +113,28 @@ def _approved(cfg: dict, repo_root) -> bool:
     return approved_at(cfg, repo_root) is not None
 
 
+def _approved_endpoints(cfg: dict, repo_root) -> tuple[str, str] | None:
+    """``(qdrant, ollama)`` this project is approved for, when ``cfg`` names exactly
+    those; else ``None``. Never raises."""
+    from carta.sessions import consent
+    try:
+        if consent.approved_at(cfg, repo_root) is None:
+            return None
+        ep = consent.endpoints(cfg)
+    except Exception:
+        return None
+    return ep["qdrant"], ep["ollama"]
+
+
+def bound_index_argv(transcript: str, ep: tuple[str, str]) -> list[str]:
+    """``carta sessions index`` for one transcript, bound to the endpoints whose
+    approval was just checked: the index run loads the config again and refuses
+    unless that config is approved for exactly these (``consent.check_bound``), so
+    an edit to ``.carta/config.yaml`` after the check cannot redirect the upload."""
+    return ["sessions", "index", "--session", transcript,
+            "--approved-endpoints", ep[0], ep[1]]
+
+
 def _throttled(stamp: Path, min_interval: float, now: float) -> bool:
     try:
         return now - stamp.stat().st_mtime < min_interval
@@ -246,11 +268,12 @@ def index_locked(transcript: str, *, run: Callable[[list[str]], int] | None = No
     def body() -> int:
         # Checked again here: the config may have changed since the hook spawned us.
         cfg, root = _project(None)
-        if not _approved(cfg, root):
+        ep = _approved_endpoints(cfg, root)
+        if ep is None:
             print("Skipped: automatic session indexing is not approved for this "
                   "project's endpoints (run `carta sessions approve`).", file=sys.stderr)
             return 0
-        return run(["sessions", "index", "--session", transcript])
+        return run(bound_index_argv(transcript, ep))
 
     return _run_locked(body, transcript, wait_s=wait_s, poll_s=poll_s)
 
@@ -335,13 +358,23 @@ def catchup_locked(exclude: str | None = None, *,
         from carta.sessions.consent import approved_at
         cfg, root = _project(None)
         since = approved_at(cfg, root)
-        if since is None:
+        ep = _approved_endpoints(cfg, root)
+        if since is None or ep is None:
             print("Skipped catch-up: automatic session indexing is not approved for "
                   "this project's endpoints (run `carta sessions approve`).",
                   file=sys.stderr)
             return 0
         for path in stale_transcripts(cfg, root, exclude=exclude, not_before=since):
-            rc = run(["sessions", "index", "--session", str(path)])
+            # Again for every transcript: the config can change while we index.
+            try:
+                now_cfg, now_root = _project(None)
+            except Exception:
+                return 1
+            if _approved_endpoints(now_cfg, now_root) != ep:
+                print("Stopped catch-up: the project's endpoints or approval changed "
+                      "while it ran.", file=sys.stderr)
+                return 1
+            rc = run(bound_index_argv(str(path), ep))
             if rc:
                 return rc
         return 0
