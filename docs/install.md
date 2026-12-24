@@ -25,18 +25,18 @@ docker run -d \
 - `-v ~/.carta/qdrant_storage:/qdrant/storage` persists your collections across container restarts and upgrades. Without this flag, all embedded documents are lost when the container stops.
 - For TLS, resource limits, or upgrades, see the [Qdrant quickstart](https://qdrant.tech/documentation/quickstart/).
 
-### Ollama (embeddings, vision, hook judge)
+### Ollama (embeddings, vision, OCR)
 
-Install Ollama from [ollama.ai/download](https://ollama.ai/download), then pull the required models:
+Install Ollama from [ollama.ai/download](https://ollama.ai/download), then pull the models:
 
 ```bash
 # Required — text embeddings (used by carta embed and carta search)
 ollama pull nomic-embed-text
 
-# Required — hook relevance judge
-# Filters retrieved context before it reaches your prompt.
-# Default is qwen3.5:0.8b (0.8B params, low latency).
-# Set proactive_recall.ollama_model in .carta/config.yaml to swap in a larger model.
+# Optional — only with proactive_recall.judge_backend: ollama.
+# The recall hook's relevance judge is a local cross-encoder by default
+# (Xenova/ms-marco-MiniLM-L-6-v2 through fastembed, which ships with carta-cc):
+# no Ollama model needed. `carta doctor --fix` downloads and caches it.
 ollama pull qwen3.5:0.8b
 
 # Vision describer — used by carta embed for PDF pages with figures, tables, or images.
@@ -56,6 +56,11 @@ carta doctor
 ```
 
 All Phase 2 (Infrastructure) and Phase 3 (Models) checks should pass before running `carta init`.
+Run inside a project after init, Phase 5 checks that project's own config: each endpoint
+(local or remote, with its round trip), the recall hook and its judge, and the stale-scan judge,
+on the host each model runs on.
+
+To run Qdrant or the ingest models on another machine, see [split-host.md](split-host.md).
 
 ## Recommended: pipx
 
@@ -117,6 +122,35 @@ If `carta` is missing after a successful `pipx install`, try:
 pipx reinstall carta-cc
 which carta || echo "carta still missing — check pipx ensurepath and PATH"
 ```
+
+## Using Carta without the Claude Code plugin
+
+The `carta-cc` plugin (see the README quickstart) registers everything with Claude Code: the
+skills, the `carta-mcp` server and the hooks (`hooks/hooks.json`: the recall hook on
+`UserPromptSubmit`, the session-memory hooks on `Stop`, `SessionEnd` and `SessionStart`). With a
+pip/pipx/uvx install alone, `carta init`:
+
+- copies the skills into `~/.claude/skills` or the project's `.claude/skills`;
+- copies the hook scripts into `.carta/hooks/` (git-ignored), but does **not** register them:
+  init never writes `.claude/settings.json`;
+- writes `.opencode.json` for OpenCode, but registers no MCP server with Claude Code.
+
+To get the recall hook and the MCP tools without the plugin, register them yourself, e.g. in the
+project's `.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {"hooks": [{"type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.carta/hooks/carta-prompt-hook.sh"}]}
+    ]
+  }
+}
+```
+
+and `claude mcp add carta -- carta-mcp` for the MCP server. `carta-stop-hook.sh` (on `Stop` and
+`SessionEnd`) and `carta-session-start-hook.sh` (on `SessionStart`) are registered the same way if
+you use session memory.
 
 ## Next step
 

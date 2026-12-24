@@ -2,7 +2,7 @@
 
 Only the dense lane may see the hypothetical: BM25 must keep the raw query (a
 hypothetical's invented identifiers would pollute lexical matching), and with no
-hypothetical nothing may change. Spec: docs/superpowers/specs/2026-09-21-hyde-hypothetical-query-design.md
+hypothetical nothing may change. Spec: docs/archive/superpowers/specs/2026-09-21-hyde-hypothetical-query-design.md
 """
 import math
 

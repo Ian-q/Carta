@@ -6,7 +6,7 @@ in pulls the dense lane toward documents that read like the answer. Measured on 
 84-query proj-a set: +0.24 MRR on the dense-only MCP path with Claude-written
 hypotheticals, while a local 9b writer did not help — so Carta never writes one itself;
 the caller (Claude, via MCP or the /doc-search skill) does.
-See docs/superpowers/specs/2026-09-21-hyde-hypothetical-query-design.md.
+See docs/archive/superpowers/specs/2026-09-21-hyde-hypothetical-query-design.md.
 """
 from __future__ import annotations
 

@@ -2,10 +2,10 @@
 
 `carta/skills/` is the canonical set: it is the package data `carta init`
 installs. The top-level `skills/` is what `.claude-plugin/plugin.json` packages
-for the Claude Code plugin, and must mirror it byte-for-byte — with one
-deliberate fork: `carta-init`, whose plugin variant says hook registration is
-plugin-native while the package variant registers hooks in
-`.claude/settings.json`. Only lines about hooks may differ there.
+for the Claude Code plugin, and must mirror it byte-for-byte. `FORKED` can
+allowlist a deliberate fork (lines containing a keyword may differ); it is empty
+since `carta-init`'s fork was dropped — both copies now say init does not write
+`.claude/settings.json`, which matches `bootstrap._register_hooks`.
 
 To fix a failure here, edit `carta/skills/<name>/SKILL.md` and copy it over:
 
@@ -23,7 +23,7 @@ PLUGIN = REPO_ROOT / "skills"
 
 # Skills whose plugin copy is an intentional fork, and the word every differing
 # line must contain for the fork to stay within its stated purpose.
-FORKED = {"carta-init": "hook"}
+FORKED: dict[str, str] = {}
 
 pytestmark = pytest.mark.skipif(
     not PLUGIN.is_dir(), reason="plugin skills/ not present (installed package, not a checkout)"

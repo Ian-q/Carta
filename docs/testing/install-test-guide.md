@@ -58,7 +58,7 @@ carta --version
 carta --help
 ```
 
-Expected: `which carta` points at pipx/venv (not `.platformio` unless intentional); `carta --version` matches the package you installed; help lists `init`, `scan`, `embed`, `search`.
+Expected: `which carta` points at pipx/venv (not `.platformio` unless intentional); `carta --version` matches the package you installed; help lists the subcommands (`init`, `scan`, `embed`, `search`, `doctor`, …).
 
 **Note any errors.** If install fails, fix using `docs/install.md` before Step 2.
 
@@ -71,14 +71,14 @@ cd /path/to/your/test/repo
 carta init
 ```
 
-Expected output (roughly):
+Expected output (roughly): the preflight report (`carta doctor`'s phases), then
+
 ```
 Initialising Carta for project: <dirname>
-  Qdrant ready.
-  Ollama ready.   (or: Warning: Ollama not reachable...)
-  Registered 4 Carta skill(s) in global plugin cache (v<version>)
-Carta ready. Collections: <project>_doc, <project>_session, <project>_quirk
-Run /doc-embed to seed the knowledge store.
+  Qdrant ready at http://localhost:6333
+  Ollama ready at http://localhost:11434
+✓ Carta skills at <location>: 5 installed     (skipped when the carta-cc plugin is active)
+✅ Carta ready. Collections: <project>_doc, <project>_notes
 ```
 
 After init, verify each artifact was created:
@@ -87,14 +87,8 @@ After init, verify each artifact was created:
 # Config file
 cat .carta/config.yaml
 
-# Runtime copy
-ls .carta/carta/
-
 # Hook scripts with execute permissions
 ls -l .carta/hooks/
-
-# Claude Code hooks registered — should show git rev-parse wrapper, NOT absolute paths
-cat .claude/settings.json
 
 # Gitignore updated
 grep "carta" .gitignore
@@ -102,28 +96,21 @@ grep "carta" .gitignore
 
 **Checklist:**
 - [ ] `.carta/config.yaml` exists with `project_name: <your project>` at the top
-- [ ] `.carta/carta/` contains Python runtime files (`cli.py`, `config.py`, etc.)
-- [ ] `.carta/hooks/` contains `carta-prompt-hook.sh` and `carta-stop-hook.sh`, both executable (`-rwxr-xr-x`)
-- [ ] Skills registered in global plugin cache — verify:
-  ```bash
-  python3 -c "import json, pathlib; p=pathlib.Path.home()/'.claude/plugins/installed_plugins.json'; d=json.load(open(p)); print(json.dumps(d['plugins'].get('carta-cc@carta-cc'), indent=2))"
-  ls ~/.claude/plugins/cache/carta-cc/carta-cc/<version>/skills/
-  ```
-  Expected: entry pointing to `<version>`, and `carta-init doc-audit doc-embed doc-search` in skills dir.
-- [ ] `.claude/settings.json` `hooks` entries use array schema with `git rev-parse --show-toplevel`
-- [ ] `.gitignore` includes `.carta/scan-results.json`, `.carta/carta/`, `.carta/hooks/`
+- [ ] `.carta/hooks/` contains `carta-prompt-hook.sh`, `carta-stop-hook.sh` and `carta-session-start-hook.sh`, all executable (`-rwxr-xr-x`)
+- [ ] Skills: with the `carta-cc` plugin active, init copies none and says the plugin provides them (`/carta-cc:<name>`); without it, `carta-init claude-md-sync doc-audit doc-embed doc-search` are in `~/.claude/skills/` or `.claude/skills/`
+- [ ] `.gitignore` includes `.carta/scan-results.json`, `.carta/hooks/`, `.carta/visual_cache/`, `.carta/graph/`, `.carta/quarantine/`
+- [ ] `CLAUDE.md` carries the Carta guidance block (`<!-- carta:guidance:start -->`)
+- [ ] init did **not** create or edit `.claude/settings.json`: Claude Code hooks come from the plugin's `hooks/hooks.json`. Without the plugin they are registered by hand (see [docs/install.md](../install.md#using-carta-without-the-claude-code-plugin))
 
 > **⚠️ AGENT PAUSE — Action required before continuing:**
-> `carta init` registers Carta's skills into the global plugin cache. Claude Code only loads
-> skills at session start, so the `/doc-audit`, `/doc-embed`, and `/doc-search` skills won't
-> be available until you restart.
+> Claude Code only loads skills at session start, so newly installed skills (or a newly
+> installed plugin) are not available until you restart.
 >
 > **Tell the user:** "Please restart Claude Code now (quit and reopen, or press Cmd+Q) so
 > the Carta skills load into the new session. Then reopen this repo and resume from Step 5."
 >
 > **Do not continue with Steps 5–8 in this session.** Steps 3 (config review) and 4
-> (`carta scan`) do not require skills and can be run now. The `/doc-audit`, `/doc-embed`,
-> and `/doc-search` skills will not be found until after the restart.
+> (`carta scan`) do not require skills and can be run now.
 
 **Note anything missing or incorrect.**
 
@@ -146,12 +133,17 @@ ls docs/
 
 If the docs directory is named differently (e.g. `documentation/`, `doc/`), update `docs_root` in the config.
 
-Add any repo-specific excluded paths:
+Add any repo-specific excluded paths. A list you set replaces the default list, so keep the
+defaults (see `carta/install/config.yaml.example`) and add to them:
 ```yaml
 excluded_paths:
   - node_modules/
   - .venv/
   - "*.tmp"
+  - .worktrees/
+  - .claude/worktrees/
+  - .carta/
+  - generated/        # your addition
 ```
 
 **Note any config fields that are confusing or seem wrong.**
@@ -218,33 +210,24 @@ Expected:
 > writes results under `.carta/scan-results.json` and that the repo is a git checkout with files
 > visible to `git ls-files`.
 
-If a skill isn't found, verify `~/.claude/plugins/installed_plugins.json` has a `carta-cc@carta-cc` entry pointing to `<version>`, and that `~/.claude/plugins/cache/carta-cc/carta-cc/<version>/skills/` contains the skill directories. Then restart the Claude Code session.
+If a skill isn't found: with the plugin, check `/plugins` shows `carta-cc` enabled for this project; without it, check the skill directories exist in `~/.claude/skills/` or `.claude/skills/`. `carta doctor` reports which it found. Then restart the Claude Code session.
 
 ---
 
 ## Step 6: Test the hooks
 
-The hooks fire inside Claude Code sessions (not as git hooks). To verify they're wired up:
+The hooks fire inside Claude Code sessions (not as git hooks). With the plugin they come from its
+`hooks/hooks.json`: the recall hook on `UserPromptSubmit`, and the session-memory hooks on `Stop`,
+`SessionEnd` and `SessionStart`. To verify:
 
-1. Open Claude Code in the test repo
-2. Submit any prompt — `UserPromptSubmit` hook should fire
-3. End the session — `Stop` hook should fire
+1. Run `carta doctor` in the test repo. Phase 5 (Hooks, this project) checks the recall hook,
+   its judge model and the `carta-hook` entry point against this project's config.
+2. Run `carta hook explain "some question your docs answer"`: it prints what the recall hook
+   would inject for that prompt, with scores, thresholds and the judge result.
+3. Open Claude Code in the test repo and submit a prompt. Nothing should error; relevant doc
+   excerpts may be injected.
 
-Both hooks are stubs (they check config and exit — no side effects yet), so no visible output is expected. The test is just that they don't *error*.
-
-Check that the hook commands in `.claude/settings.json` use the correct format:
-```bash
-python3 -c "
-import json
-s = json.load(open('.claude/settings.json'))
-hooks = s.get('hooks', {})
-for name, entries in hooks.items():
-    cmd = entries[0]['hooks'][0]['command']
-    print(f'{name}: {cmd}')
-"
-```
-
-Expected: each hook is an array of objects, and the command contains `git rev-parse --show-toplevel` — **not** a hardcoded `~/...` path.
+All hooks are fail-open: on any problem they exit 0 and the prompt goes through.
 
 **Note: any hook errors in Claude Code output?**
 
@@ -274,7 +257,7 @@ for c in data['result']['collections']:
 "
 ```
 
-Expected: `<project>_doc` (and `<project>_session`, `<project>_quirk` from init).
+Expected: `<project>_doc` and `<project>_notes` (both created by init).
 
 **Note: did embedding complete without errors? How long did it take per document?**
 
@@ -300,11 +283,12 @@ To remove Carta from the test repo without leaving a mess:
 # Remove runtime and config
 rm -rf .carta/
 
-# Remove hook registrations from Claude Code settings
-# (edit .claude/settings.json and remove the UserPromptSubmit and Stop entries)
+# If you registered the hooks by hand (no plugin), remove those entries from .claude/settings.json
 
-# Remove CLAUDE.md annotation (last line)
-# Remove docs/AUDIT_REPORT.md if created
+# Remove the Carta block from CLAUDE.md (between the carta:guidance markers)
+# Remove AGENTS.md and .opencode.json if init created them
+# Remove docs/AUDIT_REPORT.md and docs/BACKLOG/TRIAGE.md if created
+# Drop the Qdrant collections: <project>_doc, <project>_notes (and _visual / _sessions if created)
 ```
 
 ---
@@ -316,7 +300,7 @@ After running through the above, note:
 1. **Install friction** — anything that required extra steps not in the guide
 2. **Errors** — exact error messages and which step they occurred at
 3. **Config confusion** — any fields that weren't obvious or had wrong defaults for this repo
-4. **Skill behaviour** — anything unexpected in `/doc-audit`, `/doc-embed`, `/doc-search`
+4. **Skill behaviour** — anything unexpected in `/doc-audit`, `/doc-embed`, `/doc-search`, `/claude-md-sync`
 5. **Hook behaviour** — did they fire? any errors?
 6. **Missing steps** — anything the guide should have covered but didn't
 7. **What worked well** — so we don't accidentally break it

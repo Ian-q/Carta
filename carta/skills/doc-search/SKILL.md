@@ -45,7 +45,16 @@ Wait for the command to complete. Capture stdout and stderr.
 
 ## Step 3: Parse and present results
 
-Parse the command output. Results are returned as a ranked list with at minimum: document path, score, and a text excerpt.
+`carta search` prints one result per file, best first:
+
+```
+[<score>] <path> p.<page> §<section> — <excerpt>
+    ↳ p.<page> §<section> — <excerpt>
+```
+
+The first line is the file's best chunk. The indented `↳` lines are its `passages`: up to two more
+chunks of the same file (`search.passages_per_result`), since the best chunk is not always the one
+that answers. `<score>` is the fused rank score, comparable only within one search.
 
 Present results in this format:
 
@@ -55,12 +64,20 @@ Present results in this format:
 ### 1. <document title or filename>
 **Path:** `<path/to/doc>`
 **Score:** <score>
-**Excerpt:** <relevant excerpt>
+**Excerpt:** <relevant excerpt, plus any passage that answers better>
 
 ### 2. ...
 ```
 
 Show the top 5 results. If the result set is empty, say "No results found for that query."
+
+To go deep on one result, run `carta focus --source <path> "<query>"` (MCP: `carta_focus`): it
+returns page-anchored passages from that file only, and table or figure pages as images. Omit the
+query for an outline of the file.
+
+If the question is about earlier work rather than the docs ("what did we do about X last week?"),
+use `carta recall "<words>"` (MCP: `carta_recall`) instead: it searches past Claude Code sessions,
+which are indexed only when session memory is turned on.
 
 ---
 

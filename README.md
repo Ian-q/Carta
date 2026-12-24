@@ -56,16 +56,26 @@ to create a new collection dense-only (its schema would be fixed that way for go
 falls back to dense-only with a notice on stderr rather than returning nothing. Measured on a real technical-docs corpus
 (~160 markdown docs + 214 datasheet PDFs, local models — `nomic-embed-text` + `Qdrant/bm25`):
 
-**Text retrieval** — markdown eval, 20 queries:
+**Current eval — 84 queries built not to saturate** (answers deep in long PDFs, vocabulary
+mismatch between question and doc, design rationale, plausible-but-wrong hard negatives):
+
+| Pipeline | recall@5 | MRR |
+|---|---:|---:|
+| **Hybrid (BM25 + dense, RRF)**, `carta search` | **0.655** | **0.554** |
+| MCP `carta_search`, no hypothetical (measured when it was dense-only) | 0.54 | 0.463 |
+| MCP `carta_search` + a Claude-written hypothetical ([HyDE](#hypothetical-answers-hyde)) | 0.77 | **0.698** |
+
+**Earlier sets** (kept for the per-layer deltas; the 62-query set saturated, which is why the
+84-query set replaced it). Markdown eval, 20 queries:
 
 | Pipeline | recall@5 | MRR |
 |---|---:|---:|
 | Dense only (cosine) | 0.550 | 0.402 |
 | **Hybrid (BM25 + dense, RRF)** | **0.700** | **0.546** |
 
-On an expanded **62-query** set over the same corpus (adds datasheet, supplier, and patent
-reference docs): hybrid alone scores **0.790 / 0.641**, and the LLM reranker (`qwen3.5:9b`,
-candidate pool 40) lifts it to **0.871 / 0.778** — with `rerank: applied on 61/62 queries`
+On the earlier **62-query** set over the same corpus (adds datasheet, supplier, and patent
+reference docs): hybrid alone scored **0.790 / 0.641**, and the LLM reranker (`qwen3.5:9b`,
+candidate pool 40) lifted it to **0.871 / 0.778** — with `rerank: applied on 61/62 queries`
 confirming the reranker actually ran on every scored query but one.
 
 **Visual retrieval** — datasheet eval, 14 queries:
@@ -188,7 +198,7 @@ Add the Carta marketplace to your `~/.claude/settings.json`:
 }
 ```
 
-Then install and enable the `carta-cc` plugin via `/plugins` in Claude Code. That's it — hooks and skills are registered automatically. Run `/carta-init` in any project to bootstrap Carta there.
+Then install and enable the `carta-cc` plugin via `/plugins` in Claude Code. That's it — the skills, the hooks and the `carta-mcp` server are registered automatically. Run `/carta-init` in any project to bootstrap Carta there.
 
 ### CLI install (pip / uvx / curl)
 
@@ -212,6 +222,11 @@ curl -fsSL https://raw.githubusercontent.com/Ian-q/Carta/main/carta/install/inst
 
 See **[docs/install.md](docs/install.md)** for pipx vs venv, PATH, PlatformIO conflicts, and `--pip-args` syntax.
 
+Without the plugin, `carta init` copies the hook scripts into `.carta/hooks/` but registers
+nothing with Claude Code (it never writes `.claude/settings.json`), and it adds no MCP server for
+Claude Code. [docs/install.md](docs/install.md#using-carta-without-the-claude-code-plugin) shows
+how to register the recall hook and `carta-mcp` yourself.
+
 ---
 
 ## Setup (5 minutes)
@@ -233,7 +248,9 @@ Both services are optional if you only want structural audit without embedding o
 
 **After init:**
 
-1. Edit `.carta/config.yaml` — set your `project_name`, `docs_root`, and `excluded_paths`
+1. Edit `.carta/config.yaml` — set your `project_name`, `docs_root`, and `excluded_paths` (a list
+   you set replaces the default list rather than adding to it, so keep the defaults you still want;
+   see `carta/install/config.yaml.example`)
 2. Add frontmatter to a few key docs:
 
 ```yaml
@@ -266,12 +283,20 @@ only the repo's own `.claude/settings*.json` turns the plugin off, init copies i
 `.claude/skills` at most, never `~/.claude/skills`. `carta doctor` then reports the skills as
 provided by the plugin instead of missing.
 
-| Skill | What it does |
+The five skills come first in the table below, then the commands you will reach for most. The
+full command list (every `carta` subcommand and its main flags) and the seven MCP tools Claude
+can call (`carta_search`, `carta_focus`, `carta_embed`, `carta_scan`, `carta_remember`,
+`carta_impact`, `carta_recall`) are in
+[CLAUDE.md](CLAUDE.md#carta-surface--authoritative-reference), the one maintained reference;
+`carta <command> --help` gives the exact flags.
+
+| Skill / command | What it does |
 |-------|-------------|
 | `/carta-init` | Bootstrap Carta in a new project (generates `.carta/config.yaml`) |
 | `/doc-audit` | Structural + semantic audit, generates `docs/AUDIT_REPORT.md` |
 | `/doc-embed` | Ingest PDFs, manuals, and audio transcripts into Qdrant. Supports `.pdf`, `.md`, `.csv`, `.xlsx` (xlsx needs the `spreadsheet` extra: `pipx inject carta-cc openpyxl`) |
 | `/doc-search` | Natural language search over the embedded knowledge base |
+| `/claude-md-sync` | Reconcile CLAUDE.md against the docs: finds sections an authoritative doc has superseded, drafts corrections for you to approve, then stamps the sync (`carta claude-md check` / `record`) |
 | `carta focus` / `carta_focus` | Deep retrieval scoped to one file: page-anchored passages, an outline (omit query), and table/figure pages as images. Two-step partner to `/doc-search` (locate → go deep) |
 | `carta remember` / `carta_remember` | Save a curated project note (quirk / bug-note / helpful-note) as a repo markdown file and embed it. `--about <file>` records which file the note is about |
 | `carta impact` / `carta_impact` | Reverse lookup: given the files you changed (or a git range), the docs that name them or that git history shows changing with them, ranked and labelled, with the lines to re-read. No model, no Qdrant, no Ollama |
@@ -367,6 +392,17 @@ eval`). The proactive-recall hook **never reranks** (and never loads ColPali) �
 every prompt and blocks submission, so it always uses the fast fused order; its gray-zone judge
 handles relevance filtering.
 
+**How the hook decides.** It looks at the top hit only. If the dense lane's cosine for it is below
+`proactive_recall.low_threshold` (0.65), nothing in the docs answers the prompt and the hook stays
+silent. If the top hit ranks first in both the BM25 and the dense lane (`agree_rank`, default 1),
+it injects without asking anyone. Everything else goes to the gray-zone judge: inject on yes,
+silent on no. When the judge cannot answer (a timeout, a missing model, fastembed or Ollama
+unavailable), that is not read as "no": a top hit whose cosine is above `high_threshold` (0.85)
+still injects, and anything below stays silent. `carta hook explain "<prompt>"` prints the
+decision for one prompt, with the scores, thresholds, judge result and any backend it could not
+reach (`--json` for machine-readable output, `--probe` to also time a judge call against
+`judge_timeout_s`).
+
 **The gray-zone judge is a cross-encoder, not an LLM.** When retrieval is neither clearly on
 topic nor measurably irrelevant, the hook asks one question — does any of this answer the
 prompt — and a cross-encoder answers exactly that question directly. The default
@@ -426,7 +462,7 @@ vocabulary-mismatch and design-rationale questions), Claude-written hypothetical
 CLI's hybrid search), and MRR **0.55 → 0.65** on the hybrid
 CLI path. Carta never writes the hypothetical itself: a local `qwen3.5:9b` writer did not help, and
 the caller that benefits is already a frontier model. Full measurement in
-[the design spec](docs/superpowers/specs/2026-09-21-hyde-hypothetical-query-design.md).
+[the design spec](docs/archive/superpowers/specs/2026-09-21-hyde-hypothetical-query-design.md).
 
 ### Graph-aware retrieval (opt-in)
 
@@ -671,7 +707,7 @@ most-edited docs and 0.226 for basename grep. Without the three hub docs only 21
 left, which is too few to call (0.276 against 0.564 and 0.287). The docs edited alongside code
 here (README, changelog) do not name files, and the docs that do name files are dated plans
 nobody edits again. Numbers, populations and the reading of them are in
-[the spec](docs/superpowers/specs/2026-10-09-graph-arm-edge-store-design.md#results).
+[the spec](docs/archive/superpowers/specs/2026-10-09-graph-arm-edge-store-design.md#results).
 
 Symbol edges can be scored the same way: `--arm both=mention+symbol@max --symbols ctags`. The replay
 may only use what a commit's parent had, so `--symbols ctags` re-runs universal-ctags on each
@@ -811,7 +847,7 @@ no repository or period was held back. In particular the union's recall@5 edge o
 alone is the best of several fusion settings tried on that one population, with a lower bound of
 +0.009; treat it as "not worse" until it is confirmed on later history or a third repository. Numbers, populations and what is
 still open are in
-[the spec](docs/superpowers/specs/2026-10-09-graph-arm-edge-store-design.md#co-change-edges-130).
+[the spec](docs/archive/superpowers/specs/2026-10-09-graph-arm-edge-store-design.md#co-change-edges-130).
 
 ### Capturing notes (quirks, bug notes, helpful notes)
 
@@ -819,8 +855,8 @@ The write side of session memory. When you (or Claude) learn something durable a
 project, save it:
 
 ```bash
-carta remember "EZKontrol bench tests silently fail unless motor CAN is powered" \
-  --type quirk --title "EZKontrol bench power" --tags can,bench
+carta remember "Bench tests of the motor controller silently fail unless its CAN bus is powered" \
+  --type quirk --title "Motor controller bench power" --tags can,bench
 ```
 
 or from Claude via the `carta_remember` MCP tool. Notes are plain markdown files with
@@ -982,6 +1018,20 @@ The sidecar also records, per page, how many OCR text chunks the drain stored (`
 carta embed --visual --retry-failed
 ```
 
+**Deep scan on demand.** When search keeps missing a document whose answer sits in its line art
+or fine print, flag it:
+
+```bash
+carta flag docs/reference/controller-schematic.pdf --reason "pin table not found by search"
+carta flag                                        # list flagged files, oldest first
+carta flag docs/reference/controller-schematic.pdf --clear
+```
+
+A flag marks the file high-priority and, for a PDF, queues every page again. The next
+`carta embed --visual` drains flagged files first, with the deep tier (`embed.deep_scan`: higher
+render DPI and overlapping tiles). Point ids are stable, so the redo overwrites the earlier pages
+in place. The file must sit under `docs_root`.
+
 **Typical workflow:**
 
 ```bash
@@ -1120,12 +1170,15 @@ command on each side.
 carta export                       # -> ./carta-<project>-<date>.tar.gz
 carta export -o ~/share/carta.tar.gz
 carta export --no-visual           # skip the _visual collection (smaller bundle)
+carta export --include-sessions    # also bundle session memory (left out by default)
 ```
 
-This snapshots the project's Qdrant collections (`_doc`, `_notes`, `_session`, and
-`_visual` unless `--no-visual`) and packs them with a copy of `config.yaml`, the
+This snapshots the project's Qdrant collections (`_doc`, `_notes`, and `_visual` unless
+`--no-visual`) and packs them with a copy of `config.yaml`, the
 `sidecars/` metadata, and a manifest into a single `.tar.gz`. The visual collection
-is included by default.
+is included by default. Session-memory collections are not: they hold text from your Claude
+Code transcripts (whatever was typed or pasted into a session), so they travel only with
+`--include-sessions`.
 
 **On the receiving machine** (Qdrant running, same `qdrant/qdrant` version):
 
