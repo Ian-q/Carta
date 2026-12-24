@@ -259,7 +259,7 @@ def run_bootstrap(project_root: Path, *, skip_skills: bool = False) -> None:
     else:
         print(f"\n⚠️  Carta initialised but Qdrant collections could not be created.")
         print(f"  Expected collections: {colls}")
-        print("  Fix the Qdrant errors above, then re-run: carta init")
+        print("  Fix the errors above, then re-run: carta init")
 
 
 def _detect_project_name(root: Path) -> str:

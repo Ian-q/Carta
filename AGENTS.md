@@ -32,7 +32,7 @@ pip install -e .
 
 ## Project Structure
 
-- Python 3.10+ semantic memory sidecar for Claude Code (Qdrant vectors, Ollama embeddings)
+- Python 3.11+ semantic memory sidecar for Claude Code (Qdrant vectors, Ollama embeddings)
 - **CLI** (`carta <cmd>`, or `python -m carta <cmd>`): `init`, `scan`, `embed` (`--visual` / `--repair`), `search` (`--trace`), `focus`, `audit`, `doctor`, `eval`, `remember`, `status`, `statusline`, `export`, `import`, `update`
 - **MCP** (`carta-mcp`, stdio): `carta_search`, `carta_focus`, `carta_embed`, `carta_scan`, `carta_remember`
 - **Hook** (`carta-hook` + `carta/hooks/*.sh`): pre-prompt proactive recall, three-zone gate on the top hit — dense cosine below `low_threshold`→silent, else both lanes within `agree_rank`→inject, else→Ollama judge (legacy cosine thresholds still apply to non-hybrid collections); fail-open. Traces to `~/.carta/traces/<project>/`
@@ -61,7 +61,7 @@ Use absolute imports from package root. Avoid relative imports.
 ### Formatting
 - 4-space indentation
 - Line length: ~100 chars (not strictly enforced)
-- Python 3.10+ syntax (walrus operator acceptable)
+- Python 3.11+ syntax (walrus operator acceptable)
 - Path objects for file paths, not strings
 
 ### Error Handling

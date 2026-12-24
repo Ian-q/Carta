@@ -39,4 +39,43 @@ class ContractFakeQdrant:
         return resp
 
     def close(self):
-        """No-op: _run_search_collection always closes the client in a finally block."""
+        """No-op: the code under test closes the client in a finally block."""
+
+
+class HybridLaneFakeQdrant:
+    """A hybrid-schema Qdrant double that answers the dense and the BM25 lane with
+    different rankings, so a dense-only search and the hybrid run_search disagree.
+
+    `lanes` maps a collection name to {"dense": [points], "bm25": [points]}. Any
+    other collection behaves as missing: get_collection 404s and a query raises a
+    not-found error, the way a project with no notes/sessions collection looks.
+    """
+
+    def __init__(self, lanes: dict):
+        self._lanes = lanes
+        self.calls: list[dict] = []
+
+    def get_collection(self, name):
+        if name not in self._lanes:
+            from qdrant_client.http.exceptions import UnexpectedResponse
+            raise UnexpectedResponse(status_code=404, reason_phrase="Not Found",
+                                     content=b"not found", headers=None)
+        info = MagicMock()
+        info.config.params.vectors = {"dense": MagicMock()}
+        info.config.params.sparse_vectors = {"bm25": MagicMock()}
+        info.points_count = 0
+        return info
+
+    def query_points(self, **kwargs):
+        self.calls.append(kwargs)
+        name = kwargs["collection_name"]
+        if name not in self._lanes:
+            raise RuntimeError(f"404: Collection `{name}` not found")
+        if "using" not in kwargs:
+            raise NamedVectorContractError("Wrong input: Not existing vector name error: ")
+        resp = MagicMock()
+        resp.points = list(self._lanes[name].get(kwargs["using"], []))
+        return resp
+
+    def close(self):
+        pass

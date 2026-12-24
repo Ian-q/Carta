@@ -81,6 +81,47 @@ def isolate_carta_home(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("CARTA_HOME", str(tmp_path_factory.mktemp("carta-home")))
 
 
+class _OfflineBM25:
+    """Stand-in for fastembed's ``SparseTextEmbedding``: bag-of-words term counts over
+    hashed tokens, no download. Same interface the encoder in carta/embed/sparse.py uses."""
+
+    def __init__(self, model_name: str = ""):
+        self.model_name = model_name
+
+    @staticmethod
+    def _vec(text: str):
+        import hashlib
+        from types import SimpleNamespace
+        counts: dict[int, float] = {}
+        for w in text.lower().split():
+            i = int(hashlib.md5(w.encode()).hexdigest()[:6], 16)
+            counts[i] = counts.get(i, 0.0) + 1.0
+        idx = sorted(counts)
+        return SimpleNamespace(indices=idx, values=[counts[i] for i in idx])
+
+    def embed(self, texts):
+        return (self._vec(t) for t in texts)
+
+    def query_embed(self, texts):
+        return (self._vec(t) for t in texts)
+
+
+@pytest.fixture(autouse=True)
+def offline_bm25(monkeypatch):
+    """Never load the real BM25 model in tests (#180).
+
+    fastembed is a core dependency, so every install — CI included — creates hybrid
+    collections and encodes BM25 vectors. The real ``Qdrant/bm25`` model downloads from
+    the Hugging Face hub on first use; tests must not touch the network. Opt back in for
+    the real-model tests with CARTA_REAL_MODEL_TESTS=1.
+    """
+    import os
+    if os.environ.get("CARTA_REAL_MODEL_TESTS"):
+        return
+    from carta.embed import sparse
+    monkeypatch.setattr(sparse, "_model", lambda model_name: _OfflineBM25(model_name))
+
+
 @pytest.fixture
 def minimal_cfg():
     """Canonical minimal config dict for tests across the carta package."""

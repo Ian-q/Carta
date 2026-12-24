@@ -43,7 +43,7 @@ class FakeRouter:
             self._recorded[page_num] = self.failures.pop(page_num)
         return [dict(c) for c in self.outputs.get(page_num, [])]
 
-    def extract_page_deep(self, page, page_num):
+    def extract_page_deep(self, page, page_num, **kwargs):
         return self._route(page, page_num, None, None)
 
     def pop_failures(self, page_num):
@@ -89,6 +89,9 @@ def env(tmp_path, monkeypatch):
             "status_file": False,
             "chunking": {"max_tokens": 400, "overlap_fraction": 0.0},
         },
+        # The legacy dense-only schema below (fastembed patched absent) is created
+        # only on this explicit opt-out (#180).
+        "search": {"hybrid": {"enabled": False}},
     }
     client = QdrantClient(":memory:")
     router = FakeRouter()

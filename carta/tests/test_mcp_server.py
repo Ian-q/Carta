@@ -219,22 +219,6 @@ class TestCartaFocus:
 
 
 class TestSearchAnchors:
-    def test_run_search_collection_includes_page_and_section(self):
-        from unittest.mock import patch, MagicMock
-        import carta.mcp.server as server
-        point = MagicMock(); point.score = 0.9
-        point.payload = {"file_path": "docs/imu.pdf", "text": "regs",
-                         "page": 47, "section_heading": "6.3 Gyro"}
-        resp = MagicMock(); resp.points = [point]
-        client = MagicMock(); client.query_points.return_value = resp
-        cfg = {"qdrant_url": "http://localhost:6333",
-               "embed": {"ollama_url": "x", "ollama_model": "m"}}
-        with patch.object(server, "QdrantClient", return_value=client), \
-             patch.object(server, "get_embedding", return_value=[0.0] * 768):
-            hits = server._run_search_collection("gyro", cfg, "p_doc", 5)
-        assert hits[0]["page"] == 47
-        assert hits[0]["section_heading"] == "6.3 Gyro"
-
     def test_format_search_result_surfaces_page_section_truncates(self):
         import carta.mcp.server as server
         out = server._format_search_result(
@@ -271,43 +255,31 @@ class TestSearchAnchors:
         assert out["text_source"] == "text_layer"
         assert "caveat" not in out
 
-    def test_run_search_collection_classifies_ocr_visual_with_page_fallback(self):
-        from unittest.mock import patch, MagicMock
-        import carta.mcp.server as server
-        point = MagicMock(); point.score = 0.8
-        point.payload = {"file_path": "docs/board.pdf", "text": "32M Hz",
-                         "doc_type": "image_description", "model_used": "llava", "page_num": 3}
-        resp = MagicMock(); resp.points = [point]
-        client = MagicMock(); client.query_points.return_value = resp
-        cfg = {"qdrant_url": "http://localhost:6333", "embed": {"ollama_url": "x", "ollama_model": "m"}}
-        with patch.object(server, "QdrantClient", return_value=client), \
-             patch.object(server, "get_embedding", return_value=[0.0] * 768):
-            hits = server._run_search_collection("32mhz", cfg, "p_doc", 5)
-        assert hits[0]["text_source"] == "ocr_visual"   # MCP path now classifies the tier
-        assert hits[0]["page"] == 3                       # page resolved from page_num
-
 
 class TestCartaSearchEmbeddingOutage:
     """carta_search (MCP) must not mask a query-embedding outage as empty results (#79).
 
-    The CLI run_search was fixed, but the MCP tool has its own collection loop with
-    `except RuntimeError: pass`, which previously swallowed an Ollama failure into an
-    empty success list — the exact bug on the surface agents use.
+    The MCP tool once had its own collection loop with `except RuntimeError: pass`,
+    which swallowed an Ollama failure into an empty success list. It now runs the
+    CLI's run_search (#179); the outage must still come back as an error.
     """
 
     def test_returns_error_when_query_embedding_fails(self):
         import carta.mcp.server as server
-        cfg = {"qdrant_url": "http://localhost:6333",
-               "embed": {"ollama_url": "http://x", "ollama_model": "m"}}
+        from carta.embed import pipeline
+        cfg = {"project_name": "p", "qdrant_url": "http://qdrant.invalid:6333",
+               "embed": {"ollama_url": "http://x", "ollama_model": "m",
+                         "colpali_enabled": False}}
         with patch.object(server, "_load_cfg", return_value=cfg), \
              patch.object(server, "_repo_root_from_cfg", return_value=Path("/fake")), \
-             patch("carta.mcp.server.get_search_collections", return_value=["p_doc"]), \
-             patch.object(server, "get_embedding",
+             patch.object(pipeline, "find_config",
+                          return_value=Path("/fake/.carta/config.yaml")), \
+             patch.object(pipeline, "get_embedding",
                    side_effect=RuntimeError("Ollama embedding failed (500): CUDA error ...")):
             result = server.carta_search("CAN bus miswire", top_k=5)
 
         assert isinstance(result, dict), f"expected an error dict, got {type(result)}: {result!r}"
-        assert result.get("error"), "must report an error, not an empty success list"
+        assert result.get("error") == "embedding_unavailable", result
         detail = result.get("detail", "").lower()
         assert "embed" in detail or "ollama" in detail
 

@@ -207,6 +207,21 @@ def cmd_embed(args):
             f"{summary['pages_failed']} failed, across {summary['files']} file(s).",
             flush=True,
         )
+        missing = summary.get("files_missing") or []
+        if missing:
+            print(
+                f"  skipped {len(missing)} file(s) whose source is missing; "
+                f"`carta doctor` lists their sidecars (its --fix quarantines them, "
+                f"alongside its environment fixes).",
+                flush=True,
+            )
+        timed_out = summary.get("pages_timed_out") or []
+        if timed_out:
+            print(
+                f"  {len(timed_out)} page(s) timed out (embed.visual_timeout_s) and "
+                f"stay pending for the next run.",
+                flush=True,
+            )
         n_desc = summary.get("descriptions_failed", 0)
         if n_desc:
             print(
@@ -622,18 +637,23 @@ def cmd_statusline(args):
 
 
 def _doctor_sidecar_hygiene(repo_root: Path, fix: bool, quiet: bool) -> dict:
-    """Report (and with ``fix``, quarantine) nested/junk sidecars under .carta/sidecars/.
+    """Report (and with ``fix``, quarantine) junk and orphan sidecars under .carta/sidecars/.
 
     Nested junk is a sidecar whose path under ``.carta/sidecars/`` has a
     ``.carta`` segment (a git worktree's sidecar tree swept in by the old
     migration); junk-name sidecars belong to ``~$*`` / ``._*`` style files.
-    Every reader already ignores both. Dry unless ``fix``: then they are MOVED to
-    ``.carta/quarantine/<timestamp>/`` keeping their paths, never deleted.
-    Returns the ``sidecar_hygiene`` JSON field.
+    Every reader already ignores both. Orphan sidecars (#173) are canonical
+    sidecars whose source file is gone (deleted, or not checked out on this
+    branch); the visual drain skips them. Dry unless ``fix``: then all of them
+    are MOVED to ``.carta/quarantine/<timestamp>/`` keeping their paths, never
+    deleted. Qdrant points are not touched (`carta embed --repair` purges
+    orphaned ``_visual`` points). Returns the ``sidecar_hygiene`` JSON field.
     """
+    from carta.embed.induct import iter_canonical_sidecars
     from carta.embed.sidecar_walk import find_junk_sidecars, quarantine_sidecars
 
     out = {"nested_junk": 0, "junk_name": 0, "samples": [],
+           "orphaned": 0, "orphan_samples": [],
            "quarantine_dir": None, "quarantined": []}
     try:
         junk = find_junk_sidecars(repo_root)
@@ -641,6 +661,13 @@ def _doctor_sidecar_hygiene(repo_root: Path, fix: bool, quiet: bool) -> dict:
         out["nested_junk"] = len(junk["nested"])
         out["junk_name"] = len(junk["junk_name"])
         out["samples"] = [p.relative_to(repo_root).as_posix() for p in paths[:5]]
+        orphans = [(sc_path, data["current_path"])
+                   for sc_path, data in iter_canonical_sidecars(repo_root)
+                   if not (repo_root / data["current_path"]).exists()]
+        out["orphaned"] = len(orphans)
+        out["orphan_samples"] = [
+            {"sidecar": sc_path.relative_to(repo_root).as_posix(), "source": src}
+            for sc_path, src in orphans[:5]]
         if not quiet:
             print("\n🧹 Sidecar hygiene")
             if not paths:
@@ -656,8 +683,19 @@ def _doctor_sidecar_hygiene(repo_root: Path, fix: bool, quiet: bool) -> dict:
                 print(f"       {s}")
             if len(paths) > len(out["samples"]):
                 print(f"       … and {len(paths) - len(out['samples'])} more")
-        if paths and fix:
-            dest, moved = quarantine_sidecars(repo_root, paths)
+        if not quiet:
+            if not orphans:
+                print("  ✅ no orphan sidecars")
+            else:
+                print(f"  ⚠️  {len(orphans)} orphan sidecar(s) — the source file is missing "
+                      f"(the visual drain skips them; their Qdrant points are left in place)")
+                for o in out["orphan_samples"]:
+                    print(f"       {o['source']}  ({o['sidecar']})")
+                if len(orphans) > len(out["orphan_samples"]):
+                    print(f"       … and {len(orphans) - len(out['orphan_samples'])} more")
+        to_move = paths + [sc_path for sc_path, _src in orphans]
+        if to_move and fix:
+            dest, moved = quarantine_sidecars(repo_root, to_move)
             out["quarantine_dir"] = dest.relative_to(repo_root).as_posix()
             out["quarantined"] = [new.relative_to(repo_root).as_posix() for _old, new in moved]
             if not quiet:
@@ -666,9 +704,18 @@ def _doctor_sidecar_hygiene(repo_root: Path, fix: bool, quiet: bool) -> dict:
                     print(f"       {old.relative_to(repo_root).as_posix()}")
                 if len(moved) > 20:
                     print(f"       … and {len(moved) - 20} more")
-        elif paths and not quiet:
+                if orphans:
+                    print(f"     An orphan whose source is only absent on this branch can be "
+                          f"restored: move its sidecar back from {out['quarantine_dir']}/ to "
+                          f"the same path (otherwise its file is re-embedded and re-drained "
+                          f"from scratch when it returns).")
+        elif to_move and not quiet:
             print("  → run `carta doctor --fix` to move them to .carta/quarantine/ "
                   "(nothing is deleted)")
+            if orphans:
+                print("     (a source absent only because another branch is checked out "
+                      "comes back without its sidecar and is fully re-embedded; leave "
+                      "those, or restore them from the quarantine folder later)")
     except OSError as e:
         out["error"] = str(e)
         if not quiet:
@@ -695,7 +742,13 @@ def cmd_doctor(args):
         if not args.json:
             print(f"\n🔧 Attempting to fix {len(result.fixable_failures)} issue(s)...")
         installer = AutoInstaller(interactive=interactive, verbose=args.verbose)
-        fixes = installer.fix_all(result)
+        if args.json:
+            # The installer narrates to stdout; keep stdout a single JSON document.
+            import contextlib
+            with contextlib.redirect_stdout(sys.stderr):
+                fixes = installer.fix_all(result)
+        else:
+            fixes = installer.fix_all(result)
 
         successful = sum(1 for success in fixes.values() if success)
         if not args.json:
@@ -753,7 +806,15 @@ def cmd_doctor(args):
                     if report["stuck_stale"]:
                         print(f"  ⚠️  {len(report['stuck_stale'])} sidecar(s) stuck 'stale' with unchanged files")
                     for fp, c in visual_mm.items():
-                        print(f"  ⚠️  visual count mismatch: {fp} (sidecar {c['sidecar']} vs qdrant {c['qdrant']})")
+                        detail = ""
+                        if c.get("missing_pages"):
+                            detail += f"; done but no point: pages {c['missing_pages']}"
+                        if c.get("extra_pages"):
+                            detail += f"; point but not queued/done: pages {c['extra_pages']}"
+                        if c.get("duplicate_points"):
+                            detail += (f"; {c['duplicate_points']} duplicate point(s) "
+                                       f"(legacy IDs or no page_num)")
+                        print(f"  ⚠️  visual count mismatch: {fp} (sidecar {c['sidecar']} vs qdrant {c['qdrant']}{detail})")
                     for fp in orphan_vis:
                         print(f"  ⚠️  orphaned visual points: {fp}")
                     # `--repair` fixes everything printed above (it re-embeds/purges
@@ -1184,41 +1245,110 @@ def cmd_status(args):
     # every known project, then (with --scan) unregistered configs on disk. The
     # registry alone under-reports (#117): it misses worktrees, which carry their
     # own .carta/config.yaml, and any project no carta command has run in.
+    #
+    # Linked worktrees are then collapsed under their main checkout (#175): they
+    # share its collections and their committed sidecars lag it, so a row each
+    # is noise. The main row carries a count; --worktrees lists them.
     scan_root = getattr(args, "scan", None)
+    show_worktrees = getattr(args, "worktrees", False)
     seen = {current_path} if current_path else set()
     candidates = []  # (path, registry_entry_or_None, source)
+    parent_of = {}   # resolved linked-worktree path -> resolved main-checkout path
+    laid_out = set()  # main checkouts whose worktree layout is already recorded
+
+    def _key(path):
+        try:
+            return str(Path(path).resolve())
+        except OSError:
+            return None
 
     def _add(path, entry, source):
-        try:
-            key = str(Path(path).resolve())
-        except OSError:
-            return
-        if key in seen:
+        key = _key(path)
+        if key is None or key in seen:
             return
         seen.add(key)
         candidates.append((Path(key), entry, source))
+
+    def _layout(root):
+        """Record root's worktrees; queue its main checkout and linked worktrees.
+
+        A bare repository has no main checkout (``main is None``): its linked
+        worktrees are still queued (#117), as uncollapsed rows of their own.
+        """
+        root_key = _key(root)
+        if root_key is not None and (root_key in laid_out or root_key in parent_of):
+            return  # already covered by an earlier layout; skip the git spawn
+        main, linked = status_mod.worktree_layout(root)
+        main_key = _key(main) if main is not None else None
+        if main_key is not None and main_key in laid_out:
+            return
+        if main_key is not None:
+            laid_out.add(main_key)
+        main_has_cfg = (main_key is not None
+                        and status_mod.read_project_config(main_key) is not None)
+        if main_has_cfg:
+            _add(main_key, None, "unregistered")
+        for wt in linked:
+            wt_key = _key(wt)
+            if wt_key is None:
+                continue
+            if main_has_cfg:
+                parent_of[wt_key] = main_key
+            _add(wt_key, None, "worktree")
 
     registry = sorted(load_registry(), key=lambda e: e["last_seen"], reverse=True)
     for entry in registry:
         _add(entry["path"], entry, "registered")
     roots = ([Path(current_path)] if current_path else []) + [Path(e["path"]) for e in registry]
     for root in roots:
-        for wt in status_mod.list_worktrees(root):
-            _add(wt, None, "worktree")
+        _layout(root)
     if scan_root:
         for found in status_mod.scan_for_projects(scan_root):
+            _layout(found)
             _add(found, None, "unregistered")
 
+    worktree_count = {}
+    for child, parent in parent_of.items():
+        worktree_count[parent] = worktree_count.get(parent, 0) + 1
+    if current is not None:
+        current["worktrees"] = worktree_count.get(current_path, 0)
+        if current_path in parent_of:
+            current["worktree_of"] = parent_of[current_path]
+
+    # Display order: each project, then (with --worktrees) its linked worktrees.
+    ordered = []
+    linked_rows = {}
+    for cand in candidates:
+        key = str(cand[0])
+        if key in parent_of and key != current_path:
+            linked_rows.setdefault(parent_of[key], []).append(cand)
+    if show_worktrees and current_path:
+        ordered += linked_rows.get(current_path, [])
+    for cand in candidates:
+        key = str(cand[0])
+        if key in parent_of:
+            continue
+        ordered.append(cand)
+        if show_worktrees:
+            ordered += linked_rows.get(key, [])
+
     others = []
-    for path, entry, source in candidates:
+    for path, entry, source in ordered:
         # Prefer the live config over the registry's copy: the registry records
         # the URL as of the last command, and a stale URL is what we must show.
         live = status_mod.read_project_config(path)
         name = (live[0] if live else None) or (entry or {}).get("name") or path.name
         qdrant_url = (live[1] if live else None) or (entry or {}).get("qdrant_url")
         snap = status_mod.gather_project_status(path, name=name, qdrant_url=qdrant_url)
-        snap["source"] = source
+        key = str(path)
+        if key in parent_of:
+            snap["source"] = "worktree"
+            snap["worktree_of"] = parent_of[key]
+        else:
+            snap["source"] = source
+            snap["worktrees"] = worktree_count.get(key, 0)
         others.append(snap)
+    hidden = 0 if show_worktrees else sum(1 for k in parent_of if k != current_path)
 
     if check:
         # One probe per distinct endpoint, so a dead URL is flagged on every row.
@@ -1250,8 +1380,12 @@ def cmd_status(args):
         for snap in others:
             print(status_mod.format_other(snap, color=color))
         if any(s.get("source") == "unregistered" for s in others):
-            print("\n[unregistered] projects were found by --scan; run any carta command "
+            print("\n[unregistered] projects were found on disk (by --scan, or as a worktree's "
+                  "main checkout); run any carta command "
                   "inside one (e.g. `carta status`) to register it.")
+    if hidden:
+        print(f"\n{hidden} git worktree{'s' if hidden != 1 else ''} collapsed under "
+              "their main project; `carta status --worktrees` lists them.")
 
 
 def _print_stale_result(result, scfg):
@@ -1829,6 +1963,11 @@ def main():
     )
     status_p.add_argument(
         "--json", action="store_true", help="Output status as JSON",
+    )
+    status_p.add_argument(
+        "--worktrees", action="store_true",
+        help="List each git worktree of a project as its own row (default: collapse "
+             "them into a count on the main project's row)",
     )
     status_p.add_argument(
         "--scan", metavar="ROOT", nargs="?", const="~", default=None,

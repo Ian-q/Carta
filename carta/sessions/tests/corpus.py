@@ -115,6 +115,7 @@ def build_index(cfg, root, client: QdrantClient | None = None, *, hybrid: bool =
     write_all(cfg, transcripts if transcripts is not None else sessions(root))
     with patch("carta.embed.embed.get_embedding", side_effect=bow_embedding), \
          patch("carta.embed.embed._fastembed_available", return_value=hybrid), \
+         patch("carta.sessions.index.dense_only_allowed", return_value=not hybrid), \
          patch("carta.embed.sparse.embed_sparse_document", side_effect=bow_sparse):
         s = sidx.run_index(cfg, root, client=client, backfill=True, verbose=False)
     assert s["indexed"] >= 1, s

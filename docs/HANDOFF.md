@@ -94,13 +94,15 @@ with generated notes. **It does not touch `CHANGELOG.md`.** So:
   Ollama: this Mac holds only `nomic-embed-text` (+ `qwen3.5:2b`) by design — query
   embedding stays local while ingest/OCR wants the homelab GPU at `192.0.2.10:11434`,
   and one `ollama_url` cannot serve both (#116). The stale-scan 9b judge is absent here.
-- **fastembed is an optional `[hybrid]` extra**, and CI installs the bare package. Anything
+- **fastembed is a core dependency since #180** (the `[hybrid]` extra is a no-op alias).
+  It can still be missing from a `--no-deps` or broken install, so anything
   defaulting to it must degrade gracefully — that is why `judge_backend` is `auto`. Run the
   suite **both ways**: a pytest plugin that makes `find_spec("fastembed")` return None *and*
   blocks the import (a finder merely returning None is a no-op and proves nothing).
 - **Tests must never touch a real model.** Three gray-zone tests once passed only because
   this machine had the cross-encoder cached, so the real model scored their dummy text; CI
-  caught it. Patch `carta.search.rerank.score_pairs`.
+  caught it. Patch `carta.search.rerank.score_pairs`. The BM25 encoder is faked for every
+  test by the root `conftest.py` (`offline_bm25`); `CARTA_REAL_MODEL_TESTS=1` runs the real one.
 - **Branch code against another project**: run from that project with
   `PYTHONPATH=~/dev/carta ~/.local/pipx/venvs/carta-cc/bin/python -m carta …`
   (that venv holds torch/fastembed; the default python does not).

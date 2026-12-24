@@ -455,6 +455,9 @@ class PreflightChecker:
             self.checks.append(self._check_judge_model(
                 DEFAULTS["proactive_recall"]["judge_model"]))
 
+        # Hybrid search's BM25 lane: independent of Ollama and of the project config.
+        self.checks.append(self._check_fastembed())
+
         # Check ColPali availability separately
         self.checks.append(self._check_colpali_available())
 
@@ -469,9 +472,9 @@ class PreflightChecker:
     # ═════════════════════════════════════════════════════════════════
 
     def _check_python_version(self) -> PreflightCheck:
-        """Check Python version is 3.10+."""
+        """Check Python version is 3.11+ (matches requires-python)."""
         version = sys.version_info
-        min_version = (3, 10)
+        min_version = (3, 11)
 
         if version >= min_version:
             return PreflightCheck(
@@ -479,16 +482,16 @@ class PreflightChecker:
                 status="pass",
                 message=f"Python {version.major}.{version.minor}.{version.micro} (supported)",
                 category="environment",
-                details={"min_required": "3.10", "current": f"{version.major}.{version.minor}.{version.micro}"},
+                details={"min_required": "3.11", "current": f"{version.major}.{version.minor}.{version.micro}"},
             )
         else:
             return PreflightCheck(
                 name="python_version",
                 status="fail",
-                message=f"Python {version.major}.{version.minor} (requires 3.10+)",
+                message=f"Python {version.major}.{version.minor} (requires 3.11+)",
                 category="environment",
                 fixable=False,
-                suggestion="Install Python 3.10 or newer from python.org or your package manager",
+                suggestion="Install Python 3.11 or newer from python.org or your package manager",
             )
 
     def _check_pip(self) -> PreflightCheck:
@@ -964,6 +967,32 @@ class PreflightChecker:
                     f"(the hook would download it while blocking a prompt)",
             category="models", fixable=True, auto_fix_func=_fetch,
             suggestion="Fetch it now with: carta doctor --fix",
+        )
+
+    def _check_fastembed(self) -> PreflightCheck:
+        """fastembed must import: it is the BM25 lane of hybrid search (#180).
+
+        A core dependency since #180, so this only fails on a broken install — a
+        ``--no-deps`` upgrade, an onnxruntime that will not load. Imported, not just
+        found: a present package whose native backend fails would pass find_spec and
+        still leave new collections dense-only.
+        """
+        from carta.embed.embed import _fastembed_available
+        if _fastembed_available():
+            return PreflightCheck(
+                name="fastembed", status="pass",
+                message="fastembed importable (hybrid BM25 + dense search)",
+                category="models",
+            )
+        return PreflightCheck(
+            name="fastembed", status="fail",
+            message="fastembed cannot be imported — hybrid search has no BM25 lane, and "
+                    "new collections cannot be created hybrid (Carta refuses to create "
+                    "them dense-only)",
+            category="models",
+            suggestion=f"Install it into Carta's environment: {sys.executable} -m pip "
+                       f"install 'fastembed>=0.4' (or reinstall carta-cc). For dense-only "
+                       f"on purpose, set search.hybrid.enabled: false.",
         )
 
     def _check_colpali_available(self) -> PreflightCheck:

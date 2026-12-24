@@ -8,7 +8,7 @@ Carta is a semantic memory sidecar for Claude Code that gives agents automatic a
 
 ### Constraints
 
-- **Tech stack:** Python 3.10+, Qdrant client, Ollama HTTP API, MCP stdio server — no new infra
+- **Tech stack:** Python 3.11+, Qdrant client, Ollama HTTP API, MCP stdio server — no new infra
 - **Compatibility:** Embed pipeline fixes must not regress existing sidecar state or Qdrant collections
 - **Sequencing:** MCP server wraps the same embed pipeline — reliability fixes (batch upsert, timeout) are prerequisites before exposing `carta_embed` via MCP
 - **Local only:** All judging runs on local Ollama. The **proactive-recall hook** blocks prompt submission, so its judge stays a small ≤2B model (default `qwen3.5:0.8b`) to keep latency acceptable. The **stale-scan / claude-md supersession judge** runs pre-push / on-demand (not on prompt submission), so it deliberately uses a larger, higher-precision model (default `qwen3.5:9b`) — #84 validated it rejects all known real-world false positives; its per-host latency is a separate tuning concern (#86).
@@ -16,11 +16,11 @@ Carta is a semantic memory sidecar for Claude Code that gives agents automatic a
 ## Technology Stack
 
 ## Languages
-- Python 3.10+ - Core application, CLI, scanning, embedding pipeline
+- Python 3.11+ - Core application, CLI, scanning, embedding pipeline
 - Bash - Installation script, shell integration hooks
 - YAML - Configuration files, frontmatter in markdown docs
 ## Runtime
-- Python 3.10 or later (specified in `pyproject.toml`)
+- Python 3.11 or later (specified in `pyproject.toml`)
 - pip / setuptools (modern Python packaging)
 - Lockfile: Not detected (uses direct `pyproject.toml` dependencies)
 ## Frameworks
@@ -41,12 +41,12 @@ Carta is a semantic memory sidecar for Claude Code that gives agents automatic a
 - `CARTA_UPDATE_CHECK=0` - Turns off the passive "newer version on PyPI" notice (same as `update_check: false` in config, for CI and the test suite); `carta update` itself is unaffected
 - `pyproject.toml` - Single source of truth for package metadata and dependencies
 ## Platform Requirements
-- Python 3.10+ (command: `python3 --version`)
+- Python 3.11+ (command: `python3 --version`)
 - Git (for project detection in bootstrap)
 - Docker (strongly recommended for running Qdrant and Ollama containers)
 - **Qdrant** - Vector database service (Docker: `docker run -p 6333:6333 qdrant/qdrant`)
 - **Ollama** - Local LLM embedding service (https://ollama.ai)
-- Docker environment or system with Python 3.10+
+- Docker environment or system with Python 3.11+
 - Network access to Qdrant API (default port 6333)
 - Network access to Ollama API (default port 11434)
 - No cloud services required - all runs locally
@@ -73,7 +73,7 @@ Carta is a semantic memory sidecar for Claude Code that gives agents automatic a
 - Optional types: `Optional[dict]`, `Optional[str]`
 - Generic collections: `list[dict]`, `list[str]`, `dict[str, int]`
 ## Code Style
-- Python 3.10+ syntax (modern type hints, walrus operator acceptable)
+- Python 3.11+ syntax (modern type hints, walrus operator acceptable)
 - Line length: not strictly enforced but tends toward ~100 chars
 - Spaces: 4-space indentation (PEP 8 standard)
 - Imports: organized in sections (stdlib, third-party, local)
@@ -180,13 +180,13 @@ keeping the board honest.
 | `init` | Bootstrap Carta in a repo (config, collections, skills, hook) |
 | `scan` | Structural doc scan → `.carta/scan-results.json` (no LLM) |
 | `embed` | Extract/chunk/embed pending docs → Qdrant, and re-embed docs whose content changed since they were embedded (hash vs sidecar; `carta/embed/staleness.py`). `--visual` drains image-heavy pages (two-pass); `--repair` re-embeds damaged points. `.xlsx`/`.csv` sources embed text-bearing cells only (frame names + notes; numerics stay out), mirrored to `.carta/companions/` |
-| `search` | Hybrid (BM25 + dense, RRF) semantic search, one result per file; each result also carries up to `search.passages_per_result - 1` (default 2) runner-up chunks of that file as `passages` (#153; the hook turns them off). `--hypothetical TEXT` blends a caller-written hypothetical answer into the dense lane only (HyDE; `carta/search/hyde.py`). `--trace <substring>` reports per-stage ranks and scores (bm25 rank / dense rank + raw cosine / intra-RRF / fused / final) for matching paths, and for a document that is *not* in the results names the narrowing that dropped it — fusion, dedup, rerank, the visual cap, or falling below `top_n` — distinguishing a ranking loss from one never retrieved at all |
+| `search` | Hybrid (BM25 + dense, RRF) semantic search, one result per file; each result also carries up to `search.passages_per_result - 1` (default 2) runner-up chunks of that file as `passages` (#153; the hook turns them off). `--hypothetical TEXT` blends a caller-written hypothetical answer into the dense lane only (HyDE; `carta/search/hyde.py`). If the BM25 query cannot be encoded (fastembed missing or its model unloadable), a hybrid collection is searched dense-only with a stderr notice, never silently empty (#180). `--trace <substring>` reports per-stage ranks and scores (bm25 rank / dense rank + raw cosine / intra-RRF / fused / final) for matching paths, and for a document that is *not* in the results names the narrowing that dropped it — fusion, dedup, rerank, the visual cap, or falling below `top_n` — distinguishing a ranking loss from one never retrieved at all |
 | `focus` | Deep retrieval scoped to **one file**: page-anchored passages, an outline (omit query), and table/figure pages as images. Two-step partner to `search` (locate → go deep) |
 | `audit` | Embed-pipeline **data integrity** check → JSON |
 | `doctor` | Diagnose environment (Qdrant/Ollama/models); `--fix` auto-installs. Also counts nested/junk sidecars (`sidecar_hygiene` in `--json`); `--fix` moves them to `.carta/quarantine/<ts>/` (never deletes) |
 | `eval` | Score retrieval quality against an eval set |
 | `remember` | Capture a curated note (quirk / bug-note / helpful-note); `--about <file>` associates it with a source file |
-| `status` | System-wide status across registered projects (`~/.carta/registry.json`) |
+| `status` | System-wide status across registered projects (`~/.carta/registry.json`). Git worktrees of a project collapse into a `+N worktrees` count on its main row; `--worktrees` lists them |
 | `statusline` | Status-line widget output (embed progress) |
 | `hook` | Install/run the stale-reference git hook (`hook install`, `hook check`; pre-push default) |
 | `claude-md` | Reconcile CLAUDE.md against the docs graph: `check` reports superseded sections (JSON), `record` stamps the sync sidecar. Pairs with the `/claude-md-sync` skill |
@@ -202,7 +202,8 @@ keeping the board honest.
 Claude-initiated tools: `carta_search`, `carta_focus`, `carta_embed`, `carta_scan`, `carta_remember`,
 `carta_impact` (the `carta impact --json` object; the graph package is imported inside the handler),
 `carta_recall` (past sessions; same results as `carta recall --json`).
-`carta_search` takes an optional `hypothetical` (HyDE) — the calling agent writes it; Carta never
+`carta_search` runs the CLI's `run_search` (hybrid, one result per file, rerank when enabled — same
+ranking as `carta search`; `top_k` sets the depth) and takes an optional `hypothetical` (HyDE) — the calling agent writes it; Carta never
 generates one (a local 9b writer did not help — see the HyDE spec).
 
 ### Hook — `carta-hook` (+ `carta/hooks/*.sh`)
