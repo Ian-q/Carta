@@ -6,7 +6,7 @@ Release history: see the repo **`CHANGELOG.md`**. After install, confirm with `c
 
 ## Prerequisites
 
-- **Python 3.10+**
+- **Python 3.11+**
 - **pip** or **pipx** (recommended on macOS to avoid PEP 668 “externally managed environment” errors)
 
 ### Qdrant (vector store)
