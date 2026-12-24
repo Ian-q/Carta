@@ -243,6 +243,19 @@ last_reviewed: 2026-03-20
 
 ## Skills
 
+`carta init` copies the skills into `~/.claude/skills` (or `.claude/skills`) for pip/pipx/uvx
+installs. They always come from the installed package (`carta/skills/`), never from a `skills/`
+folder in the repo being initialised, so an untrusted repo cannot plant skills in your global
+`~/.claude/skills`. (Developers of Carta itself can set `CARTA_DEV_REPO_SKILLS=1` inside the
+Carta checkout to install its `skills/` instead.) When the `carta-cc` plugin is installed for that
+project (user scope, or project/local scope for that repo) and not turned off in `enabledPlugins`,
+it skips the copy, since the plugin already provides them as `/carta-cc:<name>`, and prints the
+`rm -r` command for any copies an earlier init left behind whose `SKILL.md` matches the packaged
+one (it never deletes them itself, and only names a same-named skill whose content differs). If
+only the repo's own `.claude/settings*.json` turns the plugin off, init copies into that repo's
+`.claude/skills` at most, never `~/.claude/skills`. `carta doctor` then reports the skills as
+provided by the plugin instead of missing.
+
 | Skill | What it does |
 |-------|-------------|
 | `/carta-init` | Bootstrap Carta in a new project (generates `.carta/config.yaml`) |
@@ -1017,7 +1030,8 @@ data-quality issues — no Ollama calls required:
   `.carta/sidecars/` that ended up under the main one, e.g.
   `.carta/sidecars/.worktrees/feature-x/.carta/sidecars/…`) and sidecars for lock/metadata
   files such as `~$book.xlsx`. Every reader already ignores them; `carta doctor --fix` moves
-  them to `.carta/quarantine/<timestamp>/`, keeping their paths. Nothing is deleted.
+  them to `.carta/quarantine/<timestamp>/`, keeping their paths. Nothing is deleted. Doctor warns
+  when `.carta/quarantine/` exists but is not git-ignored (`carta init` adds it to `.gitignore`).
   It also lists **orphan sidecars** — sidecars whose source file is missing (deleted, or not
   checked out on this branch) — with a count and samples; `--fix` quarantines those the same
   way and leaves their Qdrant points alone.

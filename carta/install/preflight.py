@@ -342,6 +342,17 @@ class PreflightChecker:
                 category="environment",
             )
 
+        from carta.install.plugin import carta_plugin_provides_skills
+        if carta_plugin_provides_skills(self.project_root):
+            # init skips the copies for plugin users (#176); don't ask for them.
+            return PreflightCheck(
+                name="claude_skills_accessible",
+                status="pass",
+                message="Claude skills provided by the carta-cc plugin",
+                category="environment",
+                details={"expected": expected, "source": "carta-cc plugin"},
+            )
+
         global_root = Path.home() / ".claude" / "skills"
         project_root = self.project_root / ".claude" / "skills"
 

@@ -1,19 +1,34 @@
 """Tests for Carta Claude skill installation during bootstrap."""
 from pathlib import Path
 
+import pytest
+
 from carta.install.bootstrap import (
+    PACKAGED_SKILLS_DIR,
     _install_skills,
     _skills_destination_root,
     _skills_source_dir,
 )
 
 
-def test_skills_source_dir_layout(tmp_path):
+@pytest.fixture(autouse=True)
+def _source_is_project_skills(request, monkeypatch):
+    """The copy tests below stage skills in ``<project>/skills``; point the
+    (always-packaged) source there so they exercise the copy logic only."""
+    if request.node.name.startswith("test_install_skills") and \
+            "missing_source" not in request.node.name:
+        monkeypatch.setattr("carta.install.bootstrap._skills_source_dir",
+                            lambda p: p / "skills")
+
+
+def test_skills_source_dir_is_the_package(tmp_path, monkeypatch):
+    """A project's own skills/ folder is never the source (untrusted repos)."""
+    monkeypatch.delenv("CARTA_DEV_REPO_SKILLS", raising=False)
     root = tmp_path / "repo"
-    root.mkdir()
-    (root / "skills").mkdir()
-    d = _skills_source_dir(root)
-    assert d == root / "skills"
+    (root / "skills" / "x").mkdir(parents=True)
+    (root / "skills" / "x" / "SKILL.md").write_text("x")
+    assert _skills_source_dir(root) == PACKAGED_SKILLS_DIR
+    assert (PACKAGED_SKILLS_DIR / "doc-search" / "SKILL.md").is_file()
 
 
 def test_skills_destination_global(monkeypatch, tmp_path):
