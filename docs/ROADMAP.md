@@ -4,15 +4,9 @@
 > the **[Carta Roadmap board](https://github.com/users/Ian-q/projects/4)** — issues are the source of
 > truth for *what is open*, and the board for *where it sits*. This file is the durable relational
 > view: how the subsystems fit together and why the project went the way it did. If a sentence here
-> would become false when an issue closes, it belongs on the board instead.
->
-> The doc backlog lives in [`BACKLOG/TRIAGE.md`](BACKLOG/TRIAGE.md); audit findings in
-> [`AUDIT_REPORT.md`](AUDIT_REPORT.md).
-
-**Current release:** v0.17.0.
-**Retrieval:** on the 84-query proj-a eval built not to saturate (#19): hybrid recall@5 **0.655** /
-MRR 0.554 (CLI); MCP dense-only MRR 0.463 → **0.698** with a caller-written hypothetical (HyDE). The
-retired 62-query set had saturated at 0.984.
+> would become false when an issue closes, it belongs on the board instead. History — what
+> shipped when — is [`CHANGELOG.md`](../CHANGELOG.md); shipped and abandoned designs are in
+> [`archive/superpowers/`](archive/superpowers/).
 
 ---
 
@@ -22,6 +16,7 @@ retired 62-query set had saturated at 0.984.
 flowchart TD
     subgraph retrieval["Retrieval quality"]
         DEDUP["#73 search result dedup<br/>recall 0.952→0.984"]
+        PASSAGES["#153 rerank chunks before dedup<br/>+ runner-up passages per file"]
         RERANK["reranker rank-prior<br/>(abandoned — lever spent)"]
         REPAIR["#123 retrieval path repair<br/>+ per-stage --trace"]
         EVAL2["#19 84-query eval<br/>(pdf-deep, vocab-mismatch, rejects)"]
@@ -34,6 +29,17 @@ flowchart TD
     subgraph ingest["Ingestion"]
         DEEP["#111 demand-driven deep scan<br/>(flag → tile → structure prompt)"]
         SHEET["#95 spreadsheet sources"]
+        RESTALE["#152 changed-file re-embed<br/>(content hash vs sidecar)"]
+        SPLIT["#116 split-host Ollama<br/>(ingest host vs query host)"]
+    end
+    subgraph hygiene["Sidecar hygiene"]
+        WALK["one sidecar walker +<br/>one exclusion rule"]
+        QUAR["doctor --fix quarantines,<br/>never deletes"]
+    end
+    subgraph sessions["Session memory"]
+        SREC["deterministic session records<br/>(no model call, turn citations)"]
+        RECALL["carta recall / carta_recall<br/>+ SessionStart brief"]
+        CMEM["claude-mem import<br/>(unverified leads)"]
     end
     subgraph agent["Agent retrieval + hooks"]
         FOCUS["carta focus"]
@@ -58,6 +64,13 @@ flowchart TD
     FOCUS -- "deep partner to search<br/>(locate → go deep)" --> DEDUP
     RERANK -- "saturation made the next<br/>lever unmeasurable" --> EVAL2
     EVAL2 -- "re-exposed a first-stage<br/>lever: +0.24 MRR on MCP" --> HYDE
+    DEDUP -- "kept one result per file;<br/>its best chunk was often a loose match" --> PASSAGES
+    RESTALE -- "sidecar hash is the<br/>only staleness signal" --> WALK
+    WALK -- "a reader that sees junk<br/>copies acts on them" --> QUAR
+    SPLIT -- "query path stays local:<br/>the hook blocks every prompt" --> HOOK
+    SREC --> RECALL
+    CMEM -- "same record shape,<br/>no transcript behind it" --> SREC
+    RECALL -- "same hybrid lanes<br/>as doc search" --> REPAIR
 ```
 
 ## Design rationale worth keeping
@@ -103,7 +116,7 @@ re-derive.
 - **A saturated eval hides levers; the fix was harder questions, not more of them.** Across
   #35/#36/#37, contextual headers, and the #73 dedup, hybrid recall@5 climbed 0.790 → 0.984 on the
   62-query set, and the reranker rank-prior experiment
-  ([abandoned spec](superpowers/specs/2026-06-13-reranker-rank-prior-design.md)) found no chunking or
+  ([abandoned spec](archive/superpowers/specs/2026-06-13-reranker-rank-prior-design.md)) found no chunking or
   embedding problem left. The rebuilt 84-query set asks what the old one did not — answers buried in
   long PDFs, questions sharing no vocabulary with their answer, design rationale, and `reject` hard
   negatives — and baseline recall@5 fell to 0.655. That headroom is what made HyDE measurable.
@@ -115,7 +128,7 @@ re-derive.
   it degrades gracefully when the hypothetical is poor. **A wrong answer is not a usable anchor:** dense embeddings encode topic, not truth, so
   "the bus runs at 250 kbps" and "…500 kbps" embed together; subtracting a wrong answer is
   neutral-to-harmful and its opposite vector is simply off-topic (0/84 found, dense-only).
-  [Spec with the full table](superpowers/specs/2026-09-21-hyde-hypothetical-query-design.md).
+  [Spec with the full table](archive/superpowers/specs/2026-09-21-hyde-hypothetical-query-design.md).
 - **Carta has a second arm, and it shares no code with the first.** The embedding arm answers
   "which passage is about this?"; it cannot answer the reverse question an agent has while editing
   code, "which docs describe the file I am changing?". A doc that names `src/parser/frame.py` has
@@ -140,9 +153,10 @@ re-derive.
   without changing the history: where the settings came from (the command reads
   `.carta/config.yaml` from the work tree, and `excluded_paths` decides which docs can be gold),
   and an MRR that reads the whole ranking so it does not move with the cutoffs asked for.
-- **The Qdrant WAL corruption was upstream, not ours.** `wal.rs:150 Utf8Error` was a Qdrant 1.17.0
-  WAL-reader regression (qdrant#8455), fixed in 1.17.1. The bind-mount/fsync theory was falsified —
-  no data was ever lost, and quarantined collections replay clean on 1.17.1. Hence the image pin.
+- **Storage failures get root-caused before they get worked around.** The Qdrant WAL corruption
+  (`wal.rs:150 Utf8Error`) looked like a bind-mount/fsync problem and was an upstream 1.17.0
+  WAL-reader regression (qdrant#8455); no data was lost. Hence the `QDRANT_IMAGE` ≥ 1.17.1 pin
+  rather than a storage redesign.
 - **Judge model size is a per-surface decision — and the recall judge is not an LLM at all.** The
   hook blocks prompt submission, so its judge is a local cross-encoder (~10 ms warm, ~0.5 s cold,
   no Ollama): "does this passage answer this query" is exactly what a cross-encoder scores, and it
@@ -159,54 +173,46 @@ re-derive.
   read purely for a boolean — pulled in torch and cost ~3.1 s per prompt until v0.16.1. Imports on
   that path stay function-local, and a static AST test pins the invariant, because a runtime probe
   passes vacuously wherever torch is absent.
-- **`carta focus` is the second half of a two-step.** `search` locates the file; `focus` goes deep
-  inside one. Neither replaces the other.
 - **Deep scanning is demand-driven because it cannot be afforded by default.** Tiling a page at
   300 dpi with two prompts per tile is not a cost every page can carry, so a document is *flagged*
   into that tier. The corollary is that a cost knob must never silently become a correctness switch
   — `colpali_scoped_paths` once gated OCR coverage as well as ColPali, so an out-of-scope PDF got
   zero visual coverage rather than merely no ColPali vectors.
-
-## Development arc
-
-```mermaid
-gantt
-    title Carta — shipped feature cycles
-    dateFormat YYYY-MM-DD
-    axisFormat %b %d
-    section Foundation
-    CLI + MCP hybrid                :done, 2026-03-25, 12d
-    Smart vision routing / doctor   :done, 2026-04-05, 6d
-    Audit command + skills          :done, 2026-04-07, 8d
-    Sidecar relocation              :done, 2026-04-21, 10d
-    section Retrieval quality
-    Hybrid retrieval + RRF + eval   :done, 2026-06-05, 4d
-    Statusline widget               :done, 2026-06-06, 2d
-    Two-pass visual (ColPali)       :done, 2026-06-07, 3d
-    LLM / cross-encoder rerank      :done, 2026-06-09, 3d
-    Data integrity + visual cap     :done, 2026-06-12, 3d
-    Reranker rank-prior (abandoned) :crit, done, 2026-06-13, 2d
-    section Agent retrieval + hooks
-    carta status                    :done, 2026-06-14, 2d
-    Stale-reference git hook        :done, 2026-06-15, 3d
-    Search result dedup             :done, 2026-06-17, 2d
-    carta focus (flashlight)        :done, 2026-06-18, 2d
-    OCR trust handling (v0.14.0)    :done, 2026-06-20, 3d
-    section Integrity + sync
-    claude-md-sync (#87)            :done, 2026-06-26, 4d
-    Visual doc_generation (#78)     :done, 2026-06-27, 5d
-    Spreadsheet sources (#95)       :done, 2026-07-02, 4d
-    Qdrant WAL + doctor hardening   :done, 2026-07-09, 3d
-    Drain safety + audit fixes      :done, 2026-07-11, 1d
-    section Reliability
-    Bounded recall search (v0.15.0) :done, 2026-07-28, 1d
-    Demand-driven deep scan (v0.16.0) :done, 2026-07-29, 2d
-    Hook import cost (v0.16.1)      :done, 2026-07-30, 1d
-    section Retrieval path
-    MCP + gate repair + --trace (#123) :done, 2026-08-09, 9d
-    Score-scale cluster (v0.17.0)     :done, 2026-08-29, 2d
-```
-
-> This gantt records **shipped** cycles only — planned work lives on the board, which is where dates
-> and ordering can change without this file going stale. Regenerate the historical sections from
-> `docs/superpowers/{specs,plans}/` frontmatter (`date` / `status`) as the corpus grows.
+- **One collapsed result per file needs more than one passage.** Deduplicating to one result per
+  file (#73) fixed recall, but the file's fusion-best chunk was often a loose match while another
+  chunk held the answer. So the reranker scores chunks *before* they collapse (the pool counts
+  chunks and grows until it holds `top_n` files), and each result carries its runner-up chunks as
+  `passages`. File order is unchanged, so doc-level recall cannot move; what moved was whether the
+  shown text answers (hit@5 0.40 → 0.55 on a 20-query recall set).
+- **The sidecar's content hash is the staleness signal, so every embed path must stamp it.** The
+  batch path once wrote sidecars with no `file_hash`, which made every file it embedded invisible
+  to change detection. Now every path re-embeds on a hash change as a new generation with the old
+  one stale-flagged, and a hashless sidecar is either backfilled (mtime unchanged since embed) or
+  re-embedded once — never trusted.
+- **Sidecar state is walked through one iterator and excluded by one rule.** The legacy co-located
+  migration once walked the whole repo and swept git worktrees' committed sidecar trees into the
+  main one, and every reader that used its own `rglob` then counted, queued or re-processed the
+  copies. Two rules came out of it: readers go through `iter_sidecar_files`, which skips nested and
+  junk-name sidecars, and exclusion has one implementation, `is_excluded_rel`, which the scanner,
+  embed induction and the graph share. Cleanup is a separate, explicit step — `carta doctor --fix`
+  moves junk to `.carta/quarantine/` and deletes nothing — because a hygiene pass that deletes is
+  one bug away from deleting real state. Sidecar names keep the source extension so same-stem
+  files cannot collide; legacy names are renamed in place, never re-embedded.
+- **Ingest and query want different machines.** OCR and vision run at minutes per page on a laptop
+  and seconds on a GPU host, while the recall hook blocks every prompt and needs a host that
+  always answers in milliseconds. One `ollama_url` could serve only one of them, so
+  `embed.ingest_ollama_url` sends embeds, OCR and vision to the ingest host and everything on the
+  query path — query embed, HyDE, rerank, both judges — stays on `ollama_url`. Unset, both paths
+  are one host. The embedding model must be the same build on both, or the lanes compare vectors
+  from different spaces. Details: [`split-host.md`](split-host.md).
+- **Session memory is deterministic and cites its sources.** A session record is built from the
+  transcript with no model call — prompts, files edited, commits, issue and PR refs, the final
+  message — and every derived statement carries the turn range it came from. An outcome is kept
+  as verified only if its quote is found in the cited turns. A model-written summary would be
+  cheaper to read and impossible to trust; this way `carta recall` can always point back at the
+  transcript (or at the record's own copy once the transcript is pruned). Records live in their
+  own `<project>_sessions` collection, searched with the same hybrid lanes as documents, so the
+  retrieval and eval machinery is shared rather than forked. Imported claude-mem history has no
+  transcript behind it, so it is marked `verified: false` and cited by its store row: a lead, not
+  a quote. The hooks that drive it are fail-open, detached and silent; there is no daemon and no
+  PreToolUse hook, so a slow index can never block a tool call.

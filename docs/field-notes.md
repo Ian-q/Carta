@@ -90,11 +90,12 @@ carta embed --visual      # needed for the VISUAL count mismatches — requires 
 
 ## Known quirks found dogfooding (tracked issues)
 
-- **Judge latency on a 64K-`num_ctx` host** — [#86]. The judge logic is correct; the host's
-  Ollama is the bottleneck. `judge_errors` makes it visible, never a silent false "in sync".
-- **Slug collisions** — [#89]. `slug_from_filename` drops the extension and ignores the
-  directory, so `foo.md`/`foo.pdf` and `dir1/foo.md`/`dir2/foo.md` collide. Not fixed by
-  `--repair`.
+- **Judge latency on a 64K-`num_ctx` host** — [#86] (closed). The judge logic is correct; the
+  host's Ollama was the bottleneck. `judge_errors` makes it visible, never a silent false "in sync".
+- **Same-stem sidecar collisions** — [#89] (closed). Sidecar names used to drop the source
+  extension, so `foo.md` and `foo.pdf` shared one sidecar and the second was never inducted.
+  Names now keep the extension; legacy names are renamed in place by `carta embed` and
+  `carta doctor --fix`, and ambiguous ones are listed by `carta doctor`.
 
 [#86]: https://github.com/Ian-q/Carta/issues/86
 [#89]: https://github.com/Ian-q/Carta/issues/89

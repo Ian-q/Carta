@@ -2,7 +2,7 @@
 
 Agents mark a document high-priority via `carta flag`; the visual drain
 processes flagged files first and applies the deep extraction tier.
-Design: docs/superpowers/specs/2026-07-29-demand-driven-deep-scan-design.md
+Design: docs/archive/superpowers/specs/2026-07-29-demand-driven-deep-scan-design.md
 """
 from datetime import datetime, timezone
 from pathlib import Path

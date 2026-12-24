@@ -3,7 +3,7 @@
 Notes are knowledge artifacts: content-named files in the user's docs tree
 (docs/quirks/, docs/notes/ by default), plain markdown with generic frontmatter,
 useful with or without Carta. See the repo footprint policy in
-docs/superpowers/specs/2026-06-10-note-capture-design.md.
+docs/archive/superpowers/specs/2026-06-10-note-capture-design.md.
 """
 from __future__ import annotations
 

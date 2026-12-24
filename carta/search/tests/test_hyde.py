@@ -1,4 +1,4 @@
-"""HyDE blend + hypothetical embed (spec: docs/superpowers/specs/2026-09-21-hyde-hypothetical-query-design.md)."""
+"""HyDE blend + hypothetical embed (spec: docs/archive/superpowers/specs/2026-09-21-hyde-hypothetical-query-design.md)."""
 import math
 
 import pytest

@@ -8,10 +8,10 @@ cosine for relevance (see `_gate_zone`).
 
   top hit's dense cosine < low_threshold          → noise gate (silent exit)
   else top hit within agree_rank in BOTH lanes    → fast-path inject (no Ollama)
-  else                                            → Ollama judge with timeout;
+  else                                            → judge (cross-encoder by
+                                                     default, Ollama with
+                                                     judge_backend: ollama);
                                                      inject on yes, skip on no
-                                                     or timeout (HOOK-05: no
-                                                     injection on timeout)
 
 A top hit with no dense_score (sparse-only, or a producer that omits the field)
 can never be silenced — it goes to the judge.

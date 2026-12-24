@@ -1931,8 +1931,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Do not install Carta skills to ~/.claude/skills or .claude/skills",
     )
-    sub.add_parser("scan")
-    embed_p = sub.add_parser("embed")
+    sub.add_parser("scan", help="Structural doc scan to .carta/scan-results.json (no LLM)")
+    embed_p = sub.add_parser("embed", help="Embed pending and changed documents into Qdrant")
     embed_p.add_argument(
         "files",
         nargs="*",

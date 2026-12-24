@@ -1,116 +1,36 @@
 # Agent Guidelines for Carta
 
-## Build / Test / Lint Commands
+**[`CLAUDE.md`](CLAUDE.md) is the single source of truth** for this repo: the CLI and MCP tables
+("Carta surface — authoritative reference"), the recall-hook gate, sidecar rules, the module map,
+code conventions and the development workflow. Read it first; this file only adds what agents
+that read `AGENTS.md` (Codex, opencode, …) need on top. Session state and open threads are in
+[`docs/HANDOFF.md`](docs/HANDOFF.md).
+
+## Build / Test
 
 ```bash
-# Install package in development mode
-pip install -e ".[dev]"
+# Dev install (Python 3.11+)
+uv venv -p 3.12 .venv && uv pip install -p .venv/bin/python -e '.[dev]'
+# or: pip install -e ".[dev]"
 
-# Run all tests
-pytest
-
-# Run a single test file
-pytest carta/tests/test_config.py
-
-# Run a single test
-pytest carta/tests/test_config.py::test_load_valid_config
-
-# Run with verbose output
-pytest -v
-
-# Run with coverage (if pytest-cov installed)
-pytest --cov=carta
-
-# Build package
-python -m build
-
-# Install locally
-pip install -e .
-
-# No linting tools configured - follow PEP 8 organically
+pytest                                     # full suite (CI: 3.11–3.14 + wheel smoke)
+pytest carta/tests/test_config.py          # one file
+pytest carta/tests/test_config.py::test_load_valid_config   # one test
+python -m build                            # sdist + wheel
 ```
 
-## Project Structure
+No linter is configured; follow PEP 8 and the conventions in CLAUDE.md. Tests live in
+`carta/tests/` and `carta/*/tests/`; shared fixtures are in the root `conftest.py`.
 
-- Python 3.11+ semantic memory sidecar for Claude Code (Qdrant vectors, Ollama embeddings)
-- **CLI** (`carta <cmd>`, or `python -m carta <cmd>`): `init`, `scan`, `embed` (`--visual` / `--repair`), `search` (`--trace`), `focus`, `audit`, `doctor`, `eval`, `remember`, `status`, `statusline`, `export`, `import`, `update`
-- **MCP** (`carta-mcp`, stdio): `carta_search`, `carta_focus`, `carta_embed`, `carta_scan`, `carta_remember`
-- **Hook** (`carta-hook` + `carta/hooks/*.sh`): pre-prompt proactive recall, three-zone gate on the top hit — dense cosine below `low_threshold`→silent, else both lanes within `agree_rank`→inject, else→Ollama judge (legacy cosine thresholds still apply to non-hybrid collections); fail-open. Traces to `~/.carta/traces/<project>/`
-- **Modules** (`carta/`): `embed/` `search/` `scanner/` `audit/` `eval/` `vision/` `mcp/` `hook/` `memory/` `install/` `update/` `ui/`
-- Tests in `carta/tests/` and `carta/*/tests/`
-- **Which command?** `carta scan` / `/doc-audit` = doc structure; `carta audit` / `carta doctor` = embed-data integrity & environment; `carta eval` = retrieval quality (see the "Which audit command?" table in README)
+Drift tests that fail when docs and code disagree: `carta/tests/test_docs_surface.py` (every
+CLI subcommand and MCP tool/parameter is in CLAUDE.md's tables),
+`carta/tests/test_skill_sets_in_sync.py` (`skills/` = `carta/skills/`), and the hook-script
+sync test (`hooks/scripts/` = `carta/hooks/`). When you add a subcommand, MCP tool or
+parameter, add it to CLAUDE.md in the same change.
 
-## Code Style Guidelines
+## Test isolation
 
-### Naming
-- **Modules**: snake_case (`cli.py`, `embed.py`, `pipeline.py`)
-- **Tests**: `test_*.py` (pytest convention)
-- **Functions**: snake_case, verb-based (`run_embed()`, `chunk_text()`)
-- **Private**: leading underscore (`_acquire_lock()`, `_deep_merge()`)
-- **Constants**: UPPERCASE (`VECTOR_DIM`, `DEFAULTS`)
-- **Type hints**: used on all function params and returns
-
-### Imports
-Organize in three sections with blank lines between:
-1. stdlib (`argparse`, `pathlib`, `typing`)
-2. third-party (`yaml`, `pytest`)
-3. local (`from carta.config import ...`)
-
-Use absolute imports from package root. Avoid relative imports.
-
-### Formatting
-- 4-space indentation
-- Line length: ~100 chars (not strictly enforced)
-- Python 3.11+ syntax (walrus operator acceptable)
-- Path objects for file paths, not strings
-
-### Error Handling
-- Custom `ConfigError` for config issues
-- Catch specific exceptions before generic ones
-- `sys.exit(0)` for success, `sys.exit(1)` for errors
-- `sys.exit(128 + signum)` for signal handlers
-- Print errors to `sys.stderr`
-- File ops use `missing_ok=True` for idempotency
-
-### Logging
-- Status to stdout: `print(f"Embedded: {summary['embedded']}")`
-- Errors to stderr: `print(f"Error: {e}", file=sys.stderr)`
-- Flush long operations: `print("...", flush=True)`
-- No `logging` module used - direct print statements
-
-### Functions
-- Prefer explicit parameters over `**kwargs`
-- Config dict passed as parameter, not globals
-- Return early to reduce nesting
-- Multiple returns acceptable (`None` on failure, data on success)
-
-### Docstrings
-- Public functions have docstrings explaining purpose, args, return
-- Use natural language, not strict Google/NumPy format
-- Type hints in signature preferred over docstring annotations
-
-## Testing Patterns
-
-```python
-# Use fixtures from conftest.py
-@pytest.fixture
-def minimal_cfg():
-    return {"project_name": "test", ...}
-
-# Test structure: arrange, act, assert
-def test_feature(tmp_path):
-    # tmp_path is pytest built-in fixture
-    cfg_path = tmp_path / "config.yaml"
-    cfg_path.write_text(yaml.dump(MINIMAL_CONFIG))
-    result = function_under_test(cfg_path)
-    assert result == expected
-
-# ConfigError testing
-with pytest.raises(ConfigError, match="field_name"):
-    load_config(bad_path)
-```
-
-### Isolation (root `conftest.py`, #186)
+The root `conftest.py` (#186) applies these to every test:
 
 Every test runs with:
 
@@ -127,22 +47,9 @@ Every test runs with:
   wall-clock durations: block the slow side on an event, use a fake clock, or bound
   the test with a timeout marker.
 
-## Architecture Notes
-
-- CLI (`carta/cli.py`): `build_parser()` defines every subcommand; `main()` dispatches through the `COMMANDS` table to the `cmd_*` handlers
-- Config loaded via `find_config()` → `load_config()`
-- Embed run: `carta/embed/orchestrator.py` drives discovery, the per-file embed (`carta/embed/file_embed.py`) and sidecar updates; `carta embed --visual` is `carta/embed/visual_drain.py`. Search is `carta/search/search.py` (`run_search`) and `carta/search/focus.py` (`run_focus`). `carta/embed/pipeline.py` only re-exports these for old imports
-- Qdrant clients come from `carta/qdrant.py::make_client`
-- Sidecar files: `.carta/sidecars/<source-path-relative-to-repo>.embed-meta.yaml` track embedding status (mirror the source tree — not colocated; the name keeps the extension, e.g. `docs/foo.md.embed-meta.yaml`; older extension-stripped names still read and are renamed by `carta embed`)
-- Lock file: `.carta/embed.lock` for concurrency control
-- Collections named: `{project_name}_{type}` (e.g., `myproject_doc`)
-
-## Key Files
-
-- `carta/cli.py` - CLI entry point and commands
-- `carta/config.py` - Config loading, validation, defaults
-- `carta/conftest.py` - Shared test fixtures
-- `pyproject.toml` - Package metadata, dependencies, entry points
+Never let a test reach a real model: patch `carta.search.rerank.score_pairs` for judge tests;
+the BM25 encoder is faked by `offline_bm25` (`CARTA_REAL_MODEL_TESTS=1` runs the real one).
+`carta/embed/pipeline.py` only re-exports: patch names where they are looked up.
 
 ## Visual Embedding (ColPali) — Agent Guidance
 

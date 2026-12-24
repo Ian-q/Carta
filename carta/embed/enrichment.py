@@ -2,7 +2,7 @@
 
 Canonical location is per-project config (embed.enrichment.repo_visible);
 the mechanism is Carta's. Staleness is tracked against the SOURCE file hash.
-Design: docs/superpowers/specs/2026-07-29-demand-driven-deep-scan-design.md
+Design: docs/archive/superpowers/specs/2026-07-29-demand-driven-deep-scan-design.md
 """
 import sys
 from pathlib import Path
