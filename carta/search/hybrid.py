@@ -21,7 +21,7 @@ from carta.embed.sparse import embed_sparse_query
 
 
 # Qdrant's server-side RRF uses k=2. Client-side fusion starts here to preserve
-# ordering exactly; see docs/superpowers/specs/2026-08-09-retrieval-path-repair-
+# ordering exactly; see docs/archive/superpowers/specs/2026-08-09-retrieval-path-repair-
 # and-tracing-design.md Component 2.
 QDRANT_RRF_K = 2
 

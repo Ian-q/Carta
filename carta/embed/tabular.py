@@ -6,7 +6,7 @@ targets). Numeric columns contribute a header + range summary only, never cell
 values. The full rendering (including numeric-only sheet stubs) doubles as the
 companion-note transparency artifact under .carta/companions/.
 
-Design: docs/superpowers/specs/2026-07-02-spreadsheet-companion-notes-design.md
+Design: docs/archive/superpowers/specs/2026-07-02-spreadsheet-companion-notes-design.md
 """
 from __future__ import annotations
 

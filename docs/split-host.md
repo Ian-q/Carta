@@ -12,9 +12,10 @@ A split-host setup puts each kind of work on the machine that suits it:
 |---|---|---|
 | Vector store | GPU host, or any always-on box | `qdrant_url` |
 | Document embeds, OCR, vision (`carta embed`) | GPU host | `embed.ingest_ollama_url` |
-| Query embed, HyDE, LLM rerank, recall-hook judge, stale-scan judge | this machine | `embed.ollama_url` |
+| Query embed, HyDE, LLM rerank, long-prompt shortening in the recall hook, the recall-hook judge when `judge_backend: ollama`, stale-scan judge | this machine | `embed.ollama_url` |
 
-The hostnames below are placeholders.
+The recall hook's default judge is a cross-encoder that runs inside the hook process (fastembed),
+so it uses no Ollama host at all. The hostnames below are placeholders.
 
 ## Configure
 

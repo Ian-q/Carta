@@ -25,15 +25,19 @@ modules:
 # Root directory to scan for markdown documents
 docs_root: docs/
 
-# Directories / globs to skip during scanning
+# Directories / globs to skip during scanning, embedding and the graph. A list you set
+# REPLACES this one (lists are not merged), so copy all of it and add your own entries.
 excluded_paths:
   - node_modules/
   - .venv/
   - "*.tmp"
   - .planning/
   - .worktrees/
+  - .claude/worktrees/
   - .carta/
   - .pio/
+  - build/
+  - temp/
 
 # Days before a document with a last_reviewed date is flagged stale
 stale_threshold_days: 30
@@ -55,7 +59,9 @@ anchor_docs: []
 
 # Search settings
 search:
-  top_n: 5                    # results returned by semantic search
+  top_n: 5                    # results returned by semantic search (one per file)
+  dedupe_results: true        # collapse to one result per file
+  passages_per_result: 3      # chunks per result: the best as `excerpt`, the rest as `passages`
   hybrid:
     enabled: true             # BM25 + dense fusion (RRF)
     bm25_model: Qdrant/bm25
@@ -66,7 +72,8 @@ search:
     model: BAAI/bge-reranker-base
     llm_model: qwen3.5:0.8b   # used when backend=llm
     llm_timeout_s: 20
-    candidate_pool: 30        # docs fetched before reranking (~40 suits the llm backend)
+    candidate_pool: 30        # chunks fed to the reranker (grows until it holds top_n files)
+    before_dedupe: true       # rerank chunks, then collapse per file; false = collapse first
 
 # Document embedding and vectorization settings
 embed:
@@ -84,12 +91,13 @@ embed:
   max_generations: 2                       # version_history entries kept per re-embedded file
   stale_alert_threshold: 0.30              # warn when this fraction of files is still stale after embed
 
-# Proactive recall (carta-hook): three-zone relevance gate
-#   score > high_threshold  -> inject immediately (no judge call)
-#   score < low_threshold   -> silent (no injection)
-#   in between (gray zone)  -> the judge decides
-# On the hybrid path the gate reads the dense lane's raw cosine for relevance and the
-# lane RANKS for agreement; low_threshold and agree_rank below are calibrated (#118).
+# Proactive recall (carta-hook): three-zone gate on the top hit (hybrid collections)
+#   dense cosine < low_threshold            -> silent (the only route to silent)
+#   rank within agree_rank in BOTH lanes    -> inject, no judge call
+#   otherwise                               -> the judge decides (inject on yes)
+# If the judge times out or errors, the hit injects only when its cosine > high_threshold.
+# Plain-cosine (non-hybrid) collections use the legacy low/high gate instead.
+# Full description: the "Hook" section of Carta's CLAUDE.md.
 proactive_recall:
   high_threshold: 0.85
   low_threshold: 0.65        # under the weakest relevant top hit, above the no-answer band
