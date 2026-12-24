@@ -12,13 +12,26 @@ from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from carta.graph.limits import MAX_GLOB_LENGTH, MAX_SUFFIX_DEPTH
 
-# The same list as carta.scanner.scanner._ALWAYS_EXCLUDED_DIRS. It is repeated
-# here because importing the scanner loads the whole vector stack, which this
-# package must never do; test_paths.py pins the two to stay equal.
+# The single always-excluded dir list. It lives here, not in the scanner, because
+# importing the scanner loads the whole vector stack, which this package must
+# never do; carta.scanner.scanner._ALWAYS_EXCLUDED_DIRS is an alias of it.
+# ``.worktrees/`` and ``.claude/worktrees/`` hold full-repo git worktree copies.
 ALWAYS_EXCLUDED_DIRS = (
-    ".claude/worktrees/", "build/", "dist/", "temp/", "tmp/",
+    ".claude/worktrees/", ".worktrees/", "build/", "dist/", "temp/", "tmp/",
     "node_modules/", ".venv/", "venv/", ".pixi/", "site-packages/", ".tox/",
 )
+
+# Basename globs that are never a doc, whatever the config says (a config's
+# excluded_paths replaces the defaults wholesale, so these cannot live there):
+# Office owner/lock files (``~$book.xlsx``), LibreOffice locks, AppleDouble
+# resource forks (``._scan.pdf``) and OS folder metadata. An Office lock file
+# has an embeddable suffix and fails extraction ("File is not a zip file").
+ALWAYS_EXCLUDED_NAMES = ("~$*", ".~lock*", "._*", ".DS_Store", "Thumbs.db")
+
+
+def is_junk_name(name: str) -> bool:
+    """True when a file's basename matches an always-excluded junk pattern."""
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in ALWAYS_EXCLUDED_NAMES)
 
 # Never part of the path set, in git mode or in the walk fallback: git's own
 # directory, and Carta's (the edge store and runtime files live there, and
@@ -257,11 +270,16 @@ def expand_braces(text: str, limit: int = 16) -> Optional[List[str]]:
 def is_excluded_rel(rel: str, excluded_paths: Sequence[str]) -> bool:
     """True when a repo-relative path is excluded as a doc source.
 
-    Same semantics as the scanner's ``is_excluded``: a pattern ending in ``/``
-    matches that directory anywhere in the path; any other pattern is a glob
-    tried against the basename and against the whole path.
+    The one exclusion rule: the scanner's ``is_excluded`` and embed induction
+    both delegate here. A pattern ending in ``/`` matches that directory
+    anywhere in the path; any other pattern is a glob tried (case-sensitively)
+    against the basename and against the whole path. ``ALWAYS_EXCLUDED_DIRS``
+    and the junk basenames in ``ALWAYS_EXCLUDED_NAMES`` apply whatever the
+    config says.
     """
     name = rel.rsplit("/", 1)[-1]
+    if is_junk_name(name):
+        return True
     for pattern in (*ALWAYS_EXCLUDED_DIRS, *excluded_paths):
         if pattern.endswith("/"):
             if rel.startswith(pattern) or ("/" + pattern.rstrip("/") + "/" in "/" + rel):
