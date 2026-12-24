@@ -207,6 +207,21 @@ def cmd_embed(args):
             f"{summary['pages_failed']} failed, across {summary['files']} file(s).",
             flush=True,
         )
+        missing = summary.get("files_missing") or []
+        if missing:
+            print(
+                f"  skipped {len(missing)} file(s) whose source is missing; "
+                f"`carta doctor` lists their sidecars (its --fix quarantines them, "
+                f"alongside its environment fixes).",
+                flush=True,
+            )
+        timed_out = summary.get("pages_timed_out") or []
+        if timed_out:
+            print(
+                f"  {len(timed_out)} page(s) timed out (embed.visual_timeout_s) and "
+                f"stay pending for the next run.",
+                flush=True,
+            )
         n_desc = summary.get("descriptions_failed", 0)
         if n_desc:
             print(
@@ -622,18 +637,23 @@ def cmd_statusline(args):
 
 
 def _doctor_sidecar_hygiene(repo_root: Path, fix: bool, quiet: bool) -> dict:
-    """Report (and with ``fix``, quarantine) nested/junk sidecars under .carta/sidecars/.
+    """Report (and with ``fix``, quarantine) junk and orphan sidecars under .carta/sidecars/.
 
     Nested junk is a sidecar whose path under ``.carta/sidecars/`` has a
     ``.carta`` segment (a git worktree's sidecar tree swept in by the old
     migration); junk-name sidecars belong to ``~$*`` / ``._*`` style files.
-    Every reader already ignores both. Dry unless ``fix``: then they are MOVED to
-    ``.carta/quarantine/<timestamp>/`` keeping their paths, never deleted.
-    Returns the ``sidecar_hygiene`` JSON field.
+    Every reader already ignores both. Orphan sidecars (#173) are canonical
+    sidecars whose source file is gone (deleted, or not checked out on this
+    branch); the visual drain skips them. Dry unless ``fix``: then all of them
+    are MOVED to ``.carta/quarantine/<timestamp>/`` keeping their paths, never
+    deleted. Qdrant points are not touched (`carta embed --repair` purges
+    orphaned ``_visual`` points). Returns the ``sidecar_hygiene`` JSON field.
     """
+    from carta.embed.induct import iter_canonical_sidecars
     from carta.embed.sidecar_walk import find_junk_sidecars, quarantine_sidecars
 
     out = {"nested_junk": 0, "junk_name": 0, "samples": [],
+           "orphaned": 0, "orphan_samples": [],
            "quarantine_dir": None, "quarantined": []}
     try:
         junk = find_junk_sidecars(repo_root)
@@ -641,6 +661,13 @@ def _doctor_sidecar_hygiene(repo_root: Path, fix: bool, quiet: bool) -> dict:
         out["nested_junk"] = len(junk["nested"])
         out["junk_name"] = len(junk["junk_name"])
         out["samples"] = [p.relative_to(repo_root).as_posix() for p in paths[:5]]
+        orphans = [(sc_path, data["current_path"])
+                   for sc_path, data in iter_canonical_sidecars(repo_root)
+                   if not (repo_root / data["current_path"]).exists()]
+        out["orphaned"] = len(orphans)
+        out["orphan_samples"] = [
+            {"sidecar": sc_path.relative_to(repo_root).as_posix(), "source": src}
+            for sc_path, src in orphans[:5]]
         if not quiet:
             print("\n🧹 Sidecar hygiene")
             if not paths:
@@ -656,8 +683,19 @@ def _doctor_sidecar_hygiene(repo_root: Path, fix: bool, quiet: bool) -> dict:
                 print(f"       {s}")
             if len(paths) > len(out["samples"]):
                 print(f"       … and {len(paths) - len(out['samples'])} more")
-        if paths and fix:
-            dest, moved = quarantine_sidecars(repo_root, paths)
+        if not quiet:
+            if not orphans:
+                print("  ✅ no orphan sidecars")
+            else:
+                print(f"  ⚠️  {len(orphans)} orphan sidecar(s) — the source file is missing "
+                      f"(the visual drain skips them; their Qdrant points are left in place)")
+                for o in out["orphan_samples"]:
+                    print(f"       {o['source']}  ({o['sidecar']})")
+                if len(orphans) > len(out["orphan_samples"]):
+                    print(f"       … and {len(orphans) - len(out['orphan_samples'])} more")
+        to_move = paths + [sc_path for sc_path, _src in orphans]
+        if to_move and fix:
+            dest, moved = quarantine_sidecars(repo_root, to_move)
             out["quarantine_dir"] = dest.relative_to(repo_root).as_posix()
             out["quarantined"] = [new.relative_to(repo_root).as_posix() for _old, new in moved]
             if not quiet:
@@ -666,9 +704,18 @@ def _doctor_sidecar_hygiene(repo_root: Path, fix: bool, quiet: bool) -> dict:
                     print(f"       {old.relative_to(repo_root).as_posix()}")
                 if len(moved) > 20:
                     print(f"       … and {len(moved) - 20} more")
-        elif paths and not quiet:
+                if orphans:
+                    print(f"     An orphan whose source is only absent on this branch can be "
+                          f"restored: move its sidecar back from {out['quarantine_dir']}/ to "
+                          f"the same path (otherwise its file is re-embedded and re-drained "
+                          f"from scratch when it returns).")
+        elif to_move and not quiet:
             print("  → run `carta doctor --fix` to move them to .carta/quarantine/ "
                   "(nothing is deleted)")
+            if orphans:
+                print("     (a source absent only because another branch is checked out "
+                      "comes back without its sidecar and is fully re-embedded; leave "
+                      "those, or restore them from the quarantine folder later)")
     except OSError as e:
         out["error"] = str(e)
         if not quiet:
@@ -759,7 +806,15 @@ def cmd_doctor(args):
                     if report["stuck_stale"]:
                         print(f"  ⚠️  {len(report['stuck_stale'])} sidecar(s) stuck 'stale' with unchanged files")
                     for fp, c in visual_mm.items():
-                        print(f"  ⚠️  visual count mismatch: {fp} (sidecar {c['sidecar']} vs qdrant {c['qdrant']})")
+                        detail = ""
+                        if c.get("missing_pages"):
+                            detail += f"; done but no point: pages {c['missing_pages']}"
+                        if c.get("extra_pages"):
+                            detail += f"; point but not queued/done: pages {c['extra_pages']}"
+                        if c.get("duplicate_points"):
+                            detail += (f"; {c['duplicate_points']} duplicate point(s) "
+                                       f"(legacy IDs or no page_num)")
+                        print(f"  ⚠️  visual count mismatch: {fp} (sidecar {c['sidecar']} vs qdrant {c['qdrant']}{detail})")
                     for fp in orphan_vis:
                         print(f"  ⚠️  orphaned visual points: {fp}")
                     # `--repair` fixes everything printed above (it re-embeds/purges

@@ -379,7 +379,9 @@ class TestVisualIntegrityScan:
         })
         report = scan_corpus_integrity(CFG, tmp_path, client=client)
         assert report["visual_count_mismatches"] == {
-            "docs/scan.pdf": {"sidecar": 3, "qdrant": 1}}
+            "docs/scan.pdf": {"sidecar": 3, "qdrant": 1,
+                              "missing_pages": [2, 3], "extra_pages": [],
+                              "duplicate_points": 0}}
 
     def test_visual_counts_match_is_clean(self, tmp_path):
         src = tmp_path / "docs" / "ok.pdf"
@@ -410,6 +412,96 @@ class TestVisualIntegrityScan:
         report = scan_corpus_integrity(CFG, tmp_path, client=_client_with_points([]))
         assert report["visual_count_mismatches"] == {}
         assert report["orphaned_visual_files"] == []
+
+    # -- #93: reconcile per page, not by bare counts -------------------------
+
+    def _pdf(self, tmp_path, rel):
+        src = tmp_path / rel
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_text("pdf bytes")
+
+    def test_requeued_pages_with_points_are_not_drift(self, tmp_path):
+        """Re-embed / `carta flag` / `--repair` move done pages back to pending
+        and leave their points to be overwritten in place by the re-drain:
+        sidecar done=0 vs qdrant N is bookkeeping, not drift (#93)."""
+        self._pdf(tmp_path, "docs/scan.pdf")
+        _write_visual_sidecar(tmp_path, "docs/scan.pdf", visual_done=[],
+                              visual_pending=[1, 2, 3])
+        client = _client_with_collections({
+            collection_name(CFG, "doc"): [],
+            collection_name(CFG, "visual"): [
+                _vpoint("docs/scan.pdf", p) for p in (1, 2, 3)],
+        })
+        report = scan_corpus_integrity(CFG, tmp_path, client=client)
+        assert report["visual_count_mismatches"] == {}
+
+    def test_partly_redrained_file_is_not_drift(self, tmp_path):
+        self._pdf(tmp_path, "docs/scan.pdf")
+        _write_visual_sidecar(tmp_path, "docs/scan.pdf", visual_done=[1],
+                              visual_pending=[2, 3])
+        client = _client_with_collections({
+            collection_name(CFG, "doc"): [],
+            collection_name(CFG, "visual"): [
+                _vpoint("docs/scan.pdf", p) for p in (1, 2, 3)],
+        })
+        report = scan_corpus_integrity(CFG, tmp_path, client=client)
+        assert report["visual_count_mismatches"] == {}
+
+    def test_points_for_untracked_pages_are_drift(self, tmp_path):
+        """A point for a page neither done nor pending is a real leftover."""
+        self._pdf(tmp_path, "docs/scan.pdf")
+        _write_visual_sidecar(tmp_path, "docs/scan.pdf", visual_done=[1])
+        client = _client_with_collections({
+            collection_name(CFG, "doc"): [],
+            collection_name(CFG, "visual"): [
+                _vpoint("docs/scan.pdf", 1), _vpoint("docs/scan.pdf", 7)],
+        })
+        report = scan_corpus_integrity(CFG, tmp_path, client=client)
+        assert report["visual_count_mismatches"] == {
+            "docs/scan.pdf": {"sidecar": 1, "qdrant": 2,
+                              "missing_pages": [], "extra_pages": [7],
+                              "duplicate_points": 0}}
+
+    def test_done_page_without_point_is_drift(self, tmp_path):
+        self._pdf(tmp_path, "docs/scan.pdf")
+        _write_visual_sidecar(tmp_path, "docs/scan.pdf", visual_done=[1, 2])
+        client = _client_with_collections({
+            collection_name(CFG, "doc"): [],
+            collection_name(CFG, "visual"): [_vpoint("docs/scan.pdf", 1)],
+        })
+        report = scan_corpus_integrity(CFG, tmp_path, client=client)
+        assert report["visual_count_mismatches"] == {
+            "docs/scan.pdf": {"sidecar": 2, "qdrant": 1,
+                              "missing_pages": [2], "extra_pages": [],
+                              "duplicate_points": 0}}
+
+    def test_duplicate_points_for_one_page_are_drift(self, tmp_path):
+        """Two points on one page (a legacy slug-keyed ID beside the stable one)."""
+        self._pdf(tmp_path, "docs/scan.pdf")
+        _write_visual_sidecar(tmp_path, "docs/scan.pdf", visual_done=[1])
+        client = _client_with_collections({
+            collection_name(CFG, "doc"): [],
+            collection_name(CFG, "visual"): [
+                _vpoint("docs/scan.pdf", 1), _vpoint("docs/scan.pdf", 1)],
+        })
+        report = scan_corpus_integrity(CFG, tmp_path, client=client)
+        assert report["visual_count_mismatches"] == {
+            "docs/scan.pdf": {"sidecar": 1, "qdrant": 2, "missing_pages": [],
+                              "extra_pages": [], "duplicate_points": 1}}
+
+    def test_out_of_colpali_scope_done_pages_expect_no_points(self, tmp_path):
+        """The drain skips ColPali outside colpali_scoped_paths, so done pages
+        there have no _visual point by design."""
+        self._pdf(tmp_path, "docs/reference/x.pdf")
+        _write_visual_sidecar(tmp_path, "docs/reference/x.pdf", visual_done=[1, 2])
+        cfg = {**CFG, "embed": {**(CFG.get("embed") or {}),
+                                "colpali_scoped_paths": ["docs/components/"]}}
+        client = _client_with_collections({
+            collection_name(cfg, "doc"): [],
+            collection_name(cfg, "visual"): [],
+        })
+        report = scan_corpus_integrity(cfg, tmp_path, client=client)
+        assert report["visual_count_mismatches"] == {}
 
 
 class TestStaleEnrichmentScan:

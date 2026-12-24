@@ -43,7 +43,7 @@ class FakeRouter:
             self._recorded[page_num] = self.failures.pop(page_num)
         return [dict(c) for c in self.outputs.get(page_num, [])]
 
-    def extract_page_deep(self, page, page_num):
+    def extract_page_deep(self, page, page_num, **kwargs):
         return self._route(page, page_num, None, None)
 
     def pop_failures(self, page_num):

@@ -149,7 +149,7 @@ def test_two_pass_visual_defaults():
     from carta.config import DEFAULTS
     e = DEFAULTS["embed"]
     assert e["two_pass_visual"] is True
-    assert e["visual_timeout_s"] == 3600
+    assert e["visual_timeout_s"] == 900
 
 
 def test_status_file_default_enabled():
