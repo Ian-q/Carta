@@ -11,6 +11,15 @@ from carta.install.bootstrap import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_home(tmp_path_factory, monkeypatch):
+    """Point HOME and Path.home() at a throwaway dir: run_bootstrap touches
+    ~/.claude/plugins and ~/.claude/skills, and no test may touch the real ones."""
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+
+
 def _mock_passing_preflight():
     """Return a context manager that mocks PreflightChecker with all passing results."""
     from carta.install.preflight import PreflightResult, PreflightCheck
