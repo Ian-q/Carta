@@ -128,7 +128,7 @@ class TestMigrateIsFenced:
         old = _sidecar(repo / "docs" / "manuals" / f"chip{SC}", slug="chip")
         assert migrate_sidecars(repo) == 1
         assert not old.exists()
-        assert (repo / ".carta" / "sidecars" / "docs" / "manuals" / f"chip{SC}").exists()
+        assert (repo / ".carta" / "sidecars" / "docs" / "manuals" / f"chip.pdf{SC}").exists()
 
     def test_moves_extension_preserving_spreadsheet_sidecar(self, repo):
         _write(repo / "docs" / "data.csv", "a,b\n")
@@ -415,10 +415,12 @@ class TestDoctorSidecarHygiene:
 
     def test_fix_quarantines_orphans_never_deletes(self, repo, capsys):
         orphan = self._plant_orphan(repo)
-        live = repo / ".carta" / "sidecars" / "docs" / f"a{SC}"
+        legacy_live = repo / ".carta" / "sidecars" / "docs" / f"a{SC}"
         self._run(repo, self._args(fix=True), capsys)
         assert not orphan.exists()
-        assert live.exists()  # its source docs/a.md exists
+        # its source docs/a.md exists: kept, and renamed to the extension-preserving name (#89)
+        assert not legacy_live.exists()
+        assert (repo / ".carta" / "sidecars" / "docs" / f"a.md{SC}").exists()
         moved = list((repo / ".carta" / "quarantine").rglob(f"gone{SC}"))
         assert len(moved) == 1
         assert "docs/gone.pdf" in moved[0].read_text()
@@ -463,3 +465,36 @@ class TestDoctorQuarantineIgnored:
         out = TestDoctorSidecarHygiene()._run(
             git_repo, TestDoctorSidecarHygiene()._args(json_flag=True), capsys)
         assert json.loads(out)["sidecar_hygiene"]["quarantine_ignored"] is False
+
+
+class TestDoctorLegacySidecarNames:
+    """#89: doctor reports legacy extension-stripped sidecar names; --fix renames."""
+
+    def _run(self, repo, capsys, **kw):
+        t = TestDoctorSidecarHygiene()
+        return t._run(repo, t._args(**kw), capsys)
+
+    def test_dry_run_reports_and_moves_nothing(self, repo, capsys):
+        out = self._run(repo, capsys, json_flag=True)
+        names = json.loads(out)["sidecar_hygiene"]["legacy_names"]
+        assert names == {"to_rename": 1, "renamed": 0, "ambiguous": [], "conflicts": []}
+        assert (repo / ".carta" / "sidecars" / "docs" / f"a{SC}").exists()
+
+    def test_reports_ambiguous_pair_and_fix_leaves_it(self, repo, capsys):
+        _write(repo / "docs" / "b.md")
+        _write(repo / "docs" / "b.pdf")
+        amb = _sidecar(repo / ".carta" / "sidecars" / "docs" / f"b{SC}", slug="b")
+        out = self._run(repo, capsys, fix=True)
+        assert "ambiguous legacy sidecar .carta/sidecars/docs/b.embed-meta.yaml" in out
+        assert "docs/b.md, docs/b.pdf" in out
+        assert amb.exists()
+        assert (repo / ".carta" / "sidecars" / "docs" / f"a.md{SC}").exists()
+
+    def test_json_lists_ambiguous(self, repo, capsys):
+        _write(repo / "docs" / "b.md")
+        _write(repo / "docs" / "b.pdf")
+        _sidecar(repo / ".carta" / "sidecars" / "docs" / f"b{SC}", slug="b")
+        out = self._run(repo, capsys, json_flag=True)
+        names = json.loads(out)["sidecar_hygiene"]["legacy_names"]
+        assert names["ambiguous"] == [{"sidecar": f".carta/sidecars/docs/b{SC}",
+                                       "sources": ["docs/b.md", "docs/b.pdf"]}]

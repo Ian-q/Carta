@@ -932,7 +932,7 @@ class TestMigrateSidecars:
 
         migrate_sidecars(repo_root)
 
-        expected = repo_root / ".carta" / "sidecars" / "docs" / "chip.embed-meta.yaml"
+        expected = repo_root / ".carta" / "sidecars" / "docs" / "chip.pdf.embed-meta.yaml"
         assert expected.exists()
         assert not old.exists()
 
@@ -968,7 +968,7 @@ class TestMigrateSidecars:
 
         migrate_sidecars(repo_root)
 
-        expected = repo_root / ".carta" / "sidecars" / "docs" / "manuals" / "sub" / "spec.embed-meta.yaml"
+        expected = repo_root / ".carta" / "sidecars" / "docs" / "manuals" / "sub" / "spec.pdf.embed-meta.yaml"
         assert expected.exists()
         assert not old.exists()
 

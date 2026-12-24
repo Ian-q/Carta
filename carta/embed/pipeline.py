@@ -39,7 +39,7 @@ from carta.embed.sparse import bm25_model_for, embed_sparse_query
 from carta.embed.filetypes import EMBEDDABLE_SUFFIXES, EMBEDDABLE_SUFFIXES_ORDERED
 from carta.embed.cancel import EmbedCancelled, check_cancel
 from carta.embed.sidecar_io import SidecarUnreadable, load_sidecar_for_update, write_yaml_atomic
-from carta.embed.induct import generate_sidecar_stub, read_sidecar, write_sidecar, sidecar_path, iter_canonical_sidecars, SPREADSHEET_SUFFIXES
+from carta.embed.induct import generate_sidecar_stub, read_sidecar, write_sidecar, sidecar_path, iter_canonical_sidecars, legacy_candidates, SPREADSHEET_SUFFIXES
 from carta.embed.sidecar_walk import find_junk_sidecars, iter_sidecar_files
 from carta.graph.paths import is_excluded_rel
 from carta.embed.tabular import (
@@ -1828,28 +1828,26 @@ def _heal_sidecar_current_paths(repo_root: Path, verbose: bool = False) -> int:
         rel_from_sidecars = sc_path.relative_to(sidecars_root)
         stem = sc_path.name.replace(".embed-meta.yaml", "")
         parent_dirs = rel_from_sidecars.parent
-        # Extension-preserving sidecars (data.csv.embed-meta.yaml) already carry
+        # Extension-preserving sidecars (docs/foo.md.embed-meta.yaml, #89) carry
         # the full source filename in the stem — resolve directly.
-        if Path(stem).suffix.lower() in SPREADSHEET_SUFFIXES:
-            candidate = repo_root / parent_dirs / stem
-            if candidate.exists():
-                data["current_path"] = str(parent_dirs / stem)
-                _update_sidecar(sc_path, data)
-                healed += 1
+        direct = repo_root / parent_dirs / stem
+        if Path(stem).suffix.lower() in EMBEDDABLE_SUFFIXES and direct.is_file():
+            data["current_path"] = str(parent_dirs / stem)
+            _update_sidecar(sc_path, data)
+            healed += 1
             continue
-        for ext in _SUPPORTED_EXTENSIONS:
-            # Extension-preserving types are handled above; adopting one here
-            # would mint a non-canonical (extension-stripped) sidecar that
-            # discover_pending_files would still embed alongside the canonical
-            # stub auto-induction creates — double-indexing one source.
-            if ext in SPREADSHEET_SUFFIXES:
-                continue
-            candidate = repo_root / parent_dirs / f"{stem}{ext}"
-            if candidate.exists():
-                data["current_path"] = str(parent_dirs / f"{stem}{ext}")
-                _update_sidecar(sc_path, data)
-                healed += 1
-                break
+        if Path(stem).suffix.lower() in SPREADSHEET_SUFFIXES:
+            continue
+        # Legacy extension-stripped name: adopt only the ONE same-stem source it
+        # can belong to. With docs/foo.md and docs/foo.pdf both present the owner
+        # is unknown; guessing would bind one file's embed state to the other.
+        # Spreadsheets never had a stripped name, so they are never candidates.
+        candidates = [c for c in legacy_candidates(rel_from_sidecars, repo_root)
+                      if c.suffix.lower() in EMBEDDABLE_SUFFIXES]
+        if len(candidates) == 1:
+            data["current_path"] = str(candidates[0])
+            _update_sidecar(sc_path, data)
+            healed += 1
     if verbose and healed:
         print(f"carta embed: healed {healed} sidecar(s) missing current_path", flush=True)
     return healed
@@ -1874,6 +1872,23 @@ def _legacy_sidecar_source(sc_path: Path) -> Optional[Path]:
         if candidate.is_file():
             return candidate
     return None
+
+
+def _migrate_sidecar_names(repo_root: Path, verbose: bool = False) -> None:
+    """Rename legacy extension-stripped sidecars (#89); one stderr line for the rest.
+
+    Never fails the embed: readers fall back to legacy names anyway.
+    """
+    from carta.embed.sidecar_names import migrate_sidecar_names
+    try:
+        out = migrate_sidecar_names(repo_root, verbose=verbose)
+    except OSError as e:
+        print(f"carta embed: sidecar rename skipped ({e})", file=sys.stderr, flush=True)
+        return
+    n = len(out["ambiguous"]) + len(out["conflicts"])
+    if n:
+        print(f"carta embed: {n} legacy-named sidecar(s) left in place (ambiguous or "
+              f"already renamed) — `carta doctor` lists them", file=sys.stderr, flush=True)
 
 
 def _warn_junk_sidecars(repo_root: Path) -> None:
@@ -2184,6 +2199,7 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
     # Migrate any co-located sidecars from old format to .carta/sidecars/
     # (fenced: never enters worktrees, nested repos or excluded paths).
     migrate_sidecars(repo_root, verbose=verbose, cfg=cfg)
+    _migrate_sidecar_names(repo_root, verbose=verbose)
     _warn_junk_sidecars(repo_root)
 
     # Pre-flight: check Qdrant reachability with a short timeout

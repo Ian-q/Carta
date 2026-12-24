@@ -711,6 +711,52 @@ def _doctor_sidecar_hygiene(repo_root: Path, fix: bool, quiet: bool) -> dict:
         out["error"] = str(e)
         if not quiet:
             print(f"\n🧹 Sidecar hygiene: check skipped ({e})")
+    out["legacy_names"] = _doctor_legacy_sidecar_names(repo_root, fix=fix, quiet=quiet)
+    return out
+
+
+def _doctor_legacy_sidecar_names(repo_root: Path, fix: bool, quiet: bool) -> dict:
+    """Report (and with ``fix``, rename) legacy extension-stripped sidecar names (#89).
+
+    ``docs/foo.embed-meta.yaml`` predates extension-preserving names
+    (``docs/foo.md.embed-meta.yaml``). Readers still use it, so nothing is
+    broken; the rename (also run by ``carta embed``) only tidies it. Ambiguous
+    ones (no recorded source, several same-stem files) and ones whose new name
+    already exists are never moved — they are listed for a person to resolve.
+    """
+    from carta.embed.sidecar_names import migrate_sidecar_names
+
+    def rel(p: Path) -> str:
+        return p.relative_to(repo_root).as_posix()
+
+    out = {"to_rename": 0, "renamed": 0, "ambiguous": [], "conflicts": []}
+    try:
+        res = migrate_sidecar_names(repo_root, dry_run=not fix)
+    except OSError as e:
+        out["error"] = str(e)
+        return out
+    if fix:
+        out["renamed"] = len(res["renamed"])
+    else:
+        out["to_rename"] = len(res["renamed"])
+    out["ambiguous"] = [{"sidecar": rel(sc), "sources": [c.as_posix() for c in cands]}
+                        for sc, cands in res["ambiguous"]]
+    out["conflicts"] = [{"sidecar": rel(old), "existing": rel(new)}
+                        for old, new in res["conflicts"]]
+    if quiet:
+        return out
+    if out["renamed"]:
+        print(f"  → renamed {out['renamed']} legacy sidecar(s) to extension-preserving names")
+    if out["to_rename"]:
+        print(f"  ⚠️  {out['to_rename']} sidecar(s) use the legacy extension-stripped name "
+              f"(still read) → `carta embed` or `carta doctor --fix` renames them")
+    for a in out["ambiguous"]:
+        print(f"  ⚠️  ambiguous legacy sidecar {a['sidecar']}: it records no source and "
+              f"could belong to {', '.join(a['sources'])} — add a current_path to it "
+              f"(or rename it to <source>.embed-meta.yaml)")
+    for c in out["conflicts"]:
+        print(f"  ⚠️  legacy sidecar {c['sidecar']} left in place: {c['existing']} "
+              f"already exists and is the one used")
     return out
 
 
