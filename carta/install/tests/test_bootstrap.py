@@ -478,13 +478,20 @@ def test_update_gitignore_ignores_the_quarantine(tmp_path):
 # Skills: plugin users already have them (#176)
 # ---------------------------------------------------------------------------
 
-def _install_carta_plugin(home: Path) -> None:
+def _install_carta_plugin(home: Path, *entries: dict) -> None:
+    """Write installed_plugins.json (v2) listing carta-cc with ``entries``
+    (default: one user-scope install)."""
     plugins = home / ".claude" / "plugins"
     plugins.mkdir(parents=True, exist_ok=True)
+    entries = entries or ({"scope": "user", "installPath": "/nowhere", "version": "0.20.1"},)
     (plugins / "installed_plugins.json").write_text(json.dumps({
-        "version": 2,
-        "plugins": {"carta-cc@carta-cc": [{"installPath": "/nowhere", "version": "0.20.1"}]},
+        "version": 2, "plugins": {"carta-cc@carta-cc": list(entries)},
     }))
+
+
+def _write_settings(path: Path, enabled: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"enabledPlugins": enabled}))
 
 
 def _run_init(project, *, interactive):
@@ -498,17 +505,61 @@ def _run_init(project, *, interactive):
     return prompt
 
 
-def test_carta_plugin_installed_detection(fake_home):
-    from carta.install.bootstrap import _carta_plugin_installed
-    assert _carta_plugin_installed() is False
+def test_carta_plugin_installed_detection(fake_home, tmp_path):
+    from carta.install.plugin import carta_plugin_provides_skills as provides
+    project = tmp_path / "proj"
+    project.mkdir()
+    assert provides(project) is False
     (fake_home / ".claude/plugins").mkdir(parents=True)
     (fake_home / ".claude/plugins/installed_plugins.json").write_text("{not json")
-    assert _carta_plugin_installed() is False
+    assert provides(project) is False
     (fake_home / ".claude/plugins/installed_plugins.json").write_text(json.dumps({
         "version": 2, "plugins": {"other@market": [{}]}}))
-    assert _carta_plugin_installed() is False
+    assert provides(project) is False
     _install_carta_plugin(fake_home)
-    assert _carta_plugin_installed() is True
+    assert provides(project) is True
+    # An entry without a scope (older file layout) counts as a user install.
+    _install_carta_plugin(fake_home, {"installPath": "/nowhere"})
+    assert provides(project) is True
+
+
+@pytest.mark.parametrize("scope", ["project", "local"])
+def test_plugin_scoped_to_another_project_does_not_count(fake_home, tmp_path, scope):
+    """A project/local install for repo A provides no skills in repo B."""
+    from carta.install.plugin import carta_plugin_provides_skills as provides
+    repo_a, repo_b = tmp_path / "repo-a", tmp_path / "repo-b"
+    repo_a.mkdir()
+    repo_b.mkdir()
+    _install_carta_plugin(fake_home, {"scope": scope, "projectPath": str(repo_a)})
+    assert provides(repo_b) is False
+    assert provides(repo_a) is True
+    # A subdirectory of the project the plugin is scoped to is still that project.
+    (repo_a / "sub").mkdir()
+    assert provides(repo_a / "sub") is True
+
+
+def test_plugin_disabled_in_settings_does_not_count(fake_home, tmp_path):
+    from carta.install.plugin import carta_plugin_provides_skills as provides
+    project = tmp_path / "proj"
+    project.mkdir()
+    _install_carta_plugin(fake_home)
+    _write_settings(fake_home / ".claude" / "settings.json", {"carta-cc@carta-cc": False})
+    assert provides(project) is False
+    # Project settings override user settings; local overrides project.
+    _write_settings(project / ".claude" / "settings.json", {"carta-cc@carta-cc": True})
+    assert provides(project) is True
+    _write_settings(project / ".claude" / "settings.local.json", {"carta-cc@carta-cc": False})
+    assert provides(project) is False
+
+
+def test_init_copies_skills_when_plugin_scoped_elsewhere(fake_home, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    _install_carta_plugin(fake_home, {"scope": "project", "projectPath": str(other)})
+    project = tmp_path / "proj"
+    project.mkdir()
+    _run_init(project, interactive=False)
+    assert (fake_home / ".claude" / "skills" / "doc-search" / "SKILL.md").is_file()
 
 
 @pytest.mark.parametrize("interactive", [False, True])

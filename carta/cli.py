@@ -5,6 +5,7 @@ import shutil
 import signal
 import sys
 from pathlib import Path
+from typing import Optional
 
 # Allow running this file directly from a copied runtime directory like
 # `python .carta/carta/cli.py scan`.
@@ -676,13 +677,17 @@ def _doctor_sidecar_hygiene(repo_root: Path, fix: bool, quiet: bool) -> dict:
     return out
 
 
-def _doctor_quarantine_ignored(repo_root: Path, quiet: bool) -> "bool | None":
+def _doctor_quarantine_ignored(repo_root: Path, quiet: bool) -> Optional[bool]:
     """Warn when ``.carta/quarantine/`` exists but git does not ignore it (#174).
 
     ``carta doctor --fix`` can move thousands of sidecars there; in a project
     that commits ``.carta/sidecars/`` they would all show up as untracked.
     Returns None when there is no quarantine or git cannot answer (not a
     repository, git missing), else whether it is ignored.
+
+    ``git check-ignore`` only asks whether an ignore rule matches. Quarantine
+    files committed before the rule was added stay tracked, yet read as
+    ignored here, so doctor stays silent about them.
     """
     import subprocess
 

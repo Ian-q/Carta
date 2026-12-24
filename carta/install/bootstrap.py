@@ -127,26 +127,6 @@ def _install_skills(choice: str, project_root: Path) -> tuple[int, int, str]:
     return (copied, already, display)
 
 
-CARTA_PLUGIN_ID = "carta-cc@carta-cc"
-
-
-def _carta_plugin_installed() -> bool:
-    """True when Claude Code lists the carta-cc plugin as installed.
-
-    Reads ``~/.claude/plugins/installed_plugins.json``. Any read or parse
-    problem counts as "not installed", so init falls back to copying skills.
-    """
-    import json
-
-    path = Path.home() / ".claude" / "plugins" / "installed_plugins.json"
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return False
-    plugins = data.get("plugins") if isinstance(data, dict) else None
-    return isinstance(plugins, dict) and bool(plugins.get(CARTA_PLUGIN_ID))
-
-
 def _report_skills_skipped_for_plugin(project_root: Path) -> None:
     """Say why no skills were copied, and list copies an earlier init made (#176).
 
@@ -275,7 +255,8 @@ def run_bootstrap(project_root: Path, *, skip_skills: bool = False) -> None:
     _create_agents_md(project_root, project_name)
 
     if not skip_skills:
-        if _carta_plugin_installed():
+        from carta.install.plugin import carta_plugin_provides_skills
+        if carta_plugin_provides_skills(project_root):
             _report_skills_skipped_for_plugin(project_root)
         else:
             sk_choice = _prompt_skills_choice() if _is_interactive() else "G"
