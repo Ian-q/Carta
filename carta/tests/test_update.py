@@ -103,8 +103,9 @@ def test_check_for_update_works_without_carta_dir():
     assert msg is not None
 
 
-def test_maybe_notify_prints_when_update_available(tmp_path, capsys):
+def test_maybe_notify_prints_when_update_available(tmp_path, capsys, monkeypatch):
     from carta.update.checker import maybe_notify
+    monkeypatch.delenv("CARTA_UPDATE_CHECK", raising=False)  # the suite turns it off
     carta_dir = tmp_path / ".carta"
     carta_dir.mkdir()
     with patch("carta.update.checker._installed_version", return_value="0.3.0"), \
@@ -116,14 +117,27 @@ def test_maybe_notify_prints_when_update_available(tmp_path, capsys):
     assert captured.out == ""
 
 
-def test_maybe_notify_silent_when_disabled(tmp_path, capsys):
+def test_maybe_notify_silent_when_disabled(tmp_path, capsys, monkeypatch):
     from carta.update.checker import maybe_notify
+    monkeypatch.delenv("CARTA_UPDATE_CHECK", raising=False)
     carta_dir = tmp_path / ".carta"
     carta_dir.mkdir()
     with patch("carta.update.checker._fetch_latest", return_value="0.4.0"):
         maybe_notify(carta_dir, {"update_check": False})
     captured = capsys.readouterr()
     assert captured.out == ""
+
+
+@pytest.mark.parametrize("value", ["0", "false", "off"])
+def test_maybe_notify_silent_when_env_disables_it(tmp_path, capsys, monkeypatch, value):
+    """CARTA_UPDATE_CHECK=0 turns the passive notice off with no config (CI, tests)."""
+    from carta.update.checker import maybe_notify
+    monkeypatch.setenv("CARTA_UPDATE_CHECK", value)
+    with patch("carta.update.checker._installed_version", return_value="0.3.0"), \
+         patch("carta.update.checker._fetch_latest", return_value="0.4.0") as fetch:
+        maybe_notify(None, {"update_check": True})
+    fetch.assert_not_called()
+    assert capsys.readouterr().err == ""
 
 
 # ---------------------------------------------------------------------------
@@ -273,6 +287,7 @@ def _run_carta(args, cwd=None):
         capture_output=True, text=True,
         cwd=str(cwd) if cwd else None,
         env=env,
+        timeout=120,
     )
 
 
@@ -285,5 +300,6 @@ def test_update_subcommand_exists():
 def test_update_check_flag_exits_zero_and_prints_version():
     result = _run_carta(["update", "--check"])
     assert result.returncode == 0
-    # Should print either "up to date" or an available version string
-    assert result.stdout.strip() != ""
+    # The suite's network guard refuses pypi.org in the subprocess (#186), so this
+    # is the offline branch — deterministic, and proof no real request went out.
+    assert "Could not reach PyPI" in result.stdout

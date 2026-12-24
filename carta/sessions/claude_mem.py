@@ -68,7 +68,9 @@ from qdrant_client.models import (
     MatchValue,
 )
 
-from carta.embed.embed import UPSERT_CLIENT_TIMEOUT_S, _point_id_versioned, upsert_chunks
+from carta.embed.embed import (
+    UPSERT_CLIENT_TIMEOUT_S, _point_id_versioned, dense_only_allowed, upsert_chunks,
+)
 from carta.embed.parse import apply_contextual_headers, chunk_text
 from carta.sessions.index import (
     DOC_TYPE,
@@ -626,7 +628,7 @@ def run_import(cfg: dict, repo_root: Path, *, db_path: str | Path | None = None,
         summary["unchanged"] = None
 
     if not dry_run:
-        ensure_sessions_collection(client, coll)
+        ensure_sessions_collection(client, coll, allow_dense_only=dense_only_allowed(cfg))
 
     for cms in sessions:
         if (cms.cwd and not include_other_checkouts

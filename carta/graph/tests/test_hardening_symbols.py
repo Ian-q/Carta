@@ -4,7 +4,6 @@ from __future__ import annotations
 import sqlite3
 import stat
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -38,23 +37,24 @@ def _tamper(root: Path, statement: str, *params) -> None:
 
 # -- ctags as a process ------------------------------------------------------------
 
+# The tools below sleep 30 s; the 15 s timeout marker fails a regression that
+# waits them out, without a wall-clock assert that load can flake (#186).
+
 @posix_only
+@pytest.mark.timeout(15)
 def test_a_ctags_that_closes_its_output_and_lingers_is_still_stopped(tmp_path, monkeypatch):
     tool = _script(tmp_path / "lingering", "exec 1>&-\nsleep 30\n")
     monkeypatch.setattr(symbols, "CTAGS_TIMEOUT_SECONDS", 1)
-    started = time.perf_counter()
     with pytest.raises(SymbolsFailed, match="did not finish"):
         run_ctags(tmp_path, Ctags(str(tool), "fake"), ["a.py"])
-    assert time.perf_counter() - started < 15
 
 
 @posix_only
+@pytest.mark.timeout(15)
 def test_a_probe_whose_child_holds_the_pipe_ends_with_its_time_limit(tmp_path, monkeypatch):
     tool = _script(tmp_path / "wrapper", "sleep 30 &\nwait\n")
     monkeypatch.setattr(symbols.limits, "CTAGS_PROBE_TIMEOUT_SECONDS", 1)
-    started = time.perf_counter()
     assert symbols._probe(str(tool), "--list-features") is None
-    assert time.perf_counter() - started < 15
 
 
 # -- a load that fails -------------------------------------------------------------
@@ -150,20 +150,22 @@ def test_a_stored_detail_is_printed_with_its_control_characters_written_out(tmp_
 
 # -- parsing ---------------------------------------------------------------------
 
+@pytest.mark.timeout(60)
 def test_a_row_path_of_repeated_dot_slash_costs_its_length_once():
     line = b'{"name":"f","kind":"function","path":"' + b"./" * 8000 + b'a.py","line":1}\n'
-    started = time.perf_counter()
+    # Bounded by the timeout marker, not a wall-clock assert (#186): it was
+    # quadratic (minutes), so a regression still fails, and load cannot flake it.
     parsed = parse_symbols(line * 600)
-    assert time.perf_counter() - started < 5.0
     assert len(parsed.rows) == 600 and parsed.rows[0].file == "a.py"
     assert _file_field("./././src/a.py") == "src/a.py"
 
 
+@pytest.mark.timeout(60)
 def test_a_configured_symbols_file_is_measured_before_it_is_worked_on():
-    started = time.perf_counter()
+    # Bounded by the timeout marker, not a wall-clock assert (#186): it was
+    # quadratic (minutes), so a regression still fails, and load cannot flake it.
     with pytest.raises(GraphConfigError, match="graph.symbols.file"):
         graph_settings({"graph": {"symbols": {"file": "./" * 400_000 + "x"}}})
-    assert time.perf_counter() - started < 2.0
 
 
 def test_the_word_scan_finds_words_without_listing_every_word(tmp_path):

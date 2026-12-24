@@ -163,16 +163,29 @@ def get_embedding(
     )
 
 
-def ensure_collection(client: QdrantClient, coll_name: str) -> None:
-    """Create Qdrant collection if it doesn't exist.
+class HybridUnavailableError(RuntimeError):
+    """fastembed is missing, so a new collection could only be created dense-only (#180)."""
 
-    Schema selection is driven by fastembed availability so that the collection
-    schema always matches what upsert_chunks can actually write:
+
+def dense_only_allowed(cfg: dict) -> bool:
+    """True when the config explicitly turns hybrid search off (``search.hybrid.enabled:
+    false``) — the one case where creating a dense-only collection is what was asked for.
+    """
+    hybrid = ((cfg or {}).get("search") or {}).get("hybrid") or {}
+    return hybrid.get("enabled", True) is False
+
+
+def ensure_collection(client: QdrantClient, coll_name: str, *,
+                      allow_dense_only: bool = False) -> None:
+    """Create Qdrant collection if it doesn't exist.
 
     - fastembed present: named-vector hybrid schema (dense + bm25 sparse) for
       BM25+RRF retrieval.
-    - fastembed absent: legacy unnamed-dense schema, consistent with the legacy
-      upsert path so batches are never silently dropped.
+    - fastembed absent: refuse (``HybridUnavailableError``) unless
+      ``allow_dense_only`` — a collection's schema is fixed at creation, so building
+      it dense-only would turn hybrid search off for good, silently (#180). Callers
+      pass ``dense_only_allowed(cfg)``. When allowed, the legacy unnamed-dense
+      schema is created, consistent with the legacy upsert path.
 
     Existing collections (any schema) are left untouched; collection_is_hybrid()
     distinguishes them at upsert and query time.
@@ -189,12 +202,20 @@ def ensure_collection(client: QdrantClient, coll_name: str) -> None:
                 SPARSE_VECTOR_NAME: SparseVectorParams(modifier=Modifier.IDF),
             },
         )
-    else:
-        # fastembed absent: legacy unnamed-dense schema, consistent with legacy upsert
-        client.create_collection(
-            collection_name=coll_name,
-            vectors_config=VectorParams(size=VECTOR_DIM, distance=Distance.COSINE),
+        return
+    if not allow_dense_only:
+        raise HybridUnavailableError(
+            f"fastembed is not installed (or cannot be imported), so {coll_name} could "
+            f"only be created dense-only — and a collection's schema is fixed for good, "
+            f"leaving BM25+RRF hybrid search off for it. Refusing. Fix the install: "
+            f"`pip install 'fastembed>=0.4'` in Carta's environment (or reinstall "
+            f"carta-cc), then check with `carta doctor`. To want dense-only on purpose, "
+            f"set search.hybrid.enabled: false in .carta/config.yaml."
         )
+    client.create_collection(
+        collection_name=coll_name,
+        vectors_config=VectorParams(size=VECTOR_DIM, distance=Distance.COSINE),
+    )
 
 
 def collection_is_hybrid(client: QdrantClient, coll_name: str) -> bool:
@@ -221,6 +242,21 @@ def collection_is_hybrid(client: QdrantClient, coll_name: str) -> bool:
     sparse = getattr(info.config.params, "sparse_vectors", None)
     has_sparse = bool(sparse) and SPARSE_VECTOR_NAME in sparse
     return has_named_dense and has_sparse
+
+
+def query_dense(client: QdrantClient, coll_name: str, vector: list[float], **kwargs):
+    """Run a plain dense-vector ``query_points`` against either collection schema.
+
+    Named-vector (hybrid) collections REQUIRE ``using=DENSE_VECTOR_NAME`` — Qdrant
+    400s without it — and legacy unnamed-dense collections reject ``using=``, so it
+    is passed only when :func:`collection_is_hybrid` says so (#123, #178).
+    ``kwargs`` go to ``query_points`` unchanged (``limit``, ``with_payload``,
+    ``query_filter``, ...). Errors propagate; callers decide what is benign.
+    """
+    query_kwargs = {"collection_name": coll_name, "query": vector, **kwargs}
+    if collection_is_hybrid(client, coll_name):
+        query_kwargs["using"] = DENSE_VECTOR_NAME
+    return client.query_points(**query_kwargs)
 
 
 def _point_id_versioned(key: str, chunk_index: int, generation: int) -> str:
@@ -303,7 +339,7 @@ def upsert_chunks(chunks: list[dict], cfg: dict, client: QdrantClient = None,
     if client is None:
         qdrant_url = cfg["qdrant_url"]
         client = QdrantClient(url=qdrant_url, timeout=UPSERT_CLIENT_TIMEOUT_S)
-    ensure_collection(client, coll_name)
+    ensure_collection(client, coll_name, allow_dense_only=dense_only_allowed(cfg))
 
     # Determine schema ONCE before the chunk loop so every point in this batch
     # is written in the format that matches the collection.  No per-point guessing.

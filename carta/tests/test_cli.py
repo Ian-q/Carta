@@ -18,6 +18,7 @@ def run_carta(args: list[str], cwd: Path = None) -> subprocess.CompletedProcess:
         text=True,
         cwd=str(cwd) if cwd else None,
         env=env,
+        timeout=120,
     )
 
 def test_version():
@@ -54,6 +55,7 @@ def test_runtime_cli_direct_execution(tmp_path):
         text=True,
         cwd=str(tmp_path),
         env=env,
+        timeout=120,
     )
     assert result.returncode == 0, result.stderr
 
@@ -76,7 +78,10 @@ class TestCmdDoctorInteractiveFix:
         mock_result.is_healthy.return_value = True
         mock_result.warnings = []
 
-        with patch("carta.install.preflight.PreflightChecker") as MockChecker, \
+        # find_config would otherwise walk up from the cwd and pick up the
+        # checkout's own .carta/config.yaml, then scan a real Qdrant (#186).
+        with patch("carta.cli.find_config", side_effect=FileNotFoundError("no project")), \
+             patch("carta.install.preflight.PreflightChecker") as MockChecker, \
              patch("carta.install.auto_fix.AutoInstaller") as MockInstaller:
             mock_checker_instance = MagicMock()
             mock_checker_instance.run.return_value = mock_result
@@ -108,7 +113,10 @@ class TestCmdDoctorInteractiveFix:
         mock_result.is_healthy.return_value = True
         mock_result.warnings = []
 
-        with patch("carta.install.preflight.PreflightChecker") as MockChecker, \
+        # find_config would otherwise walk up from the cwd and pick up the
+        # checkout's own .carta/config.yaml, then scan a real Qdrant (#186).
+        with patch("carta.cli.find_config", side_effect=FileNotFoundError("no project")), \
+             patch("carta.install.preflight.PreflightChecker") as MockChecker, \
              patch("carta.install.auto_fix.AutoInstaller") as MockInstaller:
             mock_checker_instance = MagicMock()
             mock_checker_instance.run.return_value = mock_result
@@ -861,6 +869,44 @@ class TestDoctorJsonOutsideProject:
         doc = json.loads(capsys.readouterr().out)
         assert "corpus_integrity" not in doc
 
+    def test_json_stdout_stays_parseable_when_a_fix_runs(self, capsys):
+        """A fixable failure runs the installer, which narrates to stdout. In --json
+        mode that narration must go to stderr, or stdout is not JSON (#185: the
+        wheel smoke job parses it)."""
+        import json
+        from unittest.mock import MagicMock, patch
+        from carta import cli
+
+        def noisy_fix_all(_result):
+            print("Attempting to fix: qdrant_running")
+            return {"qdrant_running": False}
+
+        with patch("carta.cli.find_config", side_effect=FileNotFoundError("no project")), \
+             patch("carta.install.preflight.PreflightChecker") as MockChecker, \
+             patch("carta.install.auto_fix.AutoInstaller") as MockInstaller:
+            result = MagicMock()
+            result.fixable_failures = [MagicMock()]
+            result.critical_failures = []
+            result.can_proceed.return_value = True
+            result.warnings = []
+            result.to_json.return_value = '{"checks": []}'
+            MockChecker.return_value.run.return_value = result
+            MockInstaller.return_value.fix_all.side_effect = noisy_fix_all
+
+            args = MagicMock()
+            args.json = True
+            args.fix = False
+            args.yes = True
+            args.verbose = False
+            try:
+                cli.cmd_doctor(args)
+            except SystemExit:
+                pass
+
+        captured = capsys.readouterr()
+        assert json.loads(captured.out) == {"checks": []}
+        assert "Attempting to fix" in captured.err
+
 
 class TestCmdStatus:
     """carta status: current project detail + other-project list."""
@@ -1024,7 +1070,7 @@ def test_cmd_hook_install_uses_git_root_not_carta_config(tmp_path):
     import subprocess
     import carta.cli as cli
 
-    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True, timeout=120)
     args = type("A", (), {"command": "hook", "hook_action": "install", "stage": "pre-push", "uninstall": False})()
     # cmd_hook resolves the repo root via `git rev-parse` from cwd
     import os

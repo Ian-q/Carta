@@ -160,7 +160,7 @@ DEFAULTS = {
             "vector_text_max_chars": 1000,  # below this text_length -> vector-CAD wins over FLATTENED/PURE_TEXT
         },
         "two_pass_visual": True,    # pass-1 marks image-heavy pages; pass-2 (--visual) drains them
-        "visual_timeout_s": 3600,   # generous per-file timeout for the slow visual pass (0 = unbounded)
+        "visual_timeout_s": 900,    # --visual drain: a page with no progress (no finished model call / step) for this long is cancelled, failed and left pending (0 = unbounded) (#183)
         "enrichment": {"repo_visible": False, "suffix": ".extraction.md"},
     },
     "proactive_recall": {
@@ -189,8 +189,8 @@ DEFAULTS = {
         # of random chunks at the threshold below (the 0.8b judge admitted 59%).
         # "ollama" keeps the yes/no LLM judge (needs its model pulled). "auto" (default)
         # prefers the cross-encoder and falls back to the Ollama judge when fastembed is
-        # not installed — it ships in the optional carta-cc[hybrid] extra, and a plain
-        # install hard-defaulted to crossenc would leave the gray zone silent for good.
+        # not installed — a core dependency since #180, but a broken or --no-deps install
+        # hard-defaulted to crossenc would leave the gray zone silent for good.
         "judge_backend": "auto",
         "judge_model": "Xenova/ms-marco-MiniLM-L-6-v2",
         # Raw cross-encoder logit, model-specific and NOT a probability. Calibrated with

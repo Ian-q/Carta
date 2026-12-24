@@ -235,32 +235,54 @@ def test_gray_zone_judge_maybe_discards(tmp_path):
 # Judge timeout: > judge_timeout_s skips injection (HOOK-05)
 # ---------------------------------------------------------------------------
 
-def test_judge_timeout_skips_injection(tmp_path):
-    """Ollama judge sleeping 5s with 3s timeout: skips injection (HOOK-05: no
-    injection on timeout, prompt proceeds), completes within 6.5s."""
-    hits = [_make_hit(0.75)]
-    cfg = _make_cfg(judge_timeout_s=3, judge_backend="ollama")
+class ReleaseOnTimeoutNotice(io.StringIO):
+    """A stderr stand-in that releases a blocked judge once the hook says it gave up.
 
-    def slow_judge(*args, **kwargs):
-        time.sleep(5)
+    The judge under test blocks until this fires, so it can never answer inside
+    the budget however loaded the machine is, and the hook's executor is not left
+    waiting on it afterwards. No sleeps and no wall-clock bounds (#186).
+    """
+
+    def __init__(self, gate):
+        super().__init__()
+        self._gate = gate
+
+    def write(self, s):
+        if "judge timeout" in s:
+            self._gate.set()
+        return super().write(s)
+
+
+def test_judge_timeout_skips_injection(tmp_path):
+    """A judge that does not answer within judge_timeout_s: the hook stays silent
+    (HOOK-05: no injection on timeout, prompt proceeds) and says why on stderr."""
+    import threading
+
+    hits = [_make_hit(0.75)]
+    cfg = _make_cfg(judge_timeout_s=0.2, judge_backend="ollama")
+    gate = threading.Event()
+    answered_late = []
+
+    def blocked_judge(*args, **kwargs):
+        answered_late.append(gate.wait(60))   # only the hook's timeout notice frees it
         return True
 
-    t_start = time.time()
+    err = ReleaseOnTimeoutNotice(gate)
     with (
         patch("sys.stdin", _stdin("query")),
+        patch("sys.stderr", err),
         patch("carta.hook.hook.find_config", return_value=tmp_path / ".carta" / "config.yaml"),
         patch("carta.hook.hook.load_config", return_value=cfg),
         patch("carta.hook.hook.run_search", return_value=hits),
-        patch("carta.hook.hook._call_ollama_judge", side_effect=slow_judge),
+        patch("carta.hook.hook._call_ollama_judge", side_effect=blocked_judge),
     ):
-        out = _capture_main()
-    elapsed = time.time() - t_start
+        out, code = _capture_main_full()
 
     # HOOK-05: on timeout, do NOT inject the unvetted gray-zone hits — stay silent.
     assert out.strip() == "", "Timeout should skip injection (HOOK-05: no injection on timeout)"
-    # Hook logic completes at timeout (3s); thread pool shutdown waits for the
-    # slow thread to finish (5s total). Allow up to 6.5s for full cleanup.
-    assert elapsed < 6.5, f"Should complete within 6.5s, took {elapsed:.2f}s"
+    assert code == 0
+    assert "judge timeout after 0.2s" in err.getvalue()
+    assert answered_late == [True], "the judge answered only after the hook had given up"
 
 
 # ---------------------------------------------------------------------------
@@ -1071,20 +1093,20 @@ def test_emit_trace_survives_a_config_with_no_project_name():
 def test_hook_returns_within_budget_against_a_blocking_backend(tmp_path):
     """The whole point: a backend that hangs must not hang the prompt.
 
-    Without the budget this blocks for the full 60s embed timeout. run_search is
-    patched to block, so this exercises the hook's contract end to end rather
-    than the deadline arithmetic already covered in test_search_timeout.py.
+    Without the budget this blocks for the full 60s embed timeout. The hook's
+    side of the contract is to hand its budget to run_search and fail open when
+    the search gives up at it; the deadline arithmetic that makes run_search
+    honour the budget is covered in test_search_timeout.py. run_search here gives
+    up at once rather than sleeping out the budget, and nothing is timed (#186).
     """
     cfg = _make_cfg()
     cfg["proactive_recall"]["search_timeout_s"] = 1
+    budgets = []
 
     def blocking_run_search(query, search_cfg, **kwargs):
-        budget = kwargs.get("timeout_s")
-        assert budget == 1, f"hook must pass its budget down, got {budget}"
-        time.sleep(budget)
+        budgets.append(kwargs.get("timeout_s"))
         raise TimeoutError("backend unreachable")
 
-    start = time.monotonic()
     with (
         patch("sys.stdin", _stdin("query")),
         patch("carta.hook.hook.find_config", return_value=tmp_path / ".carta" / "config.yaml"),
@@ -1092,8 +1114,7 @@ def test_hook_returns_within_budget_against_a_blocking_backend(tmp_path):
         patch("carta.hook.hook.run_search", side_effect=blocking_run_search),
     ):
         out, code = _capture_main_full()
-    elapsed = time.monotonic() - start
 
+    assert budgets == [1], f"hook must pass its budget down, got {budgets}"
     assert code == 0, "must exit 0 even when the backend hangs"
     assert out.strip() == "", "must not inject when the backend is unreachable"
-    assert elapsed < 5, f"hook took {elapsed:.1f}s; budget was 1s"

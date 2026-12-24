@@ -46,6 +46,7 @@ from carta.config import collection_name
 from carta.embed.embed import (
     UPSERT_CLIENT_TIMEOUT_S,
     _point_id_versioned,
+    dense_only_allowed,
     ensure_collection,
     upsert_chunks,
 )
@@ -137,10 +138,14 @@ def _sha256(path: Path) -> str:
 # Qdrant
 # ---------------------------------------------------------------------------
 
-def ensure_sessions_collection(client: QdrantClient, coll: str) -> None:
-    """Create the collection (doc-pipeline schema) and its payload indexes."""
+def ensure_sessions_collection(client: QdrantClient, coll: str, *,
+                               allow_dense_only: bool = False) -> None:
+    """Create the collection (doc-pipeline schema) and its payload indexes.
+
+    ``allow_dense_only`` is passed to ``ensure_collection`` (#180): callers give
+    ``dense_only_allowed(cfg)``."""
     existed = client.collection_exists(coll)
-    ensure_collection(client, coll)
+    ensure_collection(client, coll, allow_dense_only=allow_dense_only)
     if existed:
         return
     for field, schema in PAYLOAD_INDEXES.items():
@@ -265,7 +270,7 @@ def index_record(rec: SessionRecord, cfg: dict, client: QdrantClient, generation
     previous version of the record.
     """
     coll = sessions_collection(cfg)
-    ensure_sessions_collection(client, coll)
+    ensure_sessions_collection(client, coll, allow_dense_only=dense_only_allowed(cfg))
     chunks = [c for c in record_chunks(rec, cfg, generation) if (c.get("text") or "").strip()]
     written = upsert_chunks(chunks, cfg, client=client, collection=coll)
     if written < len(chunks):

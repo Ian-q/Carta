@@ -646,8 +646,8 @@ time.sleep(120)
 
 
 @posix_only
+@pytest.mark.timeout(60)
 def test_the_ctags_time_limit_holds_for_a_wrapper_that_starts_a_child(tmp_path, monkeypatch):
-    import time
     tool = tmp_path / "tools" / "ctags"
     tool.parent.mkdir()
     tool.write_text(_WRAPPER_CTAGS.format(python=sys.executable))
@@ -656,11 +656,11 @@ def test_the_ctags_time_limit_holds_for_a_wrapper_that_starts_a_child(tmp_path, 
     monkeypatch.setattr(symbols, "CTAGS_TIMEOUT_SECONDS", 1)
     root = make_repo(tmp_path / "repo", {"docs/frames.md": DOC}, symbols_file="")
     found = symbols.find_universal_ctags(root)
-    started = time.monotonic()
+    # Without the fix this returns only when the child does, two minutes on; the
+    # timeout marker fails that, with no wall-clock assert to flake (#186).
     with pytest.raises(SymbolsFailed) as err:
         symbols.run_ctags(root, found, sorted(CODE))
-    # Without the fix this returns only when the child does, two minutes on.
-    assert "did not finish" in str(err.value) and time.monotonic() - started < 60
+    assert "did not finish" in str(err.value)
 
 
 def test_impact_says_so_when_the_symbol_edges_it_read_may_be_out_of_date(tmp_path, monkeypatch):

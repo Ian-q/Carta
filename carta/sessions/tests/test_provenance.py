@@ -309,7 +309,7 @@ def test_commands_only_session_falls_back_to_its_custom_title(env):
 # ---------------------------------------------------------------------------
 
 def _git(*args, cwd):
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, timeout=120)
 
 
 @pytest.fixture
