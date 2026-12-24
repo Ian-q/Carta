@@ -306,6 +306,7 @@ def test_session_start_prints_the_brief(project, monkeypatch):
         seen.update(cwd=cwd, exclude=exclude_session)
         return ["Past sessions", "This worktree x:", "  2026-03-02  something"]
     monkeypatch.setattr("carta.sessions.brief.safe_brief", fake_brief)
+    monkeypatch.setattr(hk, "spawn_detached", lambda *a: None)   # the catch-up (#193)
     out = io.StringIO()
     hk.run_hook("session-start", io.StringIO(json.dumps(
         {"session_id": "s-now", "cwd": str(project["root"]), "source": "resume"})), out)
@@ -313,7 +314,8 @@ def test_session_start_prints_the_brief(project, monkeypatch):
     assert seen == {"cwd": str(project["root"]), "exclude": "s-now"}
 
 
-def test_session_start_with_qdrant_down_prints_nothing(project):
+def test_session_start_with_qdrant_down_prints_nothing(project, monkeypatch):
+    monkeypatch.setattr(hk, "spawn_detached", lambda *a: None)   # the catch-up (#193)
     out = io.StringIO()
     hk.run_hook("session-start", io.StringIO(json.dumps(
         {"session_id": "s", "cwd": str(project["root"])})), out)

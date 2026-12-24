@@ -324,6 +324,10 @@ DEFAULTS = {
         # The Stop hook fires after every assistant turn; it re-indexes a session at
         # most once per this many seconds. SessionEnd always indexes.
         "stop_hook_min_interval_s": 300,
+        # A session that crashed or was killed never fires SessionEnd. On SessionStart
+        # a detached catch-up indexes this project's transcripts changed since their
+        # last indexed record (#193), at most once per this many seconds.
+        "catchup_min_interval_s": 3600,
         # `carta sessions brief` (the SessionStart primer): sessions shown for this
         # worktree, then for the rest of the repo; max_lines is capped at 15.
         "brief": {"worktree": 5, "repo": 5, "max_lines": 15, "width": 110},

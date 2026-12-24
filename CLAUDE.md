@@ -212,7 +212,10 @@ Session memory adds two more scripts (copies in `carta/hooks/` for `carta init`,
 `hooks/scripts/` for the plugin's `hooks/hooks.json`): `carta-stop-hook.sh` on **Stop** and
 **SessionEnd** starts a detached `carta sessions index --session <transcript>` and returns at
 once (Stop at most once per `sessions.stop_hook_min_interval_s`, default 300), and
-`carta-session-start-hook.sh` on **SessionStart** prints `carta sessions brief`. Both are
+`carta-session-start-hook.sh` on **SessionStart** prints `carta sessions brief`, then starts a
+detached catch-up that indexes this project's transcripts changed since their last indexed
+record — the tail of a crashed session that never fired SessionEnd (#193; at most once per
+`sessions.catchup_min_interval_s`, default 3600). Both are
 fail-open and silent. There is deliberately no PreToolUse hook and no daemon.
 
 Pre-prompt-submit proactive recall with a three-zone gate on the **top hit**.
