@@ -20,6 +20,7 @@ from qdrant_client.models import (
     VectorParams,
 )
 
+from carta.embed.cancel import check_cancel
 from carta.config import (collection_name, collection_for_doc_type, ingest_ollama_url,
                           ollama_keep_alive)
 
@@ -257,7 +258,7 @@ def _note_unembeddable(chunk: dict, chunk_id: str, exc: Exception) -> None:
 
 
 def upsert_chunks(chunks: list[dict], cfg: dict, client: QdrantClient = None,
-                  collection: str | None = None) -> int:
+                  collection: str | None = None, cancel_event=None) -> int:
     """Embed and upsert chunks to Qdrant using settings from cfg.
 
     Args:
@@ -270,6 +271,9 @@ def upsert_chunks(chunks: list[dict], cfg: dict, client: QdrantClient = None,
         client: optional QdrantClient instance. If None, a new client is created.
         collection: target collection; None (the default) routes by the batch's
             doc_type. Session memory passes its own ``{project}_sessions`` here.
+        cancel_event: optional threading.Event; once set, raises
+            ``EmbedCancelled`` before the next embedding call or Qdrant write
+            (a timed-out file must stop writing, #181).
 
     Returns:
         Number of points upserted.
@@ -357,6 +361,7 @@ def upsert_chunks(chunks: list[dict], cfg: dict, client: QdrantClient = None,
             return 0
         last_exc = None
         for _attempt in range(UPSERT_MAX_ATTEMPTS):
+            check_cancel(cancel_event)
             try:
                 client.upsert(collection_name=coll_name, points=batch)
                 return len(batch)
@@ -378,8 +383,10 @@ def upsert_chunks(chunks: list[dict], cfg: dict, client: QdrantClient = None,
     upserted = 0
     batch: list[PointStruct] = []
 
+    check_cancel(cancel_event)
     if workers == 1:
         for chunk in chunks:
+            check_cancel(cancel_event)
             chunk_id = f"{chunk.get('slug', '?')}[{chunk.get('chunk_index', '?')}]"
             try:
                 vec = get_embedding(_embed_input(chunk), ollama_url=ollama_url, model=model)
@@ -404,6 +411,10 @@ def upsert_chunks(chunks: list[dict], cfg: dict, client: QdrantClient = None,
                 for c in chunks
             }
             for fut in concurrent.futures.as_completed(future_to_chunk):
+                if cancel_event is not None and cancel_event.is_set():
+                    # Drop the queued embedding calls instead of waiting them out.
+                    ex.shutdown(wait=False, cancel_futures=True)
+                    check_cancel(cancel_event)
                 chunk = future_to_chunk[fut]
                 chunk_id = f"{chunk.get('slug', '?')}[{chunk.get('chunk_index', '?')}]"
                 try:
@@ -458,6 +469,7 @@ def upsert_visual_pages(
     pages: list[dict],
     cfg: dict,
     client: QdrantClient = None,
+    cancel_event=None,
 ) -> int:
     """Upsert ColPali visual embeddings to Qdrant.
 
@@ -536,6 +548,7 @@ def upsert_visual_pages(
             continue
 
         if len(batch) >= VISUAL_BATCH_SIZE:
+            check_cancel(cancel_event)
             try:
                 client.upsert(collection_name=coll_name, points=batch)
                 upserted += len(batch)
@@ -545,6 +558,7 @@ def upsert_visual_pages(
 
     # Flush remaining points
     if batch:
+        check_cancel(cancel_event)
         try:
             client.upsert(collection_name=coll_name, points=batch)
             upserted += len(batch)

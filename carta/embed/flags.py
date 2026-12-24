@@ -10,10 +10,10 @@ from pathlib import Path
 from carta.embed.induct import (
     generate_sidecar_stub,
     iter_canonical_sidecars,
-    read_sidecar,
     sidecar_path,
     write_sidecar,
 )
+from carta.embed.sidecar_io import load_sidecar_for_update
 from carta.embed.visual_queue import VISUAL_DONE_KEY, VISUAL_PENDING_KEY
 
 FLAG_FIELDS = ("priority", "deep_scan", "deep_scan_reason", "deep_scan_requested_at")
@@ -38,7 +38,9 @@ def flag_file(repo_root: Path, cfg: dict, rel: Path, reason: str) -> dict:
     docs_root_abs = (repo_root / docs_root).resolve()
     if not src.is_file() or not src.resolve().is_relative_to(docs_root_abs):
         raise FileNotFoundError(f"not a tracked source under {docs_root}: {rel}")
-    sc = read_sidecar(sidecar_path(src, repo_root)) or generate_sidecar_stub(
+    # A missing sidecar gets a fresh stub; an unreadable one raises
+    # SidecarUnreadable rather than being replaced by a stub (#182).
+    sc = load_sidecar_for_update(sidecar_path(src, repo_root)) or generate_sidecar_stub(
         src, repo_root, cfg
     )
     sc["priority"] = "high"
@@ -56,8 +58,8 @@ def clear_flag(repo_root: Path, rel: Path) -> bool:
     """Remove flag fields from *rel*'s sidecar. Returns False when no sidecar exists."""
     src = repo_root / rel
     sc_path = sidecar_path(src, repo_root)
-    sc = read_sidecar(sc_path)
-    if sc is None:
+    sc = load_sidecar_for_update(sc_path)
+    if not sc:
         return False
     for f in FLAG_FIELDS:
         sc.pop(f, None)

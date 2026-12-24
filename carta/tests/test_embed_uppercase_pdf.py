@@ -54,7 +54,7 @@ def test_uppercase_pdf_queues_image_heavy_pages(tmp_path):
          patch("carta.embed.pipeline.extract_pdf_text_and_classify",
                return_value=(pages, classes)), \
          patch("carta.embed.pipeline.upsert_chunks",
-               side_effect=lambda ch, cfg, client=None: len(ch)), \
+               side_effect=lambda ch, cfg, client=None, **kw: len(ch)), \
          patch("carta.embed.pipeline.delete_other_points"):
         _count, updates = _embed_one_file(pdf, info, CFG, MagicMock(), tmp_path, 400, 0.15)
     assert updates.get(VISUAL_PENDING_KEY) == [2]

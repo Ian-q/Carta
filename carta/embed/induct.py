@@ -9,6 +9,7 @@ import yaml
 
 from carta.config import collection_name, collection_for_doc_type
 from carta.embed.filetypes import MARKDOWN_SUFFIXES, SPREADSHEET_SUFFIXES
+from carta.embed.sidecar_io import write_yaml_atomic
 from carta.embed.sidecar_walk import iter_sidecar_files
 
 
@@ -174,12 +175,12 @@ def generate_sidecar_stub(
 
 
 def write_sidecar(file_path: Path, stub: dict, repo_root: Path) -> Path:
-    """Write sidecar YAML to .carta/sidecars/ mirroring repo structure. Returns the sidecar path."""
-    path = sidecar_path(file_path, repo_root)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w") as f:
-        yaml.dump(stub, f, default_flow_style=False, sort_keys=False)
-    return path
+    """Write sidecar YAML to .carta/sidecars/ mirroring repo structure. Returns the sidecar path.
+
+    Atomic (temp file + ``os.replace``, #182): a crash mid-write leaves the
+    previous sidecar, never a truncated one.
+    """
+    return write_yaml_atomic(sidecar_path(file_path, repo_root), stub)
 
 
 def read_sidecar(sidecar_path: Path) -> Optional[dict]:

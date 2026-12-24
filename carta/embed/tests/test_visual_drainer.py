@@ -205,7 +205,7 @@ def test_inline_colpali_sweeps_orphans(monkeypatch, tmp_path):
 
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True, raising=False)
     monkeypatch.setattr("carta.embed.colpali.ColPaliEmbedder", lambda **kw: _FakeEmbedder(), raising=False)
-    monkeypatch.setattr(pipeline, "upsert_visual_pages", lambda pages, cfg, client=None: len(pages))
+    monkeypatch.setattr(pipeline, "upsert_visual_pages", lambda pages, cfg, client=None, **kw: len(pages))
 
     swept = []
     monkeypatch.setattr(pipeline, "_delete_visual_orphans",

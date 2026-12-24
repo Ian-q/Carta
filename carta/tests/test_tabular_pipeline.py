@@ -29,7 +29,7 @@ def _embed(tmp_path, rel):
     info = {"slug": fp.stem, "doc_type": "unknown", "generation": 1}
     calls = {}
 
-    def fake_upsert(enriched, cfg, client=None):
+    def fake_upsert(enriched, cfg, client=None, **kw):
         calls["chunks"] = enriched
         return len([c for c in enriched if (c.get("text") or "").strip()])
 
