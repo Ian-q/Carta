@@ -12,6 +12,17 @@ from functools import lru_cache
 DEFAULT_BM25_MODEL = "Qdrant/bm25"
 
 
+def bm25_model_for(cfg: dict) -> str:
+    """The sparse model ``search.hybrid.bm25_model`` names, else the default.
+
+    The one place both sides read it: a document encoded with one model and a
+    query with another share no term indices, so the BM25 lane matches nothing
+    useful (#159). Indexing and every query path go through this.
+    """
+    hybrid = ((cfg or {}).get("search") or {}).get("hybrid") or {}
+    return hybrid.get("bm25_model") or DEFAULT_BM25_MODEL
+
+
 @dataclass
 class SparseVec:
     indices: list[int]

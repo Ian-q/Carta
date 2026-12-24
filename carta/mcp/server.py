@@ -40,7 +40,7 @@ mcp_server = FastMCP("carta")
 # the narrow questions where one page image is the whole answer. Keep one slot.
 _MCP_VISUAL_FLOOR = 1
 
-_SEARCH_SCOPES = ("repo", "shared", "global")
+_SEARCH_SCOPES = ("repo", "shared")
 
 
 # ---------------------------------------------------------------------------
@@ -100,8 +100,8 @@ def carta_search(
     Args:
         query: Natural language search query.
         top_k: Maximum number of results to return (default 5).
-        scope: Search scope - "repo" (current project only), "shared" (project +
-               permitted cross-project), or "global" (global collections only).
+        scope: Search scope - "repo" (current project only) or "shared" (project +
+               permitted cross-project). "global" was removed and returns an error.
         hypothetical: Optional but recommended for any non-trivial question. Write 2-5
                sentences phrased the way THIS project's own docs/datasheets/plans would
                state the answer — your best guess, with plausible specifics. It does NOT
@@ -123,6 +123,10 @@ def carta_search(
     except (ConfigError, FileNotFoundError) as e:
         return {"error": "service_unavailable", "detail": str(e)}
 
+    if scope == "global":
+        # Still in the Literal so old callers get this message, not a schema error.
+        from carta.search.scoped import GLOBAL_SCOPE_REMOVED
+        return {"error": "invalid_request", "detail": GLOBAL_SCOPE_REMOVED}
     if scope not in _SEARCH_SCOPES:
         return {"error": "invalid_request",
                 "detail": f"Invalid scope: {scope}. Must be one of {', '.join(_SEARCH_SCOPES)}."}

@@ -320,14 +320,6 @@ class SymbolTable:
         """True when the name has more definitions than are kept: ambiguous whatever else."""
         return name in self._crowded
 
-    def files_per_name(self) -> Dict[int, int]:
-        """``distinct defining files -> how many names have that many``."""
-        out: Dict[int, int] = {}
-        for name, rows in self._by_name.items():
-            n = len({r.file for r in rows}) + (1 if name in self._crowded else 0)
-            out[n] = out.get(n, 0) + 1
-        return dict(sorted(out.items()))
-
 
 # -- resolving -------------------------------------------------------------------
 

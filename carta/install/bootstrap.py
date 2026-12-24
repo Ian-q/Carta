@@ -8,9 +8,7 @@ from pathlib import Path
 
 import yaml
 
-CARTA_RUNTIME_SRC = Path(__file__).parent.parent
-
-VECTOR_DIMENSIONS = {"doc": 768, "session": 768, "notes": 768}
+CARTA_PACKAGE_DIR = Path(__file__).parent.parent
 
 
 def _is_interactive() -> bool:
@@ -36,7 +34,7 @@ def _prompt_user(message: str, default: bool = True) -> bool:
         return response in ("y", "yes", "true")
 
 
-PACKAGED_SKILLS_DIR = CARTA_RUNTIME_SRC / "skills"
+PACKAGED_SKILLS_DIR = CARTA_PACKAGE_DIR / "skills"
 
 # Developer opt-in: install the repo's own skills/ when initialising Carta's
 # own source checkout (the plugin's copies can run ahead of carta/skills/).
@@ -449,7 +447,7 @@ def _remove_plugin_cache() -> bool:
     return True
 
 
-def _create_qdrant_collections(project_name: str, qdrant_url: str, vector_size: int = 768) -> bool:
+def _create_qdrant_collections(project_name: str, qdrant_url: str) -> bool:
     """Create Qdrant collections with the schema the embed pipeline expects.
 
     Routes through carta.embed.embed.ensure_collection — the SAME code path
@@ -498,7 +496,7 @@ def _update_gitignore(project_root: Path) -> None:
     gitignore = project_root / ".gitignore"
     entries = [
         ".carta/scan-results.json",
-        ".carta/carta/",
+        ".carta/carta/",  # retired runtime copy; kept so old checkouts stay ignored
         ".carta/hooks/",
         ".carta/visual_cache/",
         ".carta/update-check.json",

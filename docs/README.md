@@ -39,7 +39,7 @@ Claude-initiated tools. Each returns `{"error": "<type>", "detail": "..."}` on f
 
 | Tool | Key args | Returns |
 |------|----------|---------|
-| `carta_search` | `query: str`, `top_k=5`, `scope="repo"\|"shared"\|"global"` | ranked `list[dict]`, one per file — the same hybrid retrieval as `carta search` (visual hits include image data) |
+| `carta_search` | `query: str`, `top_k=5`, `scope="repo"\|"shared"` | ranked `list[dict]`, one per file — the same hybrid retrieval as `carta search` (visual hits include image data) |
 | `carta_embed` | `scope="all"\|"file"\|"stale"`, `path=None`, `force=False` | `{"status": "ok", ...}` |
 | `carta_scan` | — | `{"pending": [...], "drift": [...]}` |
 | `carta_remember` | `text: str`, `note_type="helpful-note"\|"quirk"\|"bug-note"`, `title=""`, `tags=None` | saved-note metadata |

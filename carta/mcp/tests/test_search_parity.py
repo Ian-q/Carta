@@ -122,10 +122,10 @@ def spy(tmp_path, monkeypatch):
 
 
 def test_forwards_top_k_scope_hypothetical_and_visual_floor(spy):
-    spy.server.carta_search("q", top_k=7, scope="global", hypothetical="A plausible answer.")
+    spy.server.carta_search("q", top_k=7, scope="shared", hypothetical="A plausible answer.")
     (call,) = spy.calls
     assert call.cfg["search"]["top_n"] == 7
-    assert call.kw["scope"] == "global"
+    assert call.kw["scope"] == "shared"
     assert call.kw["hypothetical"] == "A plausible answer."
     assert call.kw["visual_floor"] == 1
 
@@ -194,8 +194,8 @@ def test_run_search_honours_scope(backend, monkeypatch):
     real = scoped.get_search_collections
     monkeypatch.setattr(scoped, "get_search_collections",
                         lambda cfg, scope="repo": seen.append(scope) or real(cfg, scope))
-    backend.pipeline.run_search("why", _cfg(), scope="global")
-    assert seen == ["global"]
+    backend.pipeline.run_search("why", _cfg(), scope="shared")
+    assert seen == ["shared"]
 
 
 def test_run_search_passes_visual_floor_to_the_cap(backend, monkeypatch):

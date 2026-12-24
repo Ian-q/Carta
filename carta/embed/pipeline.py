@@ -35,7 +35,7 @@ from carta.embed.embed import (
     SPARSE_VECTOR_NAME,
     UPSERT_CLIENT_TIMEOUT_S,
 )
-from carta.embed.sparse import embed_sparse_query
+from carta.embed.sparse import bm25_model_for, embed_sparse_query
 from carta.embed.filetypes import EMBEDDABLE_SUFFIXES, EMBEDDABLE_SUFFIXES_ORDERED
 from carta.embed.cancel import EmbedCancelled, check_cancel
 from carta.embed.sidecar_io import SidecarUnreadable, load_sidecar_for_update, write_yaml_atomic
@@ -269,22 +269,6 @@ def discover_pending_files(repo_root: Path) -> list[dict]:
         if source_file.exists():
             results.append({**data, "sidecar_path": sc_path, "file_path": source_file})
     return results
-
-
-def discover_stale_files(repo_root: Path) -> list[Path]:
-    """Find source files whose indexed content may no longer match the file.
-
-    Two cases (see ``carta.embed.staleness``): the sidecar's recorded
-    ``file_hash`` differs from the file's current hash, or the sidecar has no
-    ``file_hash`` and the file was touched since it was embedded (unknown →
-    re-embed once). Sidecars in a re-pickable status are left to
-    ``discover_pending_files``. (The old sidecar ``status: stale`` flag is no
-    longer written — staleness lives in the Qdrant payload — so it is
-    recomputed on demand here. See #39, #152.)
-
-    Returns list of source file paths.
-    """
-    return [e.source for e in scan_staleness(repo_root) if e.kind in REEMBED_KINDS]
 
 
 def _reembed_lifecycle_updates(file_path: Path, sidecar_data: dict, cfg: dict,
@@ -1177,27 +1161,6 @@ def _discover_visual_pending(repo_root: Path) -> list[tuple]:
         if sc and (sc.get(VISUAL_PENDING_KEY) or []):
             out.append((sc_path, sc))
     return out
-
-
-def _filter_visual_pending_in_scope(queued: list[tuple], scopes: list) -> list[tuple]:
-    """Drop (sidecar_path, sidecar) pairs whose source (``current_path``) is out of
-    ``colpali_scoped_paths``.
-
-    NOT called from ``run_visual_embed`` anymore (spec Component 1): the OCR/vision
-    drain covers every queued file regardless of scope, and only the ColPali step
-    inside ``_visual_embed_one_page`` honors ``colpali_scoped_paths``. Kept as a
-    standalone helper (unit-tested) in case a future caller needs scope-filtered
-    queue slicing without pulling in the drain's OCR/ColPali side effects.
-
-    Empty ``scopes`` means no restriction (backward compatible).
-    """
-    if not scopes:
-        return queued
-    return [
-        (sc_path, sc)
-        for (sc_path, sc) in queued
-        if _colpali_path_in_scope(sc.get("current_path") or "", scopes)
-    ]
 
 
 def _visual_chunk_index_pass2(page: int, i: int) -> str:
@@ -2201,7 +2164,7 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
     """Run the embed pipeline on all pending and changed files under repo_root.
 
     Pending files (re-pickable sidecars) are embedded; files whose content
-    changed since they were embedded (``discover_stale_files``) are re-embedded
+    changed since they were embedded (``scan_staleness``, REEMBED_KINDS) are re-embedded
     as a new generation, the previous one stale-flagged — the same lifecycle as
     ``run_embed_file``. Hashless sidecars whose file is untouched since embed get
     their ``file_hash`` backfilled without a re-embed (#152).
@@ -2987,7 +2950,7 @@ def _focus_deep(client, collections: list[str], ff: Filter, query: str,
                     fused = _hybrid_query_collection(
                         client, coll_name, query, query_vec, limit,
                         prefetch_limit=hybrid_cfg.get("prefetch_limit", 40),
-                        bm25_model=hybrid_cfg.get("bm25_model", "Qdrant/bm25"),
+                        bm25_model=bm25_model_for(cfg),
                         query_filter=ff,
                         rrf_k=hybrid_cfg.get("rrf_k", 2))
                     for entry in fused:
@@ -3238,7 +3201,7 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
             state the answer (HyDE; it need not be correct). Blended into the DENSE
             query vector only — BM25 and ColPali keep the raw query. None or blank
             leaves behaviour unchanged. See carta/search/hyde.py.
-        scope: which collections to search — "repo" (default), "shared" or "global";
+        scope: which collections to search — "repo" (default) or "shared";
             see carta/search/scoped.py. The MCP tool passes its caller's choice.
         visual_floor: minimum visual slots in the shown results when the
             visual_max_ratio cap would round to fewer (see ``_apply_visual_cap``).
@@ -3419,7 +3382,7 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
                     fused = _hybrid_query_collection(
                         client, coll_name, query, query_vec, fetch_limit,
                         prefetch_limit=hybrid_cfg.get("prefetch_limit", 40),
-                        bm25_model=hybrid_cfg.get("bm25_model", "Qdrant/bm25"),
+                        bm25_model=bm25_model_for(cfg),
                         rrf_k=hybrid_cfg.get("rrf_k", 2),
                     )
                     for entry in fused:

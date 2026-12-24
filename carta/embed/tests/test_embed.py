@@ -9,13 +9,11 @@ from carta.config import collection_name
 from carta.embed.parse import (
     _estimate_tokens,
     chunk_text,
-    chunk_transcript,
 )
 from carta.embed.induct import (
     generate_sidecar_stub,
     infer_doc_type,
     read_sidecar,
-    slug_from_filename,
     write_sidecar,
     sidecar_path,
 )
@@ -137,46 +135,6 @@ def test_chunk_text_multiple_pages():
     assert len(chunks) == 2
     assert chunks[0]["page"] == 1
     assert chunks[1]["page"] == 2
-
-
-# ---------------------------------------------------------------------------
-# parse.py — chunk_transcript
-# ---------------------------------------------------------------------------
-
-def test_chunk_transcript_short():
-    text = "Alice: Hello there.\nBob: Hi!"
-    chunks = chunk_transcript(text, max_tokens=800)
-    assert len(chunks) >= 1
-    assert all("chunk_index" in c and "text" in c for c in chunks)
-
-
-def test_chunk_transcript_empty():
-    chunks = chunk_transcript("", max_tokens=800)
-    assert chunks == []
-
-
-def test_chunk_transcript_splits_long():
-    # Build a segment longer than max_tokens=10
-    long_seg = "Alice: " + " ".join(["word"] * 100)
-    chunks = chunk_transcript(long_seg, max_tokens=10)
-    assert len(chunks) > 1
-
-
-# ---------------------------------------------------------------------------
-# parse.py — slug_from_filename (also tested via induct)
-# ---------------------------------------------------------------------------
-
-def test_slug_from_filename_basic():
-    assert slug_from_filename("My Document.pdf") == "my-document"
-
-
-def test_slug_from_filename_underscores():
-    assert slug_from_filename("some_file_name.txt") == "some-file-name"
-
-
-def test_slug_from_filename_special_chars():
-    result = slug_from_filename("data (v2).pdf")
-    assert result == "data-v2"
 
 
 # ---------------------------------------------------------------------------

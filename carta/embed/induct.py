@@ -163,18 +163,6 @@ def is_canonical_sidecar(sc_path: Path, current_path: str, repo_root: Path) -> b
     return actual == legacy_sidecar_rel(cp) and not (sidecars_root / new_rel).exists()
 
 
-def slug_from_filename(filename: str) -> str:
-    """Convert a filename (with extension) to a kebab-case slug of its stem.
-
-    Not unique: it drops the extension and the directory. New sidecars get
-    :func:`slug_for_path`; this stays for callers that want a display label.
-    """
-    stem = Path(filename).stem
-    slug = re.sub(r"[^a-zA-Z0-9-]+", "-", stem)
-    slug = re.sub(r"-+", "-", slug).strip("-")
-    return slug.lower()
-
-
 _SLUG_TEXT_MAX = 63  # readable part; total slug is at most this + 9 ("-" + 8 hex)
 
 

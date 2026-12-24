@@ -3,7 +3,7 @@
 This module provides the decision-making core of the embed pipeline:
 - Hash computation: raw bytes for binary formats (.pdf/.xlsx), LF-normalization for text
 - mtime fast-path to skip rehashing when file unchanged
-- Qdrant lifecycle ops: mark stale, cleanup orphans, protect doc types, alert on staleness
+- Qdrant lifecycle ops: mark stale, delete superseded points, alert on staleness
 
 Leaf module: lifecycle.py imports from qdrant_client but is NOT imported by other
 carta.embed modules (no circular dependencies).
@@ -12,12 +12,12 @@ carta.embed modules (no circular dependencies).
 import hashlib
 import os
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 from carta.embed.cancel import check_cancel
 from carta.embed.filetypes import BINARY_SUFFIXES
-from qdrant_client.models import FieldCondition, Filter, HasIdCondition, MatchValue, DatetimeRange
+from qdrant_client.models import FieldCondition, Filter, HasIdCondition, MatchValue
 
 # Binary formats hashed as raw bytes. CRLF→LF normalization on a binary container
 # (pdf, xlsx-zip) is semantically wrong: two distinct payloads differing only in
@@ -115,75 +115,6 @@ def mark_sidecar_stale(
         # `points_selector`); the old keyword raised TypeError on a real client.
         points=filter_condition,
     )
-
-
-def cleanup_expired_orphans(
-    client, collection_name: str, ttl_days: int, now: datetime
-) -> int:
-    """Delete orphaned chunks older than TTL from Qdrant.
-
-    Args:
-        client: Qdrant client instance.
-        collection_name: Qdrant collection name.
-        ttl_days: Time-to-live in days. Chunks with orphaned_at < (now - ttl_days) are deleted.
-        now: Current datetime for cutoff calculation.
-
-    Returns:
-        Count of deleted points.
-
-    Behavior:
-        - Calculates cutoff = now - timedelta(days=ttl_days)
-        - Scrolls Qdrant with DatetimeRange filter on orphaned_at field
-        - GUARD: Filters out any points where sidecar_id is absent or empty (pre-999.1 chunks)
-        - Deletes only points that pass the sidecar_id guard
-        - Returns count of deleted points; returns 0 if scroll is empty
-    """
-    cutoff = now - timedelta(days=ttl_days)
-
-    filter_condition = Filter(
-        must=[FieldCondition(key="orphaned_at", range=DatetimeRange(lt=cutoff))]
-    )
-
-    points, _ = client.scroll(
-        collection_name=collection_name,
-        limit=100,
-        scroll_filter=filter_condition,
-    )
-
-    if not points:
-        return 0
-
-    # Filter out pre-999.1 chunks (missing sidecar_id)
-    eligible_point_ids = [
-        p.id for p in points if p.payload.get("sidecar_id")
-    ]
-
-    if not eligible_point_ids:
-        return 0
-
-    client.delete(collection_name=collection_name, points_selector=eligible_point_ids)
-    return len(eligible_point_ids)
-
-
-# Protected doc types that should never be deleted by orphan cleanup
-# Keep in sync with NOTE_DOC_TYPES in carta/config.py (routing/labeling).
-PROTECTED_DOC_TYPES = frozenset({"quirk", "bug-note", "helpful-note"})
-
-
-def is_protected_doc_type(doc_type: str) -> bool:
-    """Check if a doc_type is protected from orphan cleanup.
-
-    Args:
-        doc_type: The document type string.
-
-    Returns:
-        True if doc_type is in the protected set, False otherwise.
-
-    Behavior:
-        - Protected types: "quirk", "bug-note", "helpful-note"
-        - All other types return False
-    """
-    return doc_type in PROTECTED_DOC_TYPES
 
 
 # Retry stale-point cleanup this many times before giving up. Cleanup is the sole
