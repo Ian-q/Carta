@@ -43,13 +43,12 @@ def _parse_pipx_upgraded_version(output: str) -> Optional[str]:
 def run_update(yes: bool = False) -> int:
     """Upgrade carta-cc to the latest version. Returns exit code.
 
-    Note: the runtime copy at .carta/carta/ is updated on the next `carta init`
-    run in each project (bootstrap copy is idempotent).
+    Each project's copied skills and hook scripts refresh on its next `carta init`.
     """
     method, pipx_version = _detect_install_method()
 
     # Prefer the actual pipx-installed version over __version__ (which reflects the
-    # running process and may be a dev checkout or old runtime copy).
+    # running process and may be a dev checkout).
     installed = pipx_version if pipx_version else _installed_version()
     print(f"Checking for updates (installed: {installed})...")
 
@@ -102,7 +101,7 @@ def run_update(yes: bool = False) -> int:
             f"Note: PyPI reported {latest} but {actual} was installed "
             f"(CDN propagation lag). Run `carta update` again in a moment to get {latest}."
         )
-    print("Run `carta init` in your projects to update the local runtime copy.")
+    print("Run `carta init` in your projects to refresh their skills and hook scripts.")
     return 0
 
 

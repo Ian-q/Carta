@@ -877,17 +877,6 @@ def get_changed_since_hash(repo_root: Path, previous_hash: str, cfg: dict) -> li
     return changed
 
 
-def get_initial_commit_hash(repo_root: Path) -> Optional[str]:
-    """Return the hash of the very first commit in the repo, or None."""
-    result = subprocess.run(
-        ["git", "rev-list", "--max-parents=0", "HEAD"],
-        cwd=repo_root, capture_output=True, text=True,
-    )
-    if result.returncode != 0 or not result.stdout.strip():
-        return None
-    return result.stdout.strip().splitlines()[0].strip()
-
-
 def _load_previous_scan(scan_output_path: Path) -> Optional[dict]:
     if scan_output_path.exists():
         try:

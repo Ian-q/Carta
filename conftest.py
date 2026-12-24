@@ -150,8 +150,6 @@ def minimal_cfg():
         },
         "cross_project_recall": {
             "enabled": False,
-            "scope": ["quirk"],
-            "require_ollama_judge": True,
             "project_filter": {"mode": "all", "projects": []},
         },
         "modules": {
