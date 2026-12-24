@@ -943,7 +943,7 @@ Drains the visual queue. For each pending page it runs:
 1. glm-ocr text extraction → ingested into the hybrid text index
 2. ColPali page-image embedding → stored in the `_visual` collection
 
-Each page is checkpointed (`visual_pending → visual_done`) as it completes, so the pass is resumable — interrupt at any time and re-run; only unfinished pages are retried. A page that runs past `embed.visual_timeout_s` (a hung vision model) is counted as failed and left pending, and the drain moves on. A sidecar whose source file is gone is skipped with one line per file and not counted as a failure; `carta doctor` lists such orphan sidecars and `carta doctor --fix` moves them to `.carta/quarantine/` (their Qdrant points are left alone; `carta embed --repair` purges orphaned `_visual` points).
+Each page is checkpointed (`visual_pending → visual_done`) as it completes, so the pass is resumable — interrupt at any time and re-run; only unfinished pages are retried. A page that makes no progress for `embed.visual_timeout_s` (a hung vision model, or a generation that never ends) is cancelled, counted as failed and left pending, and the drain moves on. The limit is on inactivity, not total time: every finished model call counts as progress, so a deep-tier page that needs dozens of tiles is not cut off while its tiles keep finishing. A cancelled page stops at its next streamed line or step and writes nothing; if it has not stopped within `vision_call_timeout_s` + 60 s, the drain ends early rather than run two pages at once (the rest stay pending). A sidecar whose source file is gone is skipped with one line per file and not counted as a failure; `carta doctor` lists such orphan sidecars and `carta doctor --fix` moves them to `.carta/quarantine/` (their Qdrant points are left alone; `carta embed --repair` purges orphaned `_visual` points).
 
 The sidecar also records, per page, how many OCR text chunks the drain stored (`visual_text_chunks`), so `carta doctor` can compare the text pass and the drain against Qdrant separately. An image description that fails (a timeout, or a request larger than `vision_num_ctx`) does not hold the page back: the page is marked done with what did succeed, the failed call is recorded under `visual_failed`, and the end-of-run summary counts them. Re-run those pages with:
 
@@ -963,7 +963,7 @@ carta embed --visual     # slow, resumable: OCR text + ColPali for queued pages
 ```yaml
 embed:
   two_pass_visual: true      # default true — set false to revert to inline visual processing
-  visual_timeout_s: 900      # per-page timeout for the --visual drain (default: 900 s; 0 = unbounded)
+  visual_timeout_s: 900      # --visual drain: cancel a page after this long with no progress (default: 900 s; 0 = unbounded)
   colpali_enabled: null      # null = auto (search _visual when it exists); true = force; false = off
 ```
 

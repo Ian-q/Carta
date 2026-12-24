@@ -380,7 +380,8 @@ class TestVisualIntegrityScan:
         report = scan_corpus_integrity(CFG, tmp_path, client=client)
         assert report["visual_count_mismatches"] == {
             "docs/scan.pdf": {"sidecar": 3, "qdrant": 1,
-                              "missing_pages": [2, 3], "extra_pages": []}}
+                              "missing_pages": [2, 3], "extra_pages": [],
+                              "duplicate_points": 0}}
 
     def test_visual_counts_match_is_clean(self, tmp_path):
         src = tmp_path / "docs" / "ok.pdf"
@@ -458,7 +459,8 @@ class TestVisualIntegrityScan:
         report = scan_corpus_integrity(CFG, tmp_path, client=client)
         assert report["visual_count_mismatches"] == {
             "docs/scan.pdf": {"sidecar": 1, "qdrant": 2,
-                              "missing_pages": [], "extra_pages": [7]}}
+                              "missing_pages": [], "extra_pages": [7],
+                              "duplicate_points": 0}}
 
     def test_done_page_without_point_is_drift(self, tmp_path):
         self._pdf(tmp_path, "docs/scan.pdf")
@@ -470,7 +472,8 @@ class TestVisualIntegrityScan:
         report = scan_corpus_integrity(CFG, tmp_path, client=client)
         assert report["visual_count_mismatches"] == {
             "docs/scan.pdf": {"sidecar": 2, "qdrant": 1,
-                              "missing_pages": [2], "extra_pages": []}}
+                              "missing_pages": [2], "extra_pages": [],
+                              "duplicate_points": 0}}
 
     def test_duplicate_points_for_one_page_are_drift(self, tmp_path):
         """Two points on one page (a legacy slug-keyed ID beside the stable one)."""
@@ -482,7 +485,9 @@ class TestVisualIntegrityScan:
                 _vpoint("docs/scan.pdf", 1), _vpoint("docs/scan.pdf", 1)],
         })
         report = scan_corpus_integrity(CFG, tmp_path, client=client)
-        assert "docs/scan.pdf" in report["visual_count_mismatches"]
+        assert report["visual_count_mismatches"] == {
+            "docs/scan.pdf": {"sidecar": 1, "qdrant": 2, "missing_pages": [],
+                              "extra_pages": [], "duplicate_points": 1}}
 
     def test_out_of_colpali_scope_done_pages_expect_no_points(self, tmp_path):
         """The drain skips ColPali outside colpali_scoped_paths, so done pages

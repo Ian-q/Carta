@@ -64,6 +64,9 @@ def _visual_page_drift(sc: dict, rel: str, n_points: int, point_pages: set,
         "qdrant": n_points,
         "missing_pages": missing,
         "extra_pages": extra,
+        # Points beyond one per page: duplicate/legacy IDs, or points without
+        # a page_num — explains a count gap with no missing/extra page.
+        "duplicate_points": max(0, n_points - len(point_pages)),
     }
 
 
@@ -101,7 +104,8 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
                               (empty + partial + count mismatches; slug collisions
                                and stuck_stale excluded)
         visual_count_mismatches: {file_path: {"sidecar": n_done, "qdrant": n,
-                              "missing_pages": [...], "extra_pages": [...]}} —
+                              "missing_pages": [...], "extra_pages": [...],
+                              "duplicate_points": n}} —
                               real drift between the sidecar and the _visual
                               collection, reconciled per page (#93): a done page
                               with no point, a point for a page neither done nor

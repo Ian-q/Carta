@@ -211,7 +211,8 @@ def cmd_embed(args):
         if missing:
             print(
                 f"  skipped {len(missing)} file(s) whose source is missing; "
-                f"`carta doctor --fix` quarantines their sidecars.",
+                f"`carta doctor` lists their sidecars (its --fix quarantines them, "
+                f"alongside its environment fixes).",
                 flush=True,
             )
         timed_out = summary.get("pages_timed_out") or []
@@ -703,9 +704,18 @@ def _doctor_sidecar_hygiene(repo_root: Path, fix: bool, quiet: bool) -> dict:
                     print(f"       {old.relative_to(repo_root).as_posix()}")
                 if len(moved) > 20:
                     print(f"       … and {len(moved) - 20} more")
+                if orphans:
+                    print(f"     An orphan whose source is only absent on this branch can be "
+                          f"restored: move its sidecar back from {out['quarantine_dir']}/ to "
+                          f"the same path (otherwise its file is re-embedded and re-drained "
+                          f"from scratch when it returns).")
         elif to_move and not quiet:
             print("  → run `carta doctor --fix` to move them to .carta/quarantine/ "
                   "(nothing is deleted)")
+            if orphans:
+                print("     (a source absent only because another branch is checked out "
+                      "comes back without its sidecar and is fully re-embedded; leave "
+                      "those, or restore them from the quarantine folder later)")
     except OSError as e:
         out["error"] = str(e)
         if not quiet:
@@ -795,6 +805,9 @@ def cmd_doctor(args):
                             detail += f"; done but no point: pages {c['missing_pages']}"
                         if c.get("extra_pages"):
                             detail += f"; point but not queued/done: pages {c['extra_pages']}"
+                        if c.get("duplicate_points"):
+                            detail += (f"; {c['duplicate_points']} duplicate point(s) "
+                                       f"(legacy IDs or no page_num)")
                         print(f"  ⚠️  visual count mismatch: {fp} (sidecar {c['sidecar']} vs qdrant {c['qdrant']}{detail})")
                     for fp in orphan_vis:
                         print(f"  ⚠️  orphaned visual points: {fp}")

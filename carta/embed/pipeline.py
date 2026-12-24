@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import functools
 import shutil
 import sys
 import threading
@@ -1182,6 +1183,7 @@ def _visual_embed_one_page(
     embedder,
     verbose: bool = False,
     deep: bool = False,
+    watch: Optional["_PageWatch"] = None,
 ) -> bool:
     """OCR text + ColPali for a single 1-indexed page. Raise on failure.
 
@@ -1203,6 +1205,12 @@ def _visual_embed_one_page(
     rasterisation) — a known inefficiency acceptable for this slow pass.
 
     Raises on any failure so the caller leaves the page in visual_pending.
+
+    ``watch`` (#183) is the drain's per-page watchdog handle: progress is
+    reported through it (every deep-tier model call, the OCR step, the ColPali
+    step), and once its cancel event is set the page stops before its next
+    write or model step, raising ``_PageCancelled``, so an abandoned page never
+    runs alongside the next one.
 
     Returns ``{"text_chunks": n, "failed_descriptions": [...]}`` (#147, #148):
     ``text_chunks`` is the number of OCR/vision text points this page now has in
@@ -1238,15 +1246,24 @@ def _visual_embed_one_page(
 
             from carta.vision.classifier import PageClass
 
+            if watch is not None:
+                router.cancel_event = watch.cancel  # stops _route's model calls too
             profile = router.analyzer.analyze(fitz_page)
             _pop_router_failures(router, page)  # drop leftovers from an earlier attempt
             if deep or profile.page_class is PageClass.VECTOR_DRAWING:
-                chunks = router.extract_page_deep(fitz_page, page)
+                if watch is not None:
+                    chunks = router.extract_page_deep(
+                        fitz_page, page, cancel_event=watch.cancel, on_progress=watch.beat)
+                else:
+                    chunks = router.extract_page_deep(fitz_page, page)
             else:
                 chunks = router._route(fitz_page, page, profile, doc)
         finally:
             doc.close()
     failed_descriptions = _pop_router_failures(router, page)
+    if watch is not None:
+        watch.check()  # timed out during OCR: write nothing for this page
+        watch.beat()
 
     text_coll = collection_for_doc_type(cfg, "image_description")
     text_chunks: Optional[int] = None
@@ -1311,6 +1328,8 @@ def _visual_embed_one_page(
         ]
         _replace_page_ocr_points(client, text_coll, current_path, page, keep_ids=keep_ids)
         text_chunks = len(keep_ids)
+        if watch is not None:
+            watch.beat()
         if verbose:
             print(
                 f"    visual: page {page} OCR → {len(image_chunks)} chunk(s)",
@@ -1328,7 +1347,12 @@ def _visual_embed_one_page(
     if scopes and not _colpali_path_in_scope(current_path, scopes):
         pass  # out of ColPali scope: OCR chunks above still upserted
     else:
+        if watch is not None:
+            watch.check()
         page_results = embedder.embed_pdf_pages(file_path, page_nums=[page])
+        if watch is not None:
+            watch.check()  # timed out during the ColPali pass: do not upsert
+            watch.beat()
         if page_results:
             result = page_results[0]
             png_path = embedder.save_page_cache(file_path, page, result["png_bytes"])
@@ -1418,25 +1442,66 @@ def visual_text_counts_from_qdrant(client, cfg: dict, rel_path: str) -> dict[int
             return counts
 
 
-VISUAL_PAGE_TIMEOUT_S = 900  # fallback when cfg lacks embed.visual_timeout_s (#183)
+# Extra seconds, beyond one vision call's read timeout, that a timed-out page's
+# worker gets to notice its cancel event and stop before the drain moves on.
+_CANCEL_GRACE_EXTRA_S = 60
 
 
 class _PageTimeout(Exception):
-    """A visual-drain page exceeded ``embed.visual_timeout_s`` (#183)."""
+    """A visual-drain page made no progress for ``embed.visual_timeout_s`` (#183)."""
 
 
-def _run_page_with_timeout(fn, timeout_s):
-    """Run ``fn()`` on a daemon thread and wait at most ``timeout_s`` seconds.
+class _PageCancelled(Exception):
+    """Raised inside an abandoned page's worker once its cancel event is set."""
 
-    Returns ``fn``'s result, re-raises its exception, or raises
-    :class:`_PageTimeout` when it is still running at the deadline. A
-    ``timeout_s`` of 0/None/negative means unbounded. The abandoned thread is
-    not killable: it is a daemon (dies at process exit), and the caller leaves
-    the page pending, so anything it writes later is the same page's
-    idempotent points, overwritten by the next drain.
+
+class _DrainStopped(Exception):
+    """A timed-out page's worker did not stop within the grace period."""
+
+
+class _PageWatch:
+    """Cancel signal and progress clock shared by a page's worker and its watchdog.
+
+    The worker calls :meth:`beat` after each finished step (every deep-tier
+    model call, the OCR step, the ColPali step) and :meth:`check` before each
+    write; the watchdog times the page by the time since the last beat, so a
+    long deep page that keeps finishing tiles is never cut off (#183).
+    """
+
+    def __init__(self) -> None:
+        self.cancel = threading.Event()
+        self._last = time.monotonic()
+
+    def beat(self) -> None:
+        self._last = time.monotonic()
+
+    def idle_s(self) -> float:
+        return time.monotonic() - self._last
+
+    def check(self) -> None:
+        if self.cancel.is_set():
+            raise _PageCancelled("page timed out; abandoned")
+
+
+def _run_page_with_timeout(fn, timeout_s, watch: Optional[_PageWatch] = None,
+                           grace_s: float = 0):
+    """Run ``fn()`` on a daemon thread; fail it after ``timeout_s`` of no progress.
+
+    Progress is ``watch.beat()`` (the clock starts when the page starts).
+    Returns ``fn``'s result or re-raises its exception. When the page has been
+    idle for ``timeout_s``, the watchdog sets ``watch.cancel`` and waits up to
+    ``grace_s`` for the worker to stop — the worker checks the event between
+    model calls and before every write, and a streamed model call stops at its
+    next line — then raises :class:`_PageTimeout`. If the worker is still
+    running after the grace, it raises :class:`_DrainStopped` instead, so the
+    caller never starts another page beside it (concurrent Ollama streams,
+    PyMuPDF from two threads, two ColPali passes). A ``timeout_s`` of
+    0/None/negative means unbounded.
     """
     if not timeout_s or timeout_s <= 0:
         return fn()
+    watch = watch or _PageWatch()
+    watch.beat()
     holder: dict = {}
 
     def _worker():
@@ -1447,9 +1512,20 @@ def _run_page_with_timeout(fn, timeout_s):
 
     worker = threading.Thread(target=_worker, daemon=True, name="carta-visual-page")
     worker.start()
-    worker.join(timeout=timeout_s)
+    while True:
+        remaining = timeout_s - watch.idle_s()
+        if remaining <= 0:
+            break
+        worker.join(timeout=remaining)
+        if not worker.is_alive():
+            break
     if worker.is_alive():
-        raise _PageTimeout(f"exceeded {timeout_s}s")
+        watch.cancel.set()
+        worker.join(timeout=grace_s)
+        if worker.is_alive():
+            raise _DrainStopped(f"no progress for {timeout_s}s and did not stop "
+                                f"within {grace_s}s of being cancelled")
+        raise _PageTimeout(f"no progress for {timeout_s}s")
     if "error" in holder:
         raise holder["error"]
     return holder.get("value")
@@ -1473,8 +1549,8 @@ def _skip_missing_sources(repo_root: Path, queued: list[tuple], summary: dict) -
         summary["files_missing"].append(rel or str(sc_path))
         print(
             f"  visual: skipping {rel or sc_path} — source file not found "
-            f"({n} pending page(s) left queued; `carta doctor --fix` quarantines "
-            f"its sidecar)",
+            f"({n} pending page(s) left queued; `carta doctor` lists orphan "
+            f"sidecars)",
             flush=True,
         )
     return kept
@@ -1493,8 +1569,8 @@ def run_visual_embed(
     each pending page runs (a) glm-ocr text extraction → hybrid text index and
     (b) ColPali page-image embedding → ``_visual`` collection.  Each page is
     checkpointed immediately after success (``visual_pending → visual_done``);
-    a page that errors, or runs past ``embed.visual_timeout_s`` (#183), is left
-    pending for the next run. Sidecars whose source file is missing are skipped
+    a page that errors, or makes no progress for ``embed.visual_timeout_s``
+    (#183), is cancelled and left pending for the next run. Sidecars whose source file is missing are skipped
     and listed in ``files_missing`` (#173), not counted as failures.
 
     Args:
@@ -1513,7 +1589,8 @@ def run_visual_embed(
         Summary dict: ``{"pages_embedded": int, "pages_failed": int, "files": int,
         "descriptions_failed": int, "pages_with_failed_descriptions": int,
         "pages_requeued": int, "files_missing": [rel], "pages_timed_out":
-        ["rel:page"]}``. ``descriptions_failed`` counts failed model
+        ["rel:page"]}``, plus ``"stopped_early": reason`` when a timed-out
+        page did not stop in time and the drain ended early. ``descriptions_failed`` counts failed model
         calls on pages that were otherwise stored (so still marked done).
         When ColPali is unavailable the dict also contains ``"status": "visual_unavailable"``.
     """
@@ -1579,7 +1656,13 @@ def run_visual_embed(
         cache_dir=str(cache_dir_path),
     )
 
-    page_timeout_s = embed_cfg.get("visual_timeout_s", VISUAL_PAGE_TIMEOUT_S)
+    from carta.config import DEFAULTS
+    page_timeout_s = embed_cfg.get("visual_timeout_s", DEFAULTS["embed"]["visual_timeout_s"])
+    # How long a timed-out page's worker gets to stop: its blocking step is at
+    # most one vision read (vision_call_timeout_s), a ColPali pass or an upsert.
+    cancel_grace_s = float(embed_cfg.get(
+        "vision_call_timeout_s", DEFAULTS["embed"].get("vision_call_timeout_s", 300))
+    ) + _CANCEL_GRACE_EXTRA_S
 
     idx = 0
     try:
@@ -1591,12 +1674,14 @@ def run_visual_embed(
             for page in list(sc.get(VISUAL_PENDING_KEY, []) or []):
                 idx += 1
                 status.file_start(idx, f"page {page} of {rel_path}")
+                watch = _PageWatch()
                 try:
                     result = _run_page_with_timeout(
-                        lambda: _visual_embed_one_page(
+                        functools.partial(
+                            _visual_embed_one_page,
                             sc, page, cfg, client, repo_root, router, embedder,
-                            verbose, deep=deep),
-                        page_timeout_s,
+                            verbose, deep=deep, watch=watch),
+                        page_timeout_s, watch=watch, grace_s=cancel_grace_s,
                     )
                     move_to_done(sc, page)
                     updates = {
@@ -1626,16 +1711,27 @@ def run_visual_embed(
                     _update_sidecar(sc_path, updates)
                     summary["pages_embedded"] += 1
                     status.file_done(embedded=1)
-                except _PageTimeout:
+                except (_PageTimeout, _DrainStopped) as e:
                     file_failed = True
                     summary["pages_failed"] += 1
                     summary["pages_timed_out"].append(f"{rel_path}:{page}")
                     status.file_done(errors=1)
                     print(
-                        f"  visual: page {page} of {rel_path} timed out after "
+                        f"  visual: page {page} of {rel_path} timed out: no progress for "
                         f"{page_timeout_s}s (embed.visual_timeout_s) — left pending",
                         flush=True,
                     )
+                    if isinstance(e, _DrainStopped):
+                        summary["stopped_early"] = (
+                            f"page {page} of {rel_path} did not stop within "
+                            f"{cancel_grace_s:g}s of timing out")
+                        print(
+                            f"  visual: that page is still running after "
+                            f"{cancel_grace_s:g}s; stopping the drain so two pages never "
+                            f"run at once (the remaining pages stay pending)",
+                            flush=True,
+                        )
+                        raise
                 except Exception as e:
                     file_failed = True
                     summary["pages_failed"] += 1
@@ -1652,6 +1748,9 @@ def run_visual_embed(
                 _delete_visual_orphans(client, cfg, rel_path, list(sc[VISUAL_DONE_KEY]))
                 if sc.get("deep_scan") == "requested":
                     _update_sidecar(sc_path, {"deep_scan": "done"})
+    except _DrainStopped:
+        status.finish("failed")
+        return summary
     except BaseException:
         status.finish("failed")
         raise

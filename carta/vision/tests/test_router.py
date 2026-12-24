@@ -1,5 +1,6 @@
 """Tests for carta.vision.router — SmartRouter and extract_image_descriptions_intelligent."""
 import pytest
+import threading
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -1328,6 +1329,83 @@ class TestExtractPageDeep:
         with patch.object(router, "_call_ollama_vision", return_value="txt"):
             result = router.extract_page_deep(page, 1)
         assert len(result) > 2  # multi-tile page, more than a single tile's worth
+
+
+class TestExtractPageDeepCancel:
+    """#183: the drain's per-page watchdog cancels an abandoned deep page and
+    times the page by inactivity, so the deep loop must check a cancel event
+    between calls and report progress after each model call."""
+
+    def test_progress_reported_after_every_model_call(self):
+        router = SmartRouter(_cfg())
+        page = _deep_page(0.0, 0.0, 1000.0, 200.0)
+        beats = []
+        with patch.object(router, "_call_ollama_vision", return_value="txt") as call:
+            router.extract_page_deep(page, 1, on_progress=lambda: beats.append(1))
+        assert call.call_count > 2
+        assert len(beats) == call.call_count
+
+    def test_cancel_stops_further_tiles_and_calls(self):
+        router = SmartRouter(_cfg())
+        page = _deep_page(0.0, 0.0, 1000.0, 200.0)
+        cancel = threading.Event()
+
+        def first_call_then_cancel(*a, **k):
+            cancel.set()  # the watchdog fires while this call runs
+            return "txt"
+
+        with patch.object(router, "_call_ollama_vision",
+                          side_effect=first_call_then_cancel) as call:
+            router.extract_page_deep(page, 1, cancel_event=cancel)
+        assert call.call_count == 1
+        assert page.get_pixmap.call_count == 1
+
+    def test_cancel_is_passed_to_each_streamed_call(self):
+        router = SmartRouter(_cfg())
+        page = _deep_page()
+        cancel = threading.Event()
+        with patch.object(router, "_call_ollama_vision", return_value="txt") as call:
+            router.extract_page_deep(page, 1, cancel_event=cancel)
+        assert all(c.kwargs.get("cancel_event") is cancel for c in call.call_args_list)
+
+    def test_streamed_call_stops_reading_when_cancelled(self):
+        """A runaway generation streams forever; a set cancel event ends it at
+        the next streamed line instead of after the whole response."""
+        router = SmartRouter(_cfg())
+        cancel = threading.Event()
+        read = []
+
+        def endless():
+            while True:
+                read.append(1)
+                if len(read) == 3:
+                    cancel.set()
+                if len(read) > 100:
+                    raise AssertionError("kept reading after cancel")
+                yield b'{"response": "x", "done": false}'
+
+        resp = _ok_stream()
+        resp.iter_lines.return_value = endless()
+        with patch("carta.vision.router.requests") as mock_requests:
+            mock_requests.post.return_value = resp
+            with pytest.raises(RuntimeError, match="cancel"):
+                router._call_ollama_vision(b"png", model="m", prompt="p",
+                                           cancel_event=cancel)
+        assert len(read) == 3
+
+    def test_router_level_cancel_event_stops_every_streamed_call(self):
+        """The drain runs one page at a time and sets router.cancel_event to the
+        page's cancel signal, so calls made by the ordinary routing paths (which
+        take no cancel argument) stop too."""
+        router = SmartRouter(_cfg())
+        assert router.cancel_event is None
+        router.cancel_event = threading.Event()
+        router.cancel_event.set()
+        resp = _ok_stream()
+        with patch("carta.vision.router.requests") as mock_requests:
+            mock_requests.post.return_value = resp
+            with pytest.raises(RuntimeError, match="cancel"):
+                router._call_ollama_vision(b"png", model="m", prompt="p")
 
 
 # ---------------------------------------------------------------------------
