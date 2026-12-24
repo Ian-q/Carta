@@ -25,7 +25,7 @@ def _project(root, name, url="http://qdrant.example:6333"):
 
 
 def _args(**kw):
-    base = {"check": False, "json": True, "scan": None}
+    base = {"check": False, "json": True, "scan": None, "worktrees": False}
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -151,10 +151,10 @@ def test_worktrees_of_registered_projects_are_listed(home, capsys, monkeypatch):
     wt = _project(home / "alpha-wt", "alpha", url="http://stale.example:6333")
     register_project(main, "alpha", "http://qdrant.example:6333")
     monkeypatch.setattr(
-        status, "list_worktrees",
-        lambda root: [wt] if root.resolve() == main.resolve() else [],
+        status, "worktree_layout",
+        lambda root: (main, [wt]) if root.resolve() == main.resolve() else (None, []),
     )
-    doc = _run_json(capsys)
+    doc = _run_json(capsys, worktrees=True)  # collapsed by default since #175
     rows = {r["path"]: r for r in doc["others"]}
     assert rows[str(wt.resolve())]["source"] == "worktree"
     assert rows[str(wt.resolve())]["qdrant_url"] == "http://stale.example:6333"

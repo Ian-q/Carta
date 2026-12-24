@@ -1184,41 +1184,99 @@ def cmd_status(args):
     # every known project, then (with --scan) unregistered configs on disk. The
     # registry alone under-reports (#117): it misses worktrees, which carry their
     # own .carta/config.yaml, and any project no carta command has run in.
+    #
+    # Linked worktrees are then collapsed under their main checkout (#175): they
+    # share its collections and their committed sidecars lag it, so a row each
+    # is noise. The main row carries a count; --worktrees lists them.
     scan_root = getattr(args, "scan", None)
+    show_worktrees = getattr(args, "worktrees", False)
     seen = {current_path} if current_path else set()
     candidates = []  # (path, registry_entry_or_None, source)
+    parent_of = {}   # resolved linked-worktree path -> resolved main-checkout path
+    laid_out = set()  # main checkouts whose worktree layout is already recorded
+
+    def _key(path):
+        try:
+            return str(Path(path).resolve())
+        except OSError:
+            return None
 
     def _add(path, entry, source):
-        try:
-            key = str(Path(path).resolve())
-        except OSError:
-            return
-        if key in seen:
+        key = _key(path)
+        if key is None or key in seen:
             return
         seen.add(key)
         candidates.append((Path(key), entry, source))
+
+    def _layout(root):
+        """Record root's worktrees; queue its main checkout and linked worktrees."""
+        main, linked = status_mod.worktree_layout(root)
+        main_key = _key(main) if main is not None else None
+        if main_key is None or main_key in laid_out:
+            return
+        laid_out.add(main_key)
+        main_has_cfg = status_mod.read_project_config(main_key) is not None
+        if main_has_cfg:
+            _add(main_key, None, "unregistered")
+        for wt in linked:
+            wt_key = _key(wt)
+            if wt_key is None:
+                continue
+            if main_has_cfg:
+                parent_of[wt_key] = main_key
+            _add(wt_key, None, "worktree")
 
     registry = sorted(load_registry(), key=lambda e: e["last_seen"], reverse=True)
     for entry in registry:
         _add(entry["path"], entry, "registered")
     roots = ([Path(current_path)] if current_path else []) + [Path(e["path"]) for e in registry]
     for root in roots:
-        for wt in status_mod.list_worktrees(root):
-            _add(wt, None, "worktree")
+        _layout(root)
     if scan_root:
         for found in status_mod.scan_for_projects(scan_root):
+            _layout(found)
             _add(found, None, "unregistered")
 
+    worktree_count = {}
+    for child, parent in parent_of.items():
+        worktree_count[parent] = worktree_count.get(parent, 0) + 1
+    if current is not None:
+        current["worktrees"] = worktree_count.get(current_path, 0)
+
+    # Display order: each project, then (with --worktrees) its linked worktrees.
+    ordered = []
+    linked_rows = {}
+    for cand in candidates:
+        key = str(cand[0])
+        if key in parent_of and key != current_path:
+            linked_rows.setdefault(parent_of[key], []).append(cand)
+    if show_worktrees and current_path:
+        ordered += linked_rows.get(current_path, [])
+    for cand in candidates:
+        key = str(cand[0])
+        if key in parent_of:
+            continue
+        ordered.append(cand)
+        if show_worktrees:
+            ordered += linked_rows.get(key, [])
+
     others = []
-    for path, entry, source in candidates:
+    for path, entry, source in ordered:
         # Prefer the live config over the registry's copy: the registry records
         # the URL as of the last command, and a stale URL is what we must show.
         live = status_mod.read_project_config(path)
         name = (live[0] if live else None) or (entry or {}).get("name") or path.name
         qdrant_url = (live[1] if live else None) or (entry or {}).get("qdrant_url")
         snap = status_mod.gather_project_status(path, name=name, qdrant_url=qdrant_url)
-        snap["source"] = source
+        key = str(path)
+        if key in parent_of:
+            snap["source"] = "worktree"
+            snap["worktree_of"] = parent_of[key]
+        else:
+            snap["source"] = source
+            snap["worktrees"] = worktree_count.get(key, 0)
         others.append(snap)
+    hidden = 0 if show_worktrees else sum(1 for k in parent_of if k != current_path)
 
     if check:
         # One probe per distinct endpoint, so a dead URL is flagged on every row.
@@ -1250,8 +1308,12 @@ def cmd_status(args):
         for snap in others:
             print(status_mod.format_other(snap, color=color))
         if any(s.get("source") == "unregistered" for s in others):
-            print("\n[unregistered] projects were found by --scan; run any carta command "
+            print("\n[unregistered] projects were found on disk (by --scan, or as a worktree's "
+                  "main checkout); run any carta command "
                   "inside one (e.g. `carta status`) to register it.")
+    if hidden:
+        print(f"\n{hidden} git worktree{'s' if hidden != 1 else ''} collapsed under "
+              "their main project; `carta status --worktrees` lists them.")
 
 
 def _print_stale_result(result, scfg):
@@ -1829,6 +1891,11 @@ def main():
     )
     status_p.add_argument(
         "--json", action="store_true", help="Output status as JSON",
+    )
+    status_p.add_argument(
+        "--worktrees", action="store_true",
+        help="List each git worktree of a project as its own row (default: collapse "
+             "them into a count on the main project's row)",
     )
     status_p.add_argument(
         "--scan", metavar="ROOT", nargs="?", const="~", default=None,

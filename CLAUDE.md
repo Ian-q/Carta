@@ -185,7 +185,7 @@ keeping the board honest.
 | `doctor` | Diagnose environment (Qdrant/Ollama/models); `--fix` auto-installs. Also counts nested/junk sidecars (`sidecar_hygiene` in `--json`); `--fix` moves them to `.carta/quarantine/<ts>/` (never deletes) |
 | `eval` | Score retrieval quality against an eval set |
 | `remember` | Capture a curated note (quirk / bug-note / helpful-note); `--about <file>` associates it with a source file |
-| `status` | System-wide status across registered projects (`~/.carta/registry.json`) |
+| `status` | System-wide status across registered projects (`~/.carta/registry.json`). Git worktrees of a project collapse into a `+N worktrees` count on its main row; `--worktrees` lists them |
 | `statusline` | Status-line widget output (embed progress) |
 | `hook` | Install/run the stale-reference git hook (`hook install`, `hook check`; pre-push default) |
 | `claude-md` | Reconcile CLAUDE.md against the docs graph: `check` reports superseded sections (JSON), `record` stamps the sync sidecar. Pairs with the `/claude-md-sync` skill |

@@ -216,11 +216,15 @@ def read_project_config(root) -> tuple | None:
     return str(name), data.get("qdrant_url")
 
 
-def list_worktrees(repo_root) -> list:
-    """Other git worktrees of ``repo_root`` that carry a .carta/config.yaml.
+def worktree_layout(repo_root) -> tuple:
+    """Return ``(main, linked)`` for the git repository holding ``repo_root``.
 
-    Uses ``git worktree list --porcelain``; a non-git directory, a missing git,
-    or a slow git yields []. ``repo_root`` itself is excluded.
+    ``main`` is the main working tree (the first entry of ``git worktree list
+    --porcelain``), or None for a bare repository; ``linked`` is every other
+    worktree that carries a .carta/config.yaml, in git's order. ``repo_root``
+    may be the main tree or any linked worktree: the answer is the same.
+
+    A non-git directory, a missing git, or a slow git yields ``(None, [])``.
     """
     try:
         out = subprocess.run(
@@ -228,25 +232,46 @@ def list_worktrees(repo_root) -> list:
             capture_output=True, text=True, timeout=5,
         )
     except Exception:
-        return []
+        return None, []
     if out.returncode != 0:
-        return []
+        return None, []
+    main = None
+    linked = []
+    first = True
+    for block in out.stdout.split("\n\n"):
+        lines = block.strip().splitlines()
+        if not lines or not lines[0].startswith("worktree "):
+            continue
+        wt = Path(lines[0][len("worktree "):])
+        if first:
+            first = False
+            if "bare" not in lines[1:]:
+                main = wt
+            continue
+        if _has_config(wt):
+            linked.append(wt)
+    return main, linked
+
+
+def list_worktrees(repo_root) -> list:
+    """Other git worktrees of ``repo_root`` that carry a .carta/config.yaml.
+
+    Uses ``git worktree list --porcelain``; a non-git directory, a missing git,
+    or a slow git yields []. ``repo_root`` itself is excluded.
+    """
+    main, linked = worktree_layout(repo_root)
     try:
         own = Path(repo_root).resolve()
     except OSError:
         own = Path(repo_root)
     found = []
-    for line in out.stdout.splitlines():
-        if not line.startswith("worktree "):
-            continue
-        wt = Path(line[len("worktree "):])
+    for wt in ([main] if main is not None and _has_config(main) else []) + linked:
         try:
             if wt.resolve() == own:
                 continue
         except OSError:
             continue
-        if _has_config(wt):
-            found.append(wt)
+        found.append(wt)
     return found
 
 
@@ -385,6 +410,10 @@ def _qdrant_lines(snap: dict, color: bool) -> list:
     return lines
 
 
+def _worktree_note(n: int) -> str:
+    return f"+{n} worktree{'s' if n != 1 else ''}"
+
+
 def format_current(snap: dict, *, color: bool = True) -> str:
     """Render the detailed multi-line block for the current project."""
     header = (
@@ -397,6 +426,8 @@ def format_current(snap: dict, *, color: bool = True) -> str:
     flag_line = _flag_line(snap["corpus"], color)
     if flag_line:
         lines.append("  " + flag_line)
+    if snap.get("worktrees"):
+        lines.append("  " + _worktree_note(snap["worktrees"]))
     lines += ["  " + ln for ln in _qdrant_lines(snap, color)]
     return "\n".join(lines)
 
@@ -425,6 +456,8 @@ def format_other(snap: dict, *, color: bool = True) -> str:
         if co["total"] and not co["pending"] and not co["stale"] and not co.get("changed"):
             parts.append("all done")
         summary = " · ".join(parts)
+    if snap.get("worktrees"):
+        summary += " · " + _worktree_note(snap["worktrees"])
     line = f"  {snap['name']:<14} {word} {summary}   {_home_path(snap['path'])}"
     source = snap.get("source")
     if source in ("worktree", "unregistered"):
