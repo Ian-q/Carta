@@ -539,7 +539,7 @@ def test_shallow_clone_is_replayed_from_its_boundary(history, tmp_path):
     repo, c = history
     clone = tmp_path / "shallow"
     subprocess.run(["git", "clone", "-q", "--depth", "4", "file://" + str(repo.root), str(clone)],
-                   check=True, capture_output=True)
+                   check=True, capture_output=True, timeout=120)
     report = run_replay(clone, per_commit=True, **OPTS)
     assert report["population"]["commits_scanned"] == 4
     assert report["population"]["skipped"]["root_commit"] == 1
@@ -682,7 +682,7 @@ def test_python_dash_m_entry_point(history):
     proc = subprocess.run(
         [sys.executable, "-m", "carta.graph.eval.replay", "--repo", str(repo.root),
          "--no-cache", "--max-files", "5", "--resamples", "50"],
-        capture_output=True, text=True)
+        capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.startswith("Replay  repo=")
 
@@ -734,7 +734,7 @@ def _fast_import(repo, n_commits: int, n_docs: int) -> None:
         commit(f"change {n}", change)
     stream = "".join(out).encode()
     proc = subprocess.run(["git", "fast-import", "--quiet"], cwd=str(repo.root), input=stream,
-                          capture_output=True)
+                          capture_output=True, timeout=120)
     assert proc.returncode == 0, proc.stderr
 
 

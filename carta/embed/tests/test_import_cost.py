@@ -141,7 +141,7 @@ def test_pipeline_import_does_not_pull_in_torch_at_runtime():
         "from carta.embed.pipeline import run_search\n"
         "print('torch' in sys.modules, 'transformers' in sys.modules)\n"
     )
-    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, f"probe failed:\n{r.stdout}\n{r.stderr}"
     assert r.stdout.strip() == "False False", (
         f"torch/transformers imported transitively: {r.stdout.strip()}"

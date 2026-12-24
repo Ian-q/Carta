@@ -439,7 +439,7 @@ def test_a_shallow_clone_is_mined_as_far_as_its_history_goes(git_repo, tmp_path)
     repo = seed_history(git_repo)
     clone = tmp_path / "four"
     subprocess.run(["git", "clone", "-q", "--depth", "4", repo.root.as_uri(), str(clone)],
-                   check=True, capture_output=True)
+                   check=True, capture_output=True, timeout=120)
     report = build_graph(clone, SMALL)["cochange"]
     # The boundary commit looks like a root and is not counted; "change a" is.
     assert report["status"] == "ok" and report["shallow"] is True
@@ -448,7 +448,7 @@ def test_a_shallow_clone_is_mined_as_far_as_its_history_goes(git_repo, tmp_path)
     for depth, name in ((1, "one"), (2, "two")):
         clone = tmp_path / name
         subprocess.run(["git", "clone", "-q", "--depth", str(depth), repo.root.as_uri(),
-                        str(clone)], check=True, capture_output=True)
+                        str(clone)], check=True, capture_output=True, timeout=120)
         report = build_graph(clone, SMALL)["cochange"]
         assert report["status"] == "ok" and report["shallow"] is True
         assert report["commits"] == depth and report["edges"] == 0
@@ -461,10 +461,10 @@ def test_a_deepened_shallow_clone_is_mined_again_from_the_start(git_repo, tmp_pa
     repo = seed_history(git_repo)
     clone = tmp_path / "clone"
     subprocess.run(["git", "clone", "-q", "--depth", "1", repo.root.as_uri(), str(clone)],
-                   check=True, capture_output=True)
+                   check=True, capture_output=True, timeout=120)
     build_graph(clone, SMALL)
     subprocess.run(["git", "fetch", "-q", "--unshallow"], cwd=str(clone), check=True,
-                   capture_output=True)
+                   capture_output=True, timeout=120)
     assert "cochange_behind" in graph_status(clone, SMALL)["stale_reasons"]
     report = build_graph(clone, SMALL)["cochange"]
     assert report["full"] is True and report["shallow"] is False

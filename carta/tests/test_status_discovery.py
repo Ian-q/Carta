@@ -81,12 +81,12 @@ def test_list_worktrees_returns_worktrees_with_carta_config(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com"]
-    subprocess.run(git + ["init", "-q"], check=True)
-    subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    subprocess.run(git + ["init", "-q"], check=True, timeout=120)
+    subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "init"], check=True, timeout=120)
     with_cfg = tmp_path / "wt-a"
     without_cfg = tmp_path / "wt-b"
-    subprocess.run(git + ["worktree", "add", "-q", str(with_cfg)], check=True)
-    subprocess.run(git + ["worktree", "add", "-q", str(without_cfg)], check=True)
+    subprocess.run(git + ["worktree", "add", "-q", str(with_cfg)], check=True, timeout=120)
+    subprocess.run(git + ["worktree", "add", "-q", str(without_cfg)], check=True, timeout=120)
     _project(with_cfg, "repo")
     found = [p.resolve() for p in status.list_worktrees(repo)]
     assert found == [with_cfg.resolve()]
