@@ -2,12 +2,22 @@ name: Release
 
 # Releases are cut from a tag, never from a branch (#187). The version bump and the
 # CHANGELOG heading land on main in a normal PR first; pushing tag vX.Y.Z then runs
-# verify → publish (PyPI trusted publishing) → GitHub Release. Nothing here writes
-# to the repository except the GitHub Release itself.
+# verify → build → (test, smoke) → publish (PyPI trusted publishing) → GitHub Release.
+# Nothing here writes to the repository except the GitHub Release itself.
+#
+# The dists that get published come from the `build` job alone: a clean checkout of
+# the tagged commit that installs nothing but a hash-pinned `build`
+# (.github/release-build-requirements.txt). The `test` and `smoke` jobs install dev
+# dependencies and run the code, so they only ever *read* the `dist` artifact and
+# upload nothing; artifacts are immutable per name within a run, so no later job can
+# replace what `build` uploaded.
 #
 # workflow_dispatch is a dry run: pick a branch or tag under "Use workflow from",
 # give the version it should be released as, and every check, the tests, the build
 # and the wheel smoke test run against it. It never publishes.
+#
+# Third-party actions are pinned to full commit SHAs; .github/dependabot.yml keeps
+# them current.
 
 on:
   push:
@@ -29,12 +39,13 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify, test, build
+    name: Verify tag and versions
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
 
     steps:
       - name: Resolve the release tag
@@ -43,7 +54,15 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_VERSION: ${{ inputs.version }}
+          DELETED: ${{ github.event.deleted }}
         run: |
+          # Deleting a v* tag also fires this workflow, and GitHub then sets
+          # github.sha to the default branch's tip: without this stop, a deleted tag
+          # would build and publish main under the deleted tag's version.
+          if [ "$DELETED" = "true" ]; then
+            echo "::error::Tag $REF_NAME was deleted; nothing to release. This failed run is expected and harmless."
+            exit 1
+          fi
           if [ "$EVENT" = "push" ]; then
             TAG="$REF_NAME"
           else
@@ -53,18 +72,28 @@ jobs:
             echo "::error::'$TAG' is not a release tag (expected vX.Y.Z)"
             exit 1
           fi
+          if printf '%s' "$TAG" | grep -Eq '(a|b|rc)[0-9]+$'; then
+            PRERELEASE=true
+          else
+            PRERELEASE=false
+          fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
-          echo "Release tag: $TAG (dry run: $([ "$EVENT" = push ] && echo no || echo yes))"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "Release tag: $TAG (prerelease: $PRERELEASE, dry run: $([ "$EVENT" = push ] && echo no || echo yes))"
 
       # On a tag push github.sha is the tagged commit; on a dry run it is the
-      # selected branch or tag. Either way the code built is the code checked.
-      - uses: actions/checkout@v5
+      # selected branch or tag. Every job checks out this same commit.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
+      # A mistake guard only, not a security control: anyone who can push a v* tag
+      # could also edit this check in the tagged commit. The real gates are the tag
+      # ruleset (only admins create/update/delete v* tags) and the `release`
+      # environment's deployment rule (v* tags only); see docs/HANDOFF.md.
       - name: Tag must be on main
         if: github.event_name == 'push'
         run: |
@@ -74,52 +103,111 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
 
+      # Stdlib only; nothing is installed in this job.
       - name: Version files and CHANGELOG match the tag
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: python -I scripts/check_release_version.py "$TAG" --notes-out release-notes.md
 
-      - name: Install package with dev extras
-        run: |
-          python -m pip install --upgrade pip build
-          pip install -e '.[dev]'
-
-      - name: Run tests
-        run: pytest carta/ -q
-
-      - name: Build sdist and wheel
-        env:
-          VERSION: ${{ steps.tag.outputs.version }}
-        run: |
-          python -m build --outdir dist
-          ls -l dist
-          test -f "dist/carta_cc-${VERSION}.tar.gz"
-          test -f "dist/carta_cc-${VERSION}-py3-none-any.whl"
-
-      - name: Smoke-test the installed wheel
-        env:
-          VERSION: ${{ steps.tag.outputs.version }}
-        run: bash scripts/wheel-smoke.sh "dist/carta_cc-${VERSION}-py3-none-any.whl"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: dist
-          path: dist/
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-notes
           path: release-notes.md
           if-no-files-found: error
 
+  build:
+    name: Build sdist and wheel
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      - name: Install the hash-pinned build front-end only
+        run: python -m pip install --require-hashes -r .github/release-build-requirements.txt
+
+      - name: Build sdist and wheel
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          python -m build --outdir dist
+          ls -l dist
+          test -f "dist/carta_cc-${VERSION}.tar.gz"
+          test -f "dist/carta_cc-${VERSION}-py3-none-any.whl"
+          # Exactly those two files, nothing else gets published.
+          test "$(ls dist | wc -l)" -eq 2
+          sha256sum dist/*
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  test:
+    name: Test suite
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Runs the code under test with dev dependencies installed. Uploads nothing.
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      - name: Install package with dev extras
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e '.[dev]'
+
+      - name: Run tests
+        run: pytest carta/ -q
+
+  smoke:
+    name: Smoke-test the built wheel
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Installs and runs the wheel build produced. Reads the dist artifact; uploads nothing.
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+
+      - name: Smoke-test the installed wheel
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: bash scripts/wheel-smoke.sh "dist/carta_cc-${VERSION}-py3-none-any.whl"
+
   publish:
     name: Publish to PyPI
-    needs: verify
+    needs: [verify, build, test, smoke]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -129,12 +217,17 @@ jobs:
     permissions:
       id-token: write   # PyPI trusted publishing (OIDC); no API token
     steps:
-      - uses: actions/download-artifact@v8
+      # Only the build job uploads an artifact named `dist`.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
 
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          # A re-run after a partial success (PyPI took the files, a later job
+          # failed) must not fail on "file already exists".
+          skip-existing: true
 
   github-release:
     name: Create GitHub Release
@@ -145,11 +238,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-notes
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
@@ -159,10 +252,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           TAG: ${{ needs.verify.outputs.tag }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
         run: |
           if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
             echo "Release $TAG already exists — skipping."
           else
+            flags=()
+            if [ "$PRERELEASE" = "true" ]; then
+              flags+=(--prerelease)
+            fi
             gh release create "$TAG" -R "$REPO" --verify-tag --title "$TAG" \
-              --notes-file release-notes.md dist/*
+              "${flags[@]}" --notes-file release-notes.md dist/*
           fi

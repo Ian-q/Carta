@@ -54,13 +54,34 @@ intentional local edit (`.carta/config.yaml` — this machine's model/URL choice
 ## Release mechanics
 
 Releases are cut from a tag and the workflow never writes to `main` (#187). `release.yml`
-fires on a `v*` tag push: it checks out the **tagged commit**, fails unless that commit is on
-`main`, runs `scripts/check_release_version.py` (fails unless `carta/__init__.py`,
-`.claude-plugin/plugin.json` and both versions in `.claude-plugin/marketplace.json` equal the
-tag, and `CHANGELOG.md` has a non-empty `## [X.Y.Z]` section), runs the test suite on 3.12,
-builds sdist + wheel and smoke-tests the wheel in a clean venv (`scripts/wheel-smoke.sh`),
-publishes to PyPI by **trusted publishing** (OIDC, `release` environment, no token), then
-creates the GitHub Release with that CHANGELOG section as its notes and the dists attached.
+fires on a `v*` tag push and runs these jobs, each on a fresh checkout of the **tagged commit**:
+
+- `verify` — fails unless that commit is on `main`, then runs `scripts/check_release_version.py`
+  (fails unless `carta/__init__.py`, `.claude-plugin/plugin.json` and both versions in
+  `.claude-plugin/marketplace.json` equal the tag, and `CHANGELOG.md` has a non-empty
+  `## [X.Y.Z]` section). Installs nothing.
+- `build` — installs only the hash-pinned `build` from `.github/release-build-requirements.txt`,
+  builds sdist + wheel, checks both filenames carry the version, uploads the `dist` artifact.
+  This is the only job whose output is published.
+- `test` (the suite on 3.12, dev extras) and `smoke` (`scripts/wheel-smoke.sh` on the built
+  wheel in a clean venv) — run the code with dev dependencies, read `dist`, upload nothing.
+- `publish` (needs all four) — PyPI **trusted publishing** (OIDC, `release` environment, no
+  token, `skip-existing` so a re-run after a partial success passes), then `github-release`
+  creates the GitHub Release with that CHANGELOG section as its notes and the dists attached
+  (`--prerelease` for an `a`/`b`/`rc` version).
+
+Every action is pinned to a commit SHA; `.github/dependabot.yml` proposes bumps weekly.
+
+**What actually gates a release.** The "tag must be on main" check is a mistake guard, not a
+control: whoever can push a `v*` tag can also edit that check in the commit they tag. The
+gates are repository settings (the lead configures them):
+
+- a **tag ruleset** on `refs/tags/v*` restricting creation, update and deletion to admins
+  (bypass list: repository admins only);
+- the **`release` environment** limited to deployments from `v*` tags (Settings →
+  Environments → release → Deployment branches and tags → selected, tag pattern `v*`), so the
+  PyPI OIDC token can only be minted for a tag run.
+
 So:
 
 1. Open a release PR (as #172 did for 0.20.1): bump the version in `carta/__init__.py`,
@@ -73,6 +94,8 @@ So:
    `git pull && git tag vX.Y.Z && git push origin vX.Y.Z`, and watch the Release workflow.
    A failed check publishes nothing: fix it in a PR, then move the tag to the new `main` commit
    (`git push --delete origin vX.Y.Z`, re-tag, push).
+   Deleting a tag fires the workflow too (a `v*` push event); its `verify` job stops it on
+   purpose (`github.event.deleted`), so expect one harmless failed run per deleted tag.
 4. Verify the endpoints, not the badge: `https://pypi.org/pypi/carta-cc/X.Y.Z/json` (the bare
    `/pypi/carta-cc/json` lags for minutes — see `docs/quirks/`) and the GitHub Release.
    Locally, `pipx upgrade` sees the lag too: `pipx runpip carta-cc install --no-deps
