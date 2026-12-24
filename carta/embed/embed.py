@@ -349,6 +349,9 @@ def upsert_chunks(chunks: list[dict], cfg: dict, client: QdrantClient = None,
     # Determine schema ONCE before the chunk loop so every point in this batch
     # is written in the format that matches the collection.  No per-point guessing.
     is_hybrid = collection_is_hybrid(client, coll_name)
+    # The query side encodes with the configured model; indexing must match (#159).
+    from carta.embed.sparse import bm25_model_for
+    bm25_model = bm25_model_for(cfg)
 
     def build_point(chunk: dict, vec: list[float]) -> PointStruct:
         if len(vec) != VECTOR_DIM:
@@ -382,7 +385,7 @@ def upsert_chunks(chunks: list[dict], cfg: dict, client: QdrantClient = None,
 
         if is_hybrid:
             from carta.embed.sparse import embed_sparse_document
-            sv = embed_sparse_document(_embed_input(chunk))
+            sv = embed_sparse_document(_embed_input(chunk), model_name=bm25_model)
             vector: dict | list = {
                 DENSE_VECTOR_NAME: vec,
                 SPARSE_VECTOR_NAME: SparseVector(indices=sv.indices, values=sv.values),

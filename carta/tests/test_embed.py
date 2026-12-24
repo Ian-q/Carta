@@ -392,3 +392,58 @@ class TestGetEmbeddingValidation:
         mock_post.return_value = MagicMock(status_code=200, json=lambda: {})
         with pytest.raises(RuntimeError, match="empty|invalid"):
             get_embedding("CAN bus")
+
+
+class TestBm25ModelIndexQueryParity:
+    """Indexing must encode the sparse lane with the same configured BM25 model
+    the query side uses (#159). upsert_chunks used to call embed_sparse_document
+    with no model, so a project setting search.hybrid.bm25_model indexed with the
+    default and queried with its own model."""
+
+    CUSTOM = "Example/custom-bm25"
+
+    def _cfg(self, bm25_model=None):
+        cfg = {"project_name": "p", "qdrant_url": "http://localhost:6333",
+               "embed": {"ollama_url": "http://localhost:11434",
+                         "ollama_model": "m", "embedding_workers": 1}}
+        if bm25_model is not None:
+            cfg["search"] = {"hybrid": {"enabled": True, "bm25_model": bm25_model}}
+        return cfg
+
+    def _index_models(self, cfg):
+        from carta.embed.sparse import SparseVec
+        chunks = [{"slug": "s", "file_path": "docs/a.md", "text": "hello world",
+                   "chunk_index": 0, "doc_type": "unknown"}]
+        with patch("carta.embed.embed.get_embedding", return_value=[0.0] * 768), \
+             patch("carta.embed.embed.collection_is_hybrid", return_value=True), \
+             patch("carta.embed.embed.ensure_collection"), \
+             patch("carta.embed.sparse.embed_sparse_document",
+                   return_value=SparseVec(indices=[1], values=[1.0])) as enc:
+            upsert_chunks(chunks, cfg, client=MagicMock())
+        assert enc.call_count == 1
+        return [c.kwargs.get("model_name", c.args[1] if len(c.args) > 1 else None)
+                for c in enc.call_args_list]
+
+    def _query_model(self, cfg):
+        from carta.embed.pipeline import _hybrid_query_collection
+        from carta.embed.sparse import SparseVec, bm25_model_for
+        client = MagicMock()
+        client.query_points.return_value = MagicMock(points=[])
+        with patch("carta.embed.pipeline.embed_sparse_query",
+                   return_value=SparseVec(indices=[1], values=[1.0])) as enc:
+            _hybrid_query_collection(client, "p_doc", "q", [0.0] * 768, 5,
+                                     prefetch_limit=40, bm25_model=bm25_model_for(cfg))
+        return enc.call_args.kwargs["model_name"]
+
+    def test_index_uses_configured_bm25_model(self):
+        assert self._index_models(self._cfg(self.CUSTOM)) == [self.CUSTOM]
+
+    def test_index_and_query_use_the_same_model(self):
+        cfg = self._cfg(self.CUSTOM)
+        assert self._index_models(cfg) == [self._query_model(cfg)] == [self.CUSTOM]
+
+    def test_default_model_when_unconfigured(self):
+        from carta.embed.sparse import DEFAULT_BM25_MODEL
+        cfg = self._cfg()
+        assert self._index_models(cfg) == [DEFAULT_BM25_MODEL]
+        assert self._query_model(cfg) == DEFAULT_BM25_MODEL

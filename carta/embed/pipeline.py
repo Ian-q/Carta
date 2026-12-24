@@ -35,7 +35,7 @@ from carta.embed.embed import (
     SPARSE_VECTOR_NAME,
     UPSERT_CLIENT_TIMEOUT_S,
 )
-from carta.embed.sparse import embed_sparse_query
+from carta.embed.sparse import bm25_model_for, embed_sparse_query
 from carta.embed.filetypes import EMBEDDABLE_SUFFIXES, EMBEDDABLE_SUFFIXES_ORDERED
 from carta.embed.cancel import EmbedCancelled, check_cancel
 from carta.embed.sidecar_io import SidecarUnreadable, load_sidecar_for_update, write_yaml_atomic
@@ -2971,7 +2971,7 @@ def _focus_deep(client, collections: list[str], ff: Filter, query: str,
                     fused = _hybrid_query_collection(
                         client, coll_name, query, query_vec, limit,
                         prefetch_limit=hybrid_cfg.get("prefetch_limit", 40),
-                        bm25_model=hybrid_cfg.get("bm25_model", "Qdrant/bm25"),
+                        bm25_model=bm25_model_for(cfg),
                         query_filter=ff,
                         rrf_k=hybrid_cfg.get("rrf_k", 2))
                     for entry in fused:
@@ -3403,7 +3403,7 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
                     fused = _hybrid_query_collection(
                         client, coll_name, query, query_vec, fetch_limit,
                         prefetch_limit=hybrid_cfg.get("prefetch_limit", 40),
-                        bm25_model=hybrid_cfg.get("bm25_model", "Qdrant/bm25"),
+                        bm25_model=bm25_model_for(cfg),
                         rrf_k=hybrid_cfg.get("rrf_k", 2),
                     )
                     for entry in fused:
