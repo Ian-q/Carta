@@ -60,14 +60,19 @@ fires on a `v*` tag push and runs these jobs, each on a fresh checkout of the **
   (fails unless `carta/__init__.py`, `.claude-plugin/plugin.json` and both versions in
   `.claude-plugin/marketplace.json` equal the tag, and `CHANGELOG.md` has a non-empty
   `## [X.Y.Z]` section). Installs nothing.
-- `build` — installs only the hash-pinned `build` from `.github/release-build-requirements.txt`,
-  builds sdist + wheel, checks both filenames carry the version, uploads the `dist` artifact.
-  This is the only job whose output is published.
+- `build` — installs only the hash-pinned `build` and `setuptools` from
+  `.github/release-build-requirements.txt`, builds sdist + wheel with `--no-isolation` (so no
+  backend is fetched unpinned), checks both filenames carry the version, records each file's
+  sha256 as a job output and uploads the `dist` artifact. Its output is the only thing published.
 - `test` (the suite on 3.12, dev extras) and `smoke` (`scripts/wheel-smoke.sh` on the built
   wheel in a clean venv) — run the code with dev dependencies, read `dist`, upload nothing.
-- `publish` (needs all four) — PyPI **trusted publishing** (OIDC, `release` environment, no
-  token, `skip-existing` so a re-run after a partial success passes), then `github-release`
-  creates the GitHub Release with that CHANGELOG section as its notes and the dists attached
+- `publish` (needs all four) — downloads `dist` by artifact ID and `sha256sum -c`s it against
+  `build`'s recorded hashes (code in `test`/`smoke` could upload or replace artifacts in the
+  run; the hashes are fixed before any of it runs), then publishes by PyPI **trusted
+  publishing** (OIDC, `release` environment, no token, `skip-existing` so a re-run after a
+  partial success passes). `github-release`
+  repeats those checks (and one on the release notes, hashed by `verify`) and creates the
+  GitHub Release with that CHANGELOG section as its notes and the dists attached
   (`--prerelease` for an `a`/`b`/`rc` version).
 
 Every action is pinned to a commit SHA; `.github/dependabot.yml` proposes bumps weekly.
