@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
-# carta-prompt-hook.sh — UserPromptSubmit hook (plugin-native)
+# carta-prompt-hook.sh — UserPromptSubmit hook
 set -euo pipefail
-
-# Guard: carta-hook binary must be on PATH
-if ! command -v carta-hook &>/dev/null; then
-  echo '{"hookOutput": {"type": "warning", "message": "carta-hook not found. Install with: pipx install carta-cc"}}'
-  exit 0
-fi
 
 CONFIG="$(git rev-parse --show-toplevel 2>/dev/null)/.carta/config.yaml"
 if [ ! -f "$CONFIG" ]; then
@@ -25,4 +19,14 @@ if [ "$ENABLED" = "False" ]; then
   exit 0
 fi
 
+# Without carta-hook on PATH, `exec` would fail with status 127 and Claude Code
+# would report a hook error on every prompt. Exit 0 with one stderr line instead;
+# `carta doctor` reports the missing entry point as an error.
+if ! command -v carta-hook >/dev/null 2>&1; then
+  echo "carta-prompt-hook: carta-hook not on PATH, recall skipped (run: carta doctor)" >&2
+  exit 0
+fi
+
+# Pass the Claude Code hook payload to the Python module via stdin.
+# carta-hook reads JSON from stdin, queries Qdrant, and writes context JSON to stdout.
 exec carta-hook
