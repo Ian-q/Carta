@@ -31,7 +31,7 @@ Carta is a semantic memory sidecar for Claude Code that gives agents automatic a
 - setuptools 61.0+ - Package building and installation
 - shutil, subprocess (stdlib) - File operations and process management
 ## Key Dependencies
-- qdrant-client 1.7+ - Vector database client for Qdrant integration (`carta/embed/embed.py`, `carta/embed/pipeline.py`)
+- qdrant-client 1.7+ - Vector database client for Qdrant integration (`carta/embed/embed.py`, `carta/embed/orchestrator.py`, `carta/search/search.py`); build clients with `carta/qdrant.py::make_client`
 - PyMUPDF 1.23+ (pymupdf) - PDF text extraction
 - requests 2.31+ - HTTP client library
 - PyYAML 6.0+ - YAML parsing for config and frontmatter
@@ -292,8 +292,16 @@ delegate to it); junk names and `.worktrees/` apply whatever the config says.
 
 ### Module map (`carta/`)
 
-`embed/` extract→chunk→embed→upsert + sidecar lifecycle · `search/` hybrid
-retrieval/RRF/rerank/related-graph · `scanner/` structural scan · `audit/`
+`embed/` extract→chunk→embed→upsert + sidecar lifecycle: `orchestrator.py` (`run_embed`,
+`run_embed_file`, the per-file watchdog), `file_embed.py` (`_embed_one_file` and its named
+stages), `visual_drain.py` (`carta embed --visual`), `discovery.py` (induction walk, pending
+files), `sidecar_updates.py` (sidecar merges, re-embed lifecycle, migrations),
+`colpali_scope.py`, `perf.py`; `pipeline.py` is only a re-export shim for old imports, so patch
+names where they are looked up, never there · `search/` hybrid retrieval: `search.py`
+(`run_search`: fusion, visual cap, dedup, rerank, trace stages), `hybrid.py` (lane queries,
+client-side RRF, query embedding), `focus.py` (`run_focus`), plus rerank/related-graph ·
+`qdrant.py` the one Qdrant client factory · `cli.py` `build_parser()` + the `COMMANDS`
+dispatch table · `scanner/` structural scan · `audit/`
 embed-integrity scan · `eval/` retrieval eval · `vision/` PDF routing/OCR/ColPali ·
 `mcp/` MCP server · `hook/` recall judge (`hooks/` = shell entry) · `memory/` note
 capture · `install/` bootstrap/preflight/auto-fix · `update/` self-update · `ui/`
