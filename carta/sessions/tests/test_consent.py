@@ -432,21 +432,51 @@ def test_index_with_approved_endpoints_refuses_unless_bound(project, monkeypatch
     "localhost:6333",
     "http://",
     "http://localhost:99999",
+    "http://localhost:0",
     "",
+    "http://evil.example\\@localhost:6333",                 # backslash: parsers disagree
+    "http://localhost:6333\\evil.example",
+    "http://evil.example%2f@localhost",
+    "http://local_host:6333",                                # outside [A-Za-z0-9.-]
+    "http://[fe80::1%25en0]:6333",                           # IPv6 zone
+    "http://[not-ipv6]:6333",
 ])
 def test_unapprovable_endpoints_are_refused(url):
     with pytest.raises(consent.EndpointError):
         consent._check_url("qdrant_url", url)
 
 
-@pytest.mark.parametrize("url,origin", [
-    ("http://localhost:6333/", "http://localhost:6333"),
-    ("https://qdrant.example", "https://qdrant.example:443"),
-    ("http://10.0.0.5", "http://10.0.0.5:80"),
-    ("http://[::1]:6333", "http://[::1]:6333"),
+@pytest.mark.parametrize("url,service,canon", [
+    ("http://localhost:6333/", consent.QDRANT, "http://localhost:6333"),
+    ("https://qdrant.example", consent.QDRANT, "https://qdrant.example:6333"),  # client default
+    ("http://10.0.0.5", consent.QDRANT, "http://10.0.0.5:6333"),
+    ("http://[::1]:6333", consent.QDRANT, "http://[::1]:6333"),
+    ("http://gpu.example", consent.OLLAMA, "http://gpu.example:80"),     # requests: scheme port
+    ("https://gpu.example/", consent.OLLAMA, "https://gpu.example:443"),
+    ("http://Host.Example:11434", consent.OLLAMA, "http://host.example:11434"),
 ])
-def test_valid_endpoints_and_their_origin(url, origin):
-    assert consent.origin(consent._check_url("qdrant_url", url)) == origin
+def test_valid_endpoints_are_canonical_with_the_consumers_port(url, service, canon):
+    checked = consent._check_url("url", url, service)
+    assert checked == canon
+    assert consent.origin(checked, service) == canon
+
+
+def test_qdrant_client_port_matches_what_is_approved():
+    """The port shown and approved is the one qdrant-client connects to."""
+    from qdrant_client import QdrantClient
+    c = QdrantClient(url="http://qdrant.example", timeout=1)
+    assert c._client._port == 6333
+    assert consent._check_url("q", "http://qdrant.example", consent.QDRANT).endswith(":6333")
+
+
+def test_implicit_and_explicit_default_port_are_one_endpoint(project):
+    _approve(project)                                        # DEAD has an explicit port
+    _rewrite(project, qdrant_url="http://127.0.0.1")
+    _approve(project)
+    _rewrite(project, qdrant_url="http://127.0.0.1:6333/")
+    assert consent.status(_load(project), project["root"])[0] == consent.APPROVED
+    _rewrite(project, qdrant_url="http://127.0.0.1:6334")
+    assert consent.status(_load(project), project["root"])[0] == consent.STALE
 
 
 def test_cli_approve_refuses_a_spoofing_url(project, monkeypatch, capsys):
@@ -465,8 +495,8 @@ def test_cli_approve_shows_the_origin_and_escapes_the_full_url(project, monkeypa
     monkeypatch.chdir(project["root"])
     _main(["sessions", "approve", "--yes"], monkeypatch)
     out = capsys.readouterr().out
-    assert "Qdrant: https://qdrant.example:443" in out
-    assert "full URL: https://qdrant.example/some/path" in out
+    assert "Qdrant: https://qdrant.example:6333" in out
+    assert "full URL: https://qdrant.example:6333/some/path" in out
 
 
 def test_approval_does_not_cover_a_config_turned_unapprovable(project):

@@ -162,9 +162,9 @@ def _cmd_approve(args) -> None:
     print(f"Project:  {shown_key}")
     print("Session transcripts of this project (your prompts, the assistant's final "
           "replies, files and commits named) will be embedded and stored at:")
-    print(f"  Qdrant: {consent.origin(ep['qdrant'])}")
+    print(f"  Qdrant: {consent.origin(ep['qdrant'], consent.QDRANT)}")
     print(f"          full URL: {consent.safe_text(ep['qdrant'])}")
-    print(f"  Ollama: {consent.origin(ep['ollama'])}")
+    print(f"  Ollama: {consent.origin(ep['ollama'], consent.OLLAMA)}")
     print(f"          full URL: {consent.safe_text(ep['ollama'])}")
     if not sessions_auto_enabled(cfg):
         print("Note: sessions.enabled is not true in this project's config, so the hooks "
@@ -258,8 +258,8 @@ def _cmd_index(args) -> None:
                   file=sys.stderr)
             sys.exit(1)
     if not args.dry_run:
-        print(f"Sessions index destination: Qdrant {consent.show(cfg.get('qdrant_url'))}, "
-              f"Ollama {consent.show(ingest_ollama_url(cfg))}", file=sys.stderr, flush=True)
+        print(f"Sessions index destination: Qdrant {consent.show(cfg.get('qdrant_url'), consent.QDRANT)}, "
+              f"Ollama {consent.show(ingest_ollama_url(cfg), consent.OLLAMA)}", file=sys.stderr, flush=True)
     lock = state_path(cfg).parent / "index.lock"
     try:
         with embed_lock(lock):

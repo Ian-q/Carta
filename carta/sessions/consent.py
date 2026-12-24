@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -56,16 +57,40 @@ def _norm(url) -> str:
     return str(url or "").strip().rstrip("/")
 
 
-def _check_url(name: str, raw) -> str:
-    """``raw`` normalised, or ``EndpointError``.
+# The port each consumer uses when the URL names none. qdrant-client defaults to
+# 6333 whatever the scheme (QdrantRemote: ``port=6333`` unless the URL has one);
+# Carta's Ollama calls are plain ``requests.post(f"{url}/api/...")``, so the
+# scheme's own port.
+QDRANT = "qdrant"
+OLLAMA = "ollama"
+_HOSTNAME_RE = re.compile(r"[A-Za-z0-9.-]+")
+
+
+def _default_port(service: str, scheme: str) -> int:
+    if service == QDRANT:
+        return 6333
+    return 443 if scheme == "https" else 80
+
+
+def _check_url(name: str, raw, service: str = OLLAMA) -> str:
+    """``raw`` in canonical form, or ``EndpointError``.
 
     The approval prompt shows these URLs to a person who decides on what they see,
     and the URL comes from a file the repository's author wrote. So anything that
-    could make the text shown differ from the endpoint used is refused: control or
-    non-printable characters (terminal escapes, newlines, bidi overrides), any
-    whitespace or non-ASCII (look-alike hosts), userinfo (``trusted@evil``), a
-    fragment, and anything but an http(s) URL with a host.
+    could make the text shown, or the host checked, differ from the endpoint used
+    is refused: control or non-printable characters (terminal escapes, newlines,
+    bidi overrides), any whitespace or non-ASCII (look-alike hosts), backslashes,
+    userinfo (``trusted@evil``), a fragment, a host outside ``[A-Za-z0-9.-]`` (or a
+    bracketed IPv6 literal without a zone), port 0, anything but http(s), and any
+    URL that urllib3's parser (the one qdrant-client and requests use) reads with a
+    different scheme, host or port than ``urllib.parse``.
+
+    Canonical form: ``scheme://host:port`` with the port the consumer would use
+    made explicit (``service``: Qdrant defaults to 6333, Ollama to the scheme's
+    port), then the path and query, no trailing slash. Approval equality compares
+    this form, so ``http://h`` and ``http://h:6333`` are one Qdrant endpoint.
     """
+    import ipaddress
     from urllib.parse import urlsplit
     if not isinstance(raw, str) or not raw.strip():
         raise EndpointError(f"{name} is not set")
@@ -73,36 +98,68 @@ def _check_url(name: str, raw) -> str:
         raise EndpointError(f"{name} contains whitespace, control, non-printable or "
                             f"non-ASCII characters: {raw!r}")
     url = _norm(raw)
+    if "\\" in url:
+        raise EndpointError(f"{name} must not contain a backslash: {raw!r}")
+    if "@" in url:
+        raise EndpointError(f"{name} must not carry userinfo (user@host): {raw!r}")
+    if "#" in url:
+        raise EndpointError(f"{name} must not carry a fragment (#...): {raw!r}")
     try:
         parts = urlsplit(url)
-        parts.port                      # raises on a malformed port
+        port = parts.port               # raises on a malformed port
     except ValueError as e:
         raise EndpointError(f"{name} is not a valid URL ({e}): {raw!r}") from None
     if parts.scheme not in ("http", "https"):
         raise EndpointError(f"{name} must be an http:// or https:// URL: {raw!r}")
-    if not parts.hostname:
+    host = parts.hostname or ""
+    if not host:
         raise EndpointError(f"{name} has no host: {raw!r}")
-    if "@" in parts.netloc or parts.username is not None or parts.password is not None:
+    if "%" in parts.netloc:
+        raise EndpointError(f"{name} must not percent-encode its host or carry an "
+                            f"IPv6 zone: {raw!r}")
+    if parts.username is not None or parts.password is not None:
         raise EndpointError(f"{name} must not carry userinfo (user@host): {raw!r}")
-    if parts.fragment or "#" in url:
-        raise EndpointError(f"{name} must not carry a fragment (#...): {raw!r}")
-    return url
+    if "[" in parts.netloc:
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError:
+            raise EndpointError(f"{name} has an invalid IPv6 host: {raw!r}") from None
+        shown_host = f"[{host}]"
+    elif _HOSTNAME_RE.fullmatch(host):
+        shown_host = host
+    else:
+        raise EndpointError(f"{name} has a host outside [A-Za-z0-9.-]: {raw!r}")
+    if port is not None and port == 0:
+        raise EndpointError(f"{name} must not use port 0: {raw!r}")
+    try:
+        from urllib3.util import parse_url
+        u3 = parse_url(url)
+    except Exception as e:
+        raise EndpointError(f"{name} is not a valid URL ({e}): {raw!r}") from None
+    if ((u3.scheme or "").lower() != parts.scheme or (u3.host or "").lower() != shown_host
+            or u3.port != port):
+        raise EndpointError(f"{name} parses differently in the HTTP client: {raw!r}")
+    if port is None:
+        port = _default_port(service, parts.scheme)
+    canon = f"{parts.scheme}://{shown_host}:{port}{parts.path.rstrip('/')}"
+    return canon + (f"?{parts.query}" if parts.query else "")
 
 
 def endpoints(cfg: dict) -> dict:
-    """Where indexing would send this project's session records, validated
-    (``EndpointError`` when one cannot be approved; see ``_check_url``)."""
+    """Where indexing would send this project's session records, validated and in
+    canonical form (``EndpointError`` when one cannot be approved; see
+    ``_check_url``)."""
     from carta.config import ingest_ollama_url
-    return {"qdrant": _check_url("qdrant_url", cfg.get("qdrant_url")),
-            "ollama": _check_url("Ollama URL", ingest_ollama_url(cfg))}
+    return {"qdrant": _check_url("qdrant_url", cfg.get("qdrant_url"), QDRANT),
+            "ollama": _check_url("Ollama URL", ingest_ollama_url(cfg), OLLAMA)}
 
 
-def origin(url: str) -> str:
-    """``scheme://host:port`` of a validated URL, port always explicit: the part
-    of an endpoint a person must recognise."""
+def origin(url: str, service: str = OLLAMA) -> str:
+    """``scheme://host:port`` of a validated URL, with the port the consumer uses
+    (see ``_default_port``): the part of an endpoint a person must recognise."""
     from urllib.parse import urlsplit
     parts = urlsplit(url)
-    port = parts.port or (443 if parts.scheme == "https" else 80)
+    port = parts.port if parts.port is not None else _default_port(service, parts.scheme)
     host = parts.hostname or ""
     if ":" in host:
         host = f"[{host}]"
@@ -116,15 +173,14 @@ def safe_text(value) -> str:
     return s if s and all(32 <= ord(ch) <= 126 for ch in s) else repr(s)
 
 
-def show(url) -> str:
+def show(url, service: str = OLLAMA) -> str:
     """An endpoint for display: its origin, then the full URL escaped."""
     try:
-        checked = _check_url("endpoint", url)
+        checked = _check_url("endpoint", url, service)
     except EndpointError:
         return f"(invalid) {safe_text(url)}"
-    full = safe_text(checked)
-    o = origin(checked)
-    return o if full in (o, o.rsplit(":", 1)[0]) else f"{o}  (full URL: {full})"
+    o = origin(checked, service)
+    return o if checked == o else f"{o}  (full URL: {safe_text(checked)})"
 
 
 def load_approvals(path: Path | None = None) -> dict:
@@ -231,10 +287,11 @@ def describe(cfg: dict, repo_root: Path | str) -> str:
     state, rec = status(cfg, repo_root)
     if state == APPROVED:
         return (f"approved {safe_text(rec.get('approved', ''))} for Qdrant "
-                f"{show(rec['qdrant'])}, Ollama {show(rec['ollama'])}")
+                f"{show(rec['qdrant'], QDRANT)}, Ollama {show(rec['ollama'], OLLAMA)}")
     if state == STALE:
         return ("approval is stale: endpoints changed since it was given "
-                f"(was Qdrant {show(rec.get('qdrant'))}, Ollama {show(rec.get('ollama'))}); "
+                f"(was Qdrant {show(rec.get('qdrant'), QDRANT)}, "
+                f"Ollama {show(rec.get('ollama'), OLLAMA)}); "
                 "run `carta sessions approve`")
     return "not approved on this machine; run `carta sessions approve`"
 

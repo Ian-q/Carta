@@ -239,7 +239,9 @@ the time (`carta/sessions/consent.py`). The children bind the check to the confi
 with: they run `carta sessions index --session <t> --approved-endpoints <qdrant> <ollama>`
 (hidden flag), which reloads the config and refuses unless it is approved for exactly those, and
 the catch-up re-checks before every transcript. Endpoints with control/non-ASCII characters,
-userinfo, a fragment, or no http(s) host cannot be approved. An endpoint change voids it; the catch-up never indexes
+backslashes, userinfo, a fragment, a host outside `[A-Za-z0-9.-]` (or bracketed IPv6), port 0, no
+http(s) host, or that urllib3 parses differently cannot be approved; approval compares a canonical
+form with the port each client really uses (Qdrant 6333, Ollama the scheme's). An endpoint change voids it; the catch-up never indexes
 transcripts modified before the approval. Unapproved, the hooks contact nothing and SessionStart
 prints one line saying how to approve. `carta sessions index` run by hand is not gated (it prints
 the destination); `carta doctor` shows the approval.
