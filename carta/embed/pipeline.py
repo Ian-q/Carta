@@ -1093,6 +1093,7 @@ def _embed_visual_pages_colpali(
         # Save PNGs to cache and prepare for Qdrant upsert
         visual_pages = []
         for result in page_results:
+            check_cancel(cancel_event)  # no PNG-cache writes once timed out (#181)
             page_num = result["page_num"]
             vectors = result["vectors"]
             png_bytes = result["png_bytes"]
@@ -1927,13 +1928,60 @@ def run_embed_file(path: Path, cfg: dict, force: bool = False, verbose: bool = F
     return {"status": "ok", "chunks": count}
 
 
-def _join_abandoned_workers(abandoned: list) -> None:
-    """Wait for every timed-out worker to stop (their cancel events are set)."""
-    for worker, name in abandoned:
+def _embed_worker(holder: dict, *args) -> None:
+    """Thread body for one file: run ``_embed_one_file(*args)`` into ``holder``.
+
+    ``holder`` is this file's own dict, bound when the thread is created. A
+    cancel (``EmbedCancelled``) is recorded as ``"cancelled"``, apart from
+    real errors, so a cancelled file is never reported as an error.
+    """
+    try:
+        holder["value"] = _embed_one_file(*args)
+    except EmbedCancelled:
+        holder["cancelled"] = True
+    except BaseException as exc:
+        holder["error"] = exc
+
+
+def _cancel_grace_s(cfg: dict) -> float:
+    """Seconds to wait, after the last timeout, for abandoned workers to stop.
+
+    ``embed.cancel_grace_s`` if set. Otherwise twice the Qdrant client timeout:
+    once a worker's cancel event is set, the only write it can still make is a
+    request whose cancel check passed before the watchdog fired, and that
+    request is bounded by ``UPSERT_CLIENT_TIMEOUT_S``. A worker still inside an
+    Ollama/vision call is not writing; its next cancel check stops it.
+    """
+    grace = cfg.get("embed", {}).get("cancel_grace_s")
+    if grace is None:
+        return 2.0 * UPSERT_CLIENT_TIMEOUT_S
+    return max(0.0, float(grace))
+
+
+def _join_abandoned_workers(abandoned: list, grace_s: float) -> list[str]:
+    """Wait, up to one shared deadline, for every timed-out worker to stop.
+
+    ``abandoned`` holds ``(thread, name, cancelled_at)``. The deadline is
+    ``grace_s`` after the LAST cancel, so each worker gets at least the grace
+    from its own cancel and the whole wait is bounded (#181). Returns the names
+    of workers still alive at the deadline: they are cancelled, so they make no
+    new Qdrant or sidecar write, but they may still be blocked in a call.
+    """
+    if not abandoned:
+        return []
+    deadline = max(cancelled_at for _, _, cancelled_at in abandoned) + grace_s
+    still_running: list[str] = []
+    for worker, name, _ in abandoned:
         if worker.is_alive():
             print(f"  waiting for timed-out embed of {name} to stop...",
                   file=sys.stderr, flush=True)
-        worker.join()
+        worker.join(timeout=max(0.0, deadline - time.monotonic()))
+        if worker.is_alive():
+            still_running.append(name)
+            print(f"  WARNING: timed-out embed of {name} is still running after "
+                  f"{grace_s:.0f}s; it is cancelled and will make no further writes",
+                  file=sys.stderr, flush=True)
+    return still_running
 
 
 def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
@@ -1957,7 +2005,11 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
         {"embedded": int, "skipped": int, "extraction_failed": int,
          "no_text_content": int, "reembedded": int, "hashes_backfilled": int,
          "failed": list[str], "partial": list[str],
-         "errors": list[str], "timed_out": list[str]}
+         "errors": list[str], "timed_out": list[str], "still_running": list[str]}
+
+    "still_running" names timed-out files whose worker had not stopped by the
+    bounded cancel grace (``_cancel_grace_s``); they are cancelled and make no
+    further writes, but may still be blocked in an Ollama/vision call.
 
     "failed"/"partial" hold the names of files whose chunks did not fully persist
     (transient Ollama/Qdrant errors). Their sidecars keep a re-pickable status so
@@ -1966,7 +2018,8 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
     """
     summary: dict = {"embedded": 0, "skipped": 0, "extraction_failed": 0,
                      "no_text_content": 0, "reembedded": 0, "hashes_backfilled": 0,
-                     "failed": [], "partial": [], "errors": [], "timed_out": []}
+                     "failed": [], "partial": [], "errors": [], "timed_out": [],
+                     "still_running": []}
 
     # Migrate any co-located sidecars from old format to .carta/sidecars/
     # (fenced: never enters worktrees, nested repos or excluded paths).
@@ -2061,9 +2114,11 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
     still_stale = len(changed)
     # Workers abandoned on timeout. Python cannot kill a thread: each one stops at
     # its next cancel check. They are joined before run_embed returns, so the
-    # caller's embed lock stays held until no worker can write (#181) — the MCP
-    # server is long-lived, so "the daemon dies at exit" does not cover it.
-    abandoned: list[tuple[threading.Thread, str]] = []
+    # caller's embed lock stays held while a write may still be in flight (#181)
+    # — the MCP server is long-lived, so "the daemon dies at exit" does not cover
+    # it. The join is bounded by one shared deadline (_cancel_grace_s): a worker
+    # blocked in a hung call is reported, not waited on forever.
+    abandoned: list[tuple[threading.Thread, str, float]] = []
 
     try:
         for idx, file_info in enumerate(work, start=1):
@@ -2113,21 +2168,17 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
             # up to file_timeout_s. Daemon thread dies cleanly at interpreter exit,
             # avoiding the "cannot schedule new futures after interpreter shutdown"
             # races a ThreadPoolExecutor-based watchdog left behind on timeout.
+            # Per-file state is passed to the thread, never closed over: the loop
+            # rebinds these names for the next file, and a worker abandoned on
+            # timeout that finishes late must write only into its OWN holder.
             cancel_event = threading.Event()
             result_holder: dict = {}
 
-            def _worker():
-                try:
-                    result_holder["value"] = _embed_one_file(
-                        file_path, file_info, cfg, client, repo_root,
-                        max_tokens, overlap_fraction, verbose, progress,
-                        cancel_event,
-                    )
-                except BaseException as exc:
-                    result_holder["error"] = exc
-
             worker = threading.Thread(
-                target=_worker, daemon=True, name=f"carta-embed-{file_path.name}"
+                target=_embed_worker,
+                args=(result_holder, file_path, file_info, cfg, client, repo_root,
+                      max_tokens, overlap_fraction, verbose, progress, cancel_event),
+                daemon=True, name=f"carta-embed-{file_path.name}",
             )
             worker.start()
             # file_timeout_s <= 0 means UNBOUNDED (matches visual_timeout_s "0 =
@@ -2137,12 +2188,12 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
             worker.join(timeout=join_timeout)
             elapsed = time.monotonic() - t0
 
-            if worker.is_alive():
+            if worker.is_alive() or "cancelled" in result_holder:
                 # Timeout — signal cancel and move on to the next file. The worker
                 # stops at its next cancel check (between stages, before every
                 # Qdrant write); it is joined before run_embed returns.
                 cancel_event.set()
-                abandoned.append((worker, file_path.name))
+                abandoned.append((worker, file_path.name, time.monotonic()))
                 if progress:
                     progress.skip(f"timeout after {file_timeout_s}s")
                 elif verbose:
@@ -2255,7 +2306,8 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
         status.finish("failed")
         raise
     finally:
-        _join_abandoned_workers(abandoned)
+        summary["still_running"] = _join_abandoned_workers(
+            abandoned, _cancel_grace_s(cfg))
 
     # Emit stale alert after embed loop: changed files this run did not manage
     # to re-embed (timeouts, errors, partial upserts). Counted, not re-hashed.

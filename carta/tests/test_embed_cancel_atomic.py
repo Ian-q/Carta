@@ -136,6 +136,142 @@ def test_run_embed_waits_for_timed_out_worker_to_stop(tmp_path, monkeypatch):
     assert "stopped_at" in seen and seen["stopped_at"] <= returned_at
 
 
+@pytest.mark.parametrize("late_exc", [RuntimeError("late failure of A"), EmbedCancelled()])
+def test_late_worker_cannot_write_into_next_files_result(tmp_path, monkeypatch, late_exc):
+    """A timed-out worker that finishes while the NEXT file is embedding must
+    write only to its own result holder: the next file must not be recorded as
+    an error (or a cancel) it never raised."""
+    from carta.embed import pipeline
+
+    (tmp_path / ".carta").mkdir()
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    a = docs / "alpha.md"
+    a.write_text("# A\n\nalpha\n")
+    b = docs / "beta.md"
+    b.write_text("# B\n\nbeta\n")
+    sc_dir = tmp_path / ".carta" / "sidecars" / "docs"
+    work = [
+        {"file_path": a, "sidecar_path": sc_dir / "alpha.embed-meta.yaml",
+         "slug": "alpha", "doc_type": "guide"},
+        {"file_path": b, "sidecar_path": sc_dir / "beta.embed-meta.yaml",
+         "slug": "beta", "doc_type": "guide"},
+    ]
+    _stub_run_embed(monkeypatch, pipeline, work)
+
+    b_started = threading.Event()
+    a_finished = threading.Event()
+
+    def fake(file_path, *args):
+        ev = args[-1]
+        if file_path.name == "alpha.md":
+            ev.wait(5)                  # times out; the watchdog cancels it
+            b_started.wait(5)           # ...and finishes late, during B
+            a_finished.set()
+            raise late_exc
+        b_started.set()
+        a_finished.wait(5)
+        time.sleep(0.1)                 # let A's late write land first
+        return 1, {"status": "embedded"}
+
+    monkeypatch.setattr(pipeline, "_embed_one_file", fake)
+    summary = pipeline.run_embed(tmp_path, _cfg(file_timeout_s=0.5))
+    assert summary["timed_out"] == ["alpha.md"]
+    assert summary["errors"] == []
+    assert summary["embedded"] == 1
+
+
+def test_run_embed_join_is_bounded_when_a_worker_hangs(tmp_path, monkeypatch):
+    """One worker stuck in a call that never returns must not block the run
+    forever: run_embed waits at most the cancel grace, then reports it."""
+    from carta.embed import pipeline
+
+    (tmp_path / ".carta").mkdir()
+    f = _md(tmp_path)
+    sc = tmp_path / ".carta" / "sidecars" / "docs" / "widget.embed-meta.yaml"
+    work = [{"file_path": f, "sidecar_path": sc, "slug": "widget", "doc_type": "guide"}]
+    _stub_run_embed(monkeypatch, pipeline, work)
+
+    release = threading.Event()
+
+    def hung(*args):
+        release.wait(30)                # a stuck Ollama/vision call
+        raise EmbedCancelled()
+
+    monkeypatch.setattr(pipeline, "_embed_one_file", hung)
+    t0 = time.monotonic()
+    try:
+        summary = pipeline.run_embed(
+            tmp_path, _cfg(file_timeout_s=0.05, cancel_grace_s=0.3))
+        took = time.monotonic() - t0
+    finally:
+        release.set()
+    assert took < 5
+    assert summary["timed_out"] == ["widget.md"]
+    assert summary["still_running"] == ["widget.md"]
+
+
+def test_cancel_grace_defaults_cover_an_in_flight_qdrant_write():
+    from carta.embed import pipeline
+    from carta.embed.embed import UPSERT_CLIENT_TIMEOUT_S
+
+    assert pipeline._cancel_grace_s(_cfg()) >= UPSERT_CLIENT_TIMEOUT_S
+    assert pipeline._cancel_grace_s(_cfg(cancel_grace_s=2)) == 2
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_vision_router_writes_no_checkpoint_once_cancelled(tmp_path, monkeypatch, workers):
+    """A page whose model call returns after the watchdog fired must not be
+    persisted to the resume checkpoint by the abandoned worker."""
+    import pymupdf
+    from carta.vision.router import SmartRouter
+
+    pdf = tmp_path / "invented.pdf"
+    doc = pymupdf.open()
+    for _ in range(2):
+        doc.new_page().insert_text((72, 72), "a page")
+    doc.save(pdf)
+    doc.close()
+
+    router = SmartRouter(_cfg(vision_workers=workers))
+    ev = threading.Event()
+
+    def route(page, page_num, profile, doc):
+        ev.set()                        # the watchdog fires during the call
+        return [{"text": "late", "model_used": "glm-ocr", "page_num": page_num}]
+
+    monkeypatch.setattr(router, "_route", route)
+    cp = tmp_path / "checkpoint.json"
+    router.extract_pdf(pdf, cancel_event=ev, checkpoint_path=cp)
+    assert not cp.exists()
+
+
+def test_colpali_writes_no_page_cache_once_cancelled(tmp_path, monkeypatch):
+    from carta.embed import colpali, pipeline
+
+    pdf = tmp_path / "docs" / "invented.pdf"
+    pdf.parent.mkdir()
+    pdf.write_bytes(b"%PDF-1.4")
+    ev = threading.Event()
+    saved = []
+
+    class FakeEmbedder:
+        def __init__(self, **kw): pass
+        def embed_pdf_pages(self, path, page_nums=None):
+            ev.set()                    # timed out during the model pass
+            return [{"page_num": 1, "vectors": [[0.0]], "png_bytes": b"x"}]
+        def save_page_cache(self, *a):
+            saved.append(a)
+            return tmp_path / "p1.png"
+
+    monkeypatch.setattr(colpali, "is_colpali_available", lambda: True)
+    monkeypatch.setattr(colpali, "ColPaliEmbedder", FakeEmbedder)
+    with pytest.raises(EmbedCancelled):
+        pipeline._embed_visual_pages_colpali(
+            pdf, {"slug": "invented"}, _cfg(), Mock(), tmp_path, cancel_event=ev)
+    assert saved == []
+
+
 # ---------------------------------------------------------------------------
 # #182 — atomic sidecars
 # ---------------------------------------------------------------------------

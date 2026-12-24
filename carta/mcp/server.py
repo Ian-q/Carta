@@ -575,7 +575,7 @@ def _carta_embed_run(scope, path, force, cfg) -> dict:
             out = {"status": "ok", "scope": "stale",
                    "reembedded": summary.get("reembedded", 0),
                    "hashes_backfilled": summary.get("hashes_backfilled", 0)}
-            for key in ("failed", "partial", "errors", "timed_out"):
+            for key in ("failed", "partial", "errors", "timed_out", "still_running"):
                 if summary.get(key):
                     out[key] = summary[key]
             return out
