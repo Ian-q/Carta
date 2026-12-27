@@ -1,4 +1,4 @@
-# Handoff primer — 2026-12-24
+# Handoff primer — 2026-12-27
 
 Current state and the next moves, for a session picking this up cold. Rewritten at each
 handoff; it is not a log. Durable *why* lives in [`ROADMAP.md`](ROADMAP.md), operating
@@ -9,8 +9,7 @@ lessons in [`field-notes.md`](field-notes.md), per-issue status on
 Private project names, paths and hosts are written as placeholders (`proj-a`, `~/work/…`,
 `qdrant.example.ts.net`, `192.0.2.10`); the real values are in the maintainer's auto-memory.
 
-**`main` is at 0.20.1** (released 2026-12-23) plus the `## [Unreleased]` work below, which is
-heading for **0.21.0**. CI runs the full suite on Python 3.11–3.14 plus a `wheel-smoke` job.
+**`main` is at 0.22.0** (0.21.0 and 0.21.1 were released on 2026-12-24 and 2026-12-27). CI runs the full suite on Python 3.11–3.14 plus a `wheel-smoke` job.
 History was rewritten on 2026-10-17 to purge private content: never push a branch or clone
 made before that date.
 
@@ -36,6 +35,15 @@ made before that date.
   re-export shim; patch names where they are looked up), search and focus moved to
   `carta/search/`, one Qdrant client factory (`carta/qdrant.py`), and `cli.build_parser()` with a
   `COMMANDS` dispatch table. This docs refresh (#189) followed.
+- **0.21.1 (#222, #224):** `carta import` treats bundles as untrusted; index states that nothing
+  could clear, and `carta embed --purge-orphans`.
+- **Sprint 4 (#218, #223, #225, #227):** the hook's pre-gate for prompts that ask nothing (#166),
+  stored keys, per-component hosts and scheduled ingest (#192, #194), opt-in HyDE in the BM25
+  lane (#162), time phrases in session recall (#137).
+- **Untrusted repositories (#223, #230, #232):** `carta/trust.py` (server and project approval)
+  and `carta/embed/containment.py` (what may be read and written). New readers of repo files must
+  be listed in `carta/tests/test_file_readers.py`.
+- **OCR calls (#233):** an unfinished model call is no longer stored as a good page.
 
 ## Decisions already settled — do not re-derive these
 
@@ -115,23 +123,28 @@ PyPI must list a trusted publisher for `carta-cc` (owner `Ian-q`, repo `Carta`, 
 
 Status and sizing live on the board; this is what a fresh session most likely needs.
 
-- **Session memory follow-ups.** #193 (catch-up indexing when `SessionEnd` never fired; PR
-  #214 open, it also rewrites the session-hook paragraphs in CLAUDE.md and the README) under
-  the #137 umbrella; #161 validity/supersession fields for notes and session records.
+- **#229 glm-ocr on Ollama 0.30+.** Copies pulled before October 2026 lack the end-of-turn token
+  id and never end a page. The republished build has not been measured yet; do that before
+  redoing stored pages with `carta embed --visual --redo-repeated`.
+- **#137 session memory:** a two-week side-by-side with the older memory tool is all that is left;
+  #161 adds validity and supersession fields for notes and session records.
+- **HyDE in the BM25 lane is opt-in** (`search.hyde.sparse`) although it was the clearest gain
+  measured (MRR +0.151). Before making it the default, let `carta eval` take hypotheticals. It
+  should not be combined with a reranker: every one tried on top of it lowered MRR.
+- **Model comparison, next sprint:** #164/#165 visual and dense embedders. Clean the repeated OCR
+  text out of the corpus first (#229), or it skews the results. Also open: the #159 remainder
+  (BM25 `avg_len`, whole identifiers; code on the closed PR #167) and #163.
+- **Measured and dropped, do not repeat without new evidence:** #158 ettin cross-encoders, #160
+  fusion variants. Numbers are on the issues.
+- **#231** a folder renamed only by letter case is indexed twice; **#234** a retried page keeps
+  its old text when `two_pass_visual` is off; **#138** checkup of the largest project.
 - **#118 relevance feedback** — label each recall injection used / ignored / unhelpful from the
-  transcript plus that session's trace lines (`judge_backend`, `judge_score` are already
-  recorded). The only source of labels from *real behaviour*.
-- **Ops:** #194 scheduled ingest so an index cannot silently go months stale; #138 checkup of
-  the largest registered project; #192 split-host follow-ups (remote auth, per-component
-  endpoints, a negative cache).
-- **Retrieval experiments** (all opt-in, draft PR #167 surveys them): #158 ettin
-  cross-encoders, #159 BM25 `avg_len` and whole identifiers, #160 fusion variants, #162 HyDE into
-  the BM25 lane, #163 contextual lines + doc2query, #164/#165 visual and dense embedder A/Bs,
-  #166 a pre-gate for prompts that are not information needs. Validate each against the 84-query
-  eval with `carta eval --compare` (paired-bootstrap CIs) before changing a default.
-- **Older open items:** #81/#82 claude-md-sync granularity and heading collisions, #115 deep
-  scan misses its motivating schematic, #107 annotated `related:` edges, #119 agent-driven
-  metadata enrichment, #85 long-horizon OCR backend, #76 table-layout recall tests.
+  transcript plus that session's trace lines. The only source of labels from *real behaviour*.
+- **Known trust limits:** a `docs_root` symlink to an outside folder is accepted; the store in
+  `trust.json` has room for a per-project approval of it.
+- **Older open items:** #82 claude-md-sync heading collisions, #115 deep scan misses its motivating
+  schematic, #119 agent-driven metadata enrichment, #85 long-horizon OCR backend, #76 table-layout
+  recall tests.
 - **The v2 eval set is not in any repo.** 84 queries at `~/work/proj-a/.carta/eval/proj-a-v2.yaml`,
   agent-built and machine-checked but not hand-verified. It belongs in proj-a's git, **never**
   in this public repo.

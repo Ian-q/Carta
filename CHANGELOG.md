@@ -4,6 +4,52 @@ All notable changes to **carta-cc** are documented here. The format is loosely b
 
 ## [Unreleased]
 
+## [0.22.0] — 2026-12-27
+
+**Carta now asks before it uses a server on another machine, and stays inside the repository it runs in.** A cloned repository can commit a `.carta/` folder, and earlier versions trusted it: it could choose where your prompts went, and make Carta read or change files elsewhere on your machine. Anyone who runs Carta in repositories written by other people should upgrade.
+
+**Upgrading.** If a project uses a Qdrant or Ollama on another machine, recall and the MCP tools pause there until you answer one question. Run `carta status` in a terminal once. For CI and scripts, see "Trusted servers" in `docs/split-host.md`. If you use `glm-ocr` with Ollama 0.30 or newer, run `carta doctor`: older copies of the model cannot end a page.
+
+### Security
+
+- **Servers need your approval.** Carta asks once before using a Qdrant or Ollama on another machine. Hooks and MCP tools never contact a server you have not approved (#223).
+- **Project names have an owner.** A name belongs to the first checkout allowed to use it. Another checkout with that name, or a project that uses a saved key or `cross_project_recall`, needs its own approval. A moved checkout is asked about once. `carta import` refuses to write under another checkout's name without a yes or `--replace-project` (#223).
+- **Carta reads only this repository's own sources.** Sidecars and symlinks could make `carta embed` and `carta scan` read files elsewhere and send their text to the configured server. Every source must now resolve inside the repository or its `docs_root` folder, and must not be excluded, internal to git or Carta, or of an unsupported type. The related-docs graph and `carta focus` follow the same rule. A `docs/` folder that is a symlink still works, unless it leads to the home directory, a folder containing it, or one containing the repository (#230, #232).
+- **Carta writes only inside the repository.** Sidecar fields, settings, symlinks and a `project_name` such as `../x` can no longer make it create, overwrite or delete files elsewhere. `embed.colpali_sidecar_path` outside the repository falls back to `.carta/visual_cache/` with a warning, and `carta remember` refuses such a notes folder (#223, #230, #232).
+- **Page images named by the index are read only from Carta's own image folder**, and only if they are PNG files (#232).
+- **`carta claude-md check` follows a `CLAUDE.md` symlink only to another document in the repository**, such as `AGENTS.md` (#232).
+- **`carta export` leaves symlinks out of the bundle**, with a warning (#232).
+
+### Added
+
+- **`carta trust`** reviews, lists and revokes approvals. `CARTA_TRUSTED_ORIGINS` names trusted servers for CI (#223).
+- **`carta auth`** stores keys for a remote Qdrant or Ollama, each tied to one exact server (#192).
+- **Separate Ollama hosts** for the stale-scan judge (`hooks.stale_scan.ollama_url`) and the reranker (`search.rerank.llm_ollama_url`) (#192).
+- **Scheduled indexing.** `carta embed --if-due` runs only when the last full run is old enough, with launchd, systemd and cron recipes in the docs. `carta status` and the session brief say when an index is old (#194).
+- **Opt-in: a hypothetical answer can now feed the keyword lane too.** `search.hyde.sparse: true`, or `--hyde-sparse` on one `carta search`, also adds the caller's hypothetical to the BM25 query; the config key covers MCP `carta_search` as well. On the 84-query set, with reranking off, it raised MRR from 0.636 to 0.787 (paired 95% CI on the gain +0.095 to +0.210) and recall@5 from 0.798 to 0.905 over the semantic-only blend, with no recall@5 change on exact-lookup queries. With passages from a local 9b model the effect was within noise, and every cross-encoder reranker tried on top of it lowered MRR by 0.15 to 0.17. `search.hyde.sparse_query_repeat` (default 1, the best of the repeats >= 1 measured) weights the query's own terms. Off by default; searches without a hypothetical are unchanged. (#162)
+- **`carta recall` and `carta_recall` understand time phrases.** "in early March", "two weeks ago" or "the week before Christmas" in the query ranks the sessions active then first. "since October" runs from then to now, and "past week" or "in the last month" ends today. It is a preference, never a filter, and an explicit `--since` turns it off. The parser is rule-based with no model call (`carta/sessions/dates.py`); each hit says which phrase it matched in `date_match`. On a private 50-query session set MRR rose from 0.635 to 0.705 (paired difference +0.070, 95% CI +0.018 to +0.133), all of it on the 14 temporal queries; none of those uses "since" or "past" wording (#137).
+- **`carta eval` can score questions that have no answer.** `abstain: true` marks a query whose right result is an empty one. These are reported on their own `abstention` line, stay out of recall, MRR, tags and slices, and are paired separately by `--compare` (#137).
+- **Session eval sets can fix the day their questions were asked.** A top-level `asked_on: YYYY-MM-DD` makes "last week" mean the same thing on every later run. The fictional `sessions-example.yaml` shows this and `abstain` (#137).
+- **Stored pages with repeating OCR text can be found and redone.** `carta doctor` counts them, `carta audit` lists them, and `carta embed --visual --redo-repeated` redoes them, keeping the old text until the new text is stored (#229).
+- **`carta doctor` warns about `glm-ocr` copies that cannot end a page** on Ollama 0.30 or newer. The suggested fix is `ollama pull glm-ocr:latest` (#229).
+- **Limits on every OCR and description call:** `embed.vision_max_tokens` (8192) and `embed.vision_call_max_s` (600) (#229).
+
+### Changed
+
+- **The recall hook skips prompts that ask for nothing, before any embedding.** A rule-based pre-gate (`carta/hook/prefilter.py`) stays silent for Claude Code's own notice that a background command completed or was stopped, bare slash commands, and confirmations ("yes", "go ahead", "api error, please continue"). The whole prompt has to fit one of those shapes; slash commands with text arguments, pasted logs and diffs, and notices of a failure, a monitor event or a subagent's report are searched as before. On 402 traced prompts it skipped 10.4%, avoiding about 1.2 s of recall each, and dropped 39 injections, none of them useful on reading. On by default; `proactive_recall.skip_non_questions: false` searches every prompt. A rule error falls through to normal recall (#166).
+- **`carta hook explain` and the hook trace show a skip and its reason.** `explain` prints the pre-gate's reason first, then what recall would have done; `--json` and trace records gain `skip` (`task_notification`, `slash_command` or `confirmation`) (#166).
+- **The recall hook skips a server for 60 seconds after a failed connection** (`proactive_recall.down_cache_s`) (#223).
+- **Redirects from Qdrant or Ollama are not followed.** Put the final address in the config (#223).
+- **Project names Qdrant cannot use, such as `org/repo`, are refused by commands that need a server**, with the fix. Other commands still work (#223).
+- **Files in `excluded_paths` are embedded only when a person names them** with `carta embed <file>`. MCP `carta_embed` and `carta remember` no longer embed them (#230).
+
+### Fixed
+
+- **An unfinished OCR or description call is no longer stored as a finished page.** The usable text is kept, a repeated end is trimmed, and the page is listed for `--retry-failed` (#229).
+- **`carta embed --visual` honours `embed.colpali_enabled: false`** and runs without the `visual` extra, doing OCR and descriptions only. Turning ColPali on later adds just the missing page vectors (#226).
+- **Parallel Carta runs could damage or lose entries in `registry.json`** (#223).
+- **The hook's connection check used port 80 instead of 6333** for a Qdrant URL without a port (#223).
+
 ## [0.21.1] — 2026-12-27
 
 **A security fix for `carta import`, and repairs for index states that nothing could clear.** Anyone who imports bundles made by someone else should upgrade.
