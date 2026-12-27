@@ -14,9 +14,10 @@ import time
 from pathlib import Path
 
 from carta.embed.induct import read_sidecar, sidecar_path
+from carta.embed.schedule import age_text, index_age
 from carta.embed.sidecar_walk import iter_sidecar_files
 from carta.embed.staleness import (
-    REEMBED_KINDS, UNHASHED_CHANGED, UNHASHED_UNCHANGED, classify,
+    REEMBED_KINDS, UNHASHED_CHANGED, UNHASHED_UNCHANGED, _parse_ts, classify,
 )
 from carta.statusline import (
     _pid_alive, _fmt_elapsed, _fmt_chunks, STALE_WINDOW_S,
@@ -104,6 +105,9 @@ def _gather_corpus(repo_root: Path) -> dict:
         if not data:
             continue
         counts["total"] += 1
+        ts = _parse_ts(data.get("indexed_at"))
+        if ts is not None:
+            counts["newest_indexed_at"] = max(ts, counts.get("newest_indexed_at", 0))
         st = data.get("status")
         if st in _DONE_STATUSES:
             counts["done"] += 1
@@ -174,6 +178,11 @@ def gather_project_status(repo_root, *, name: str, qdrant_url, check: bool = Fal
         "corpus": _gather_corpus(repo_root),
         "check": None,
     }
+    try:
+        snap["index_age"] = index_age(repo_root, now=now,
+                                      fallback=snap["corpus"].get("newest_indexed_at"))
+    except Exception:
+        snap["index_age"] = None
     if check:
         snap["check"] = _gather_check(name, qdrant_url, ollama_url)
     return snap
@@ -425,6 +434,10 @@ def format_current(snap: dict, *, color: bool = True) -> str:
     )
     lines = [header, "  " + _embed_line(snap["embed"], color),
              "  " + _corpus_line(snap["corpus"], color)]
+    age = snap.get("index_age")
+    if age and age["old"]:
+        lines.append("  age     " + _col(color, _YELLOW, age_text(age))
+                     + " — run carta embed, or schedule carta embed --if-due")
     flag_line = _flag_line(snap["corpus"], color)
     if flag_line:
         lines.append("  " + flag_line)
@@ -458,6 +471,9 @@ def format_other(snap: dict, *, color: bool = True) -> str:
         if co["total"] and not co["pending"] and not co["stale"] and not co.get("changed"):
             parts.append("all done")
         summary = " · ".join(parts)
+    age = snap.get("index_age")
+    if age and age["old"]:
+        summary += " · " + _col(color, _YELLOW, age_text(age))
     if snap.get("worktrees"):
         summary += " · " + _worktree_note(snap["worktrees"])
     line = f"  {snap['name']:<14} {word} {summary}   {_home_path(snap['path'])}"

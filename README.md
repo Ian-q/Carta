@@ -380,7 +380,12 @@ embed:
   ollama_model: nomic-embed-text:latest
   max_generations: 2               # version_history entries kept when a changed file is re-embedded
   stale_alert_threshold: 0.30      # warn after `carta embed` when this fraction of files is still stale
+  if_due_interval_hours: 20        # `carta embed --if-due` skips while the last run is newer
+  index_stale_days: 14             # `carta status` flags an index older than this (0 = never)
 ```
+
+To keep an index fresh without thinking about it, schedule `carta embed --if-due`: see
+[docs/scheduled-embed.md](docs/scheduled-embed.md).
 
 ### Search reranking
 

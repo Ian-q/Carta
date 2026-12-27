@@ -121,6 +121,13 @@ DEFAULTS = {
         # After `carta embed`, warn when this fraction of the files it saw is still
         # stale (changed since embedded, but not re-embedded this run).
         "stale_alert_threshold": 0.30,
+        # `carta embed --if-due` does nothing while the last run is newer than this
+        # many hours. Under 24 on purpose: with 24, a daily job whose last run ended
+        # a few minutes past the hour would skip every other day. (#194)
+        "if_due_interval_hours": 20,
+        # `carta status` and the SessionStart brief flag a project whose last embed is
+        # older than this many days. 0 = never. (#194)
+        "index_stale_days": 14,
         "chunking": {
             "max_tokens": 800,
             "overlap_fraction": 0.15,

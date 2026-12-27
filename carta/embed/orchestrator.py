@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from carta.config import collection_name, find_config
+from carta.embed import schedule
 from carta.embed.cancel import EmbedCancelled
 from carta.embed.discovery import (
     _iter_inductable_files, detect_orphaned_sidecars, discover_pending_files, is_lfs_pointer,
@@ -578,5 +579,7 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
         print(vq_line, flush=True)
     summary["visual_queue"] = vq_summary
 
+    if not stale_only and schedule.completed(summary):
+        schedule.record_run(repo_root)  # read by --if-due, carta status, the brief (#194)
     status.finish("done")
     return summary

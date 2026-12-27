@@ -118,7 +118,30 @@ def cmd_scan(args):
             print(f"  {s['doc']}: {s['suggested']} ({s['score']:.2f})")
     _notify_if_update(cfg_path, cfg)
 
+def _cmd_embed_if_due(args):
+    """``carta embed --if-due`` (#194): before the pipeline imports, so "not yet" is
+    fast."""
+    from carta.config import load_config
+    from carta.embed.schedule import run_if_due
+
+    if args.files or args.visual or args.repair or args.retry_failed:
+        print("Error: --if-due takes no files and does not combine with --visual, "
+              "--retry-failed or --repair.", file=sys.stderr)
+        sys.exit(2)
+    cfg_path = find_config()
+    cfg = load_config(cfg_path)
+    if not cfg["modules"].get("doc_embed"):
+        print("doc_embed module is disabled in config.", file=sys.stderr)
+        sys.exit(1)
+    if args.timeout is not None:
+        cfg["embed"]["file_timeout_s"] = args.timeout
+    sys.exit(run_if_due(cfg_path.parent.parent, cfg, cfg_path.parent / "embed.lock"))
+
+
 def cmd_embed(args):
+    # `is True`: rejects truthy MagicMocks in tests, as below.
+    if getattr(args, "if_due", False) is True:
+        _cmd_embed_if_due(args)
     from carta.config import load_config
     from carta.embed.orchestrator import run_embed, run_embed_file
     from carta.embed.lock import acquire as _acquire_embed_lock, EmbedLockHeld
@@ -1965,6 +1988,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="With --visual: first re-queue pages whose image descriptions failed "
              "in an earlier drain (recorded as visual_failed in the sidecar).",
+    )
+    embed_p.add_argument(
+        "--if-due",
+        action="store_true",
+        help="For a scheduler (see docs/scheduled-embed.md): do nothing when the last run is "
+             "newer than embed.if_due_interval_hours, nothing changed, or an embed is "
+             "already running. Prints only problems.",
     )
     embed_p.add_argument(
         "--repair",

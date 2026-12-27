@@ -91,6 +91,8 @@ embed:
     overlap_fraction: 0.15
   max_generations: 2                       # version_history entries kept per re-embedded file
   stale_alert_threshold: 0.30              # warn when this fraction of files is still stale after embed
+  if_due_interval_hours: 20                # `carta embed --if-due` skips while the last run is newer
+  index_stale_days: 14                     # flag the index in `carta status` past this age (0 = never)
 
 # Proactive recall (carta-hook): three-zone gate on the top hit (hybrid collections)
 #   dense cosine < low_threshold            -> silent (the only route to silent)
