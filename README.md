@@ -491,7 +491,8 @@ trace are still searched. Skips are traced with a `"skip"` field (`task_notifica
 
 A short question and the passage that answers it often share almost no words — especially when
 the answer is buried deep in a long PDF. Give the search a **hypothetical answer** and it blends
-that into the semantic match (the keyword lane still uses the query):
+that into the semantic match (the keyword lane still uses the query unless you turn on the
+option below):
 
 ```bash
 carta search "why do cached pages sometimes show old prices" \
@@ -507,6 +508,17 @@ CLI's hybrid search), and MRR **0.55 → 0.65** on the hybrid
 CLI path. Carta never writes the hypothetical itself: a local `qwen3.5:9b` writer did not help, and
 the caller that benefits is already a frontier model. Full measurement in
 [the design spec](docs/archive/superpowers/specs/2026-09-21-hyde-hypothetical-query-design.md).
+
+**Keyword lane (opt-in).** `search.hyde.sparse: true` (or `--hyde-sparse` on one search) also adds
+the hypothetical to the BM25 query, so its vocabulary widens the keyword match too. The config key
+applies to the MCP tool as well. On the same 84 queries (re-embedded corpus, Claude-written
+hypotheticals) it lifted MRR **0.64 → 0.79** and recall@5 **0.80 → 0.90** over the semantic-only
+blend, with no recall loss on the exact-lookup queries. With passages written by a local
+`qwen3.5:9b` it made no reliable difference, so turn it on where a frontier model writes the
+hypothetical. `search.hyde.sparse_query_repeat` (default 1) weights the query's own terms more
+heavily; higher values only shrank the gain. These numbers are with
+reranking off: with a hypothetical in both lanes, every cross-encoder reranker tried lowered MRR by
+0.15 to 0.17, so do not expect them with `search.rerank.enabled: true`.
 
 ### Graph-aware retrieval (opt-in)
 

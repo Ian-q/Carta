@@ -182,6 +182,39 @@ def test_fusion_defaults_present():
     assert fusion["visual_max_ratio"] == 0.2
 
 
+def test_hyde_sparse_defaults_off():
+    """BM25 HyDE is opt-in (#162): default search must send the raw query to BM25."""
+    from carta.config import DEFAULTS
+    assert DEFAULTS["search"]["hyde"] == {"sparse": False, "sparse_query_repeat": 1}
+
+
+def test_bare_hyde_key_means_defaults(tmp_path):
+    """`hyde:` with its keys commented out parses as null; it must not break every command."""
+    from carta.config import DEFAULTS
+    p = tmp_path / "config.yaml"
+    p.write_text("project_name: demo\nqdrant_url: http://localhost:6333\n"
+                 "search:\n  hyde:\n    # sparse: true\n")
+    cfg = load_config(p)
+    assert cfg["search"]["hyde"] == DEFAULTS["search"]["hyde"]
+    assert cfg["search"]["hyde"] is not DEFAULTS["search"]["hyde"]
+
+
+@pytest.mark.parametrize("hyde, field", [
+    (True, "search.hyde"),
+    ({"sparse": "yes"}, "search.hyde.sparse"),
+    ({"sparse_query_repeat": 0}, "sparse_query_repeat"),
+    ({"sparse_query_repeat": "lots"}, "sparse_query_repeat"),
+    ({"sparse_query_repeat": True}, "sparse_query_repeat"),
+])
+def test_hyde_settings_are_validated_at_load(tmp_path, hyde, field):
+    """A bad value fails at load with the key's name, not mid-query."""
+    p = tmp_path / "config.yaml"
+    p.write_text(yaml.dump({"project_name": "demo", "qdrant_url": "http://localhost:6333",
+                            "search": {"hyde": hyde}}))
+    with pytest.raises(ConfigError, match=field):
+        load_config(p)
+
+
 def test_ollama_keep_alive_default_and_env_override(monkeypatch):
     """keep_alive defaults to 10m (Ollama's own default is 5m) and is overridable
     via CARTA_OLLAMA_KEEP_ALIVE (e.g. '-1' = keep resident indefinitely)."""
