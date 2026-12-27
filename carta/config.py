@@ -222,6 +222,12 @@ DEFAULTS = {
         # The record holds the derived query, which for prompts <=500 chars is
         # the prompt verbatim — set false to switch that off.
         "trace": True,
+        # Rule-based pre-gate (#166, carta/hook/prefilter.py): skip recall before any
+        # embedding for prompts that ask nothing: Claude Code's own "background command
+        # finished" notices, bare slash commands, confirmations ("yes", "go ahead").
+        # On 402 traced prompts it skipped 10%; every injection it dropped was noise.
+        # Skips are traced with `"skip": <reason>`. Set false to search every prompt.
+        "skip_non_questions": True,
     },
     "hooks": {
         "stale_scan": {

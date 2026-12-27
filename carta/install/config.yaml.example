@@ -112,6 +112,7 @@ proactive_recall:
   judge_model: Xenova/ms-marco-MiniLM-L-6-v2
   judge_threshold: -10.4     # raw cross-encoder logit, NOT a probability
   ollama_model: qwen3.5:0.8b # used when judge_backend resolves to ollama
+  skip_non_questions: true   # no recall for "yes", bare /commands, finished-task notices
 
 # Cross-project recall: MCP carta_search(scope="shared") also searches other
 # projects' collections on the same Qdrant

@@ -183,6 +183,28 @@ def cmd_embed(args):
         _notify_if_update(cfg_path, cfg)
         sys.exit(1 if summary["failed"] else 0)
 
+    # --purge-orphans: delete the points of deleted documents (#221), after asking.
+    if getattr(args, "purge_orphans", False) is True:
+        from carta.embed.repair import purge_orphaned_points
+
+        def _confirm_purge(n_files: int, n_points: int) -> bool:
+            print("A checkout on another machine that shares this Qdrant may still have them.")
+            if args.yes:
+                return True
+            if not sys.stdin.isatty():
+                print("Nothing deleted: re-run with --yes to purge them.")
+                return False
+            return input(f"Delete {n_points} point(s) of {n_files} file(s)? [y/N] "
+                         ).strip().lower() in ("y", "yes")
+
+        asked = []
+        summary = purge_orphaned_points(
+            cfg_path.parent.parent, cfg,
+            confirm=lambda f, p: asked.append(_confirm_purge(f, p)) or asked[-1],
+            include_unverified=getattr(args, "include_unverified", False) is True)
+        _notify_if_update(cfg_path, cfg)
+        sys.exit(1 if summary["failed"] or asked == [False] else 0)
+
     # --visual: slow pass-2 drainer — OCR text + ColPali per pending page, then exit.
     # `is True` (not `if args.visual`) — rejects truthy MagicMocks in tests.
     if getattr(args, "visual", False) is True:
@@ -639,7 +661,7 @@ def _doctor_sidecar_hygiene(repo_root: Path, fix: bool, quiet: bool) -> dict:
     branch); the visual drain skips them. Dry unless ``fix``: then all of them
     are MOVED to ``.carta/quarantine/<timestamp>/`` keeping their paths, never
     deleted. Qdrant points are not touched (`carta embed --repair` purges
-    orphaned ``_visual`` points). Returns the ``sidecar_hygiene`` JSON field.
+    orphaned ``_visual`` points, `carta embed --purge-orphans` text ones). Returns the ``sidecar_hygiene`` JSON field.
     """
     from carta.embed.induct import iter_canonical_sidecars
     from carta.embed.sidecar_walk import find_junk_sidecars, quarantine_sidecars
@@ -680,7 +702,8 @@ def _doctor_sidecar_hygiene(repo_root: Path, fix: bool, quiet: bool) -> dict:
                 print("  ✅ no orphan sidecars")
             else:
                 print(f"  ⚠️  {len(orphans)} orphan sidecar(s) — the source file is missing "
-                      f"(the visual drain skips them; their Qdrant points are left in place)")
+                      f"(the visual drain skips them; their Qdrant points are left in place "
+                      f"— once quarantined, `carta embed --purge-orphans` deletes them)")
                 for o in out["orphan_samples"]:
                     print(f"       {o['source']}  ({o['sidecar']})")
                 if len(orphans) > len(out["orphan_samples"]):
@@ -918,9 +941,10 @@ def cmd_doctor(args):
                 stale_enr = report.get("stale_enrichments", [])
                 orphan_enr = report.get("orphaned_enrichments", [])
                 changed = report.get("changed_since_embed", [])
+                orphan_text = report.get("orphaned_text_files", {})
                 if (not report["affected_files"] and not report["stuck_stale"]
                         and not visual_mm and not orphan_vis and not stale_enr
-                        and not orphan_enr and not changed):
+                        and not orphan_enr and not changed and not orphan_text):
                     print("  ✅ no issues found")
                 else:
                     for slug, files in report["slug_collisions"].items():
@@ -969,6 +993,15 @@ def cmd_doctor(args):
                             "  → source is missing/renamed — relocate the source "
                             "or re-point the enrichment doc (not `--repair`)"
                         )
+                    if orphan_text:
+                        n_pts = sum(sum(c.values()) for c in orphan_text.values())
+                        print(f"  ⚠️  {len(orphan_text)} deleted file(s) still searchable "
+                              f"({n_pts} text point(s), no source and no sidecar):")
+                        for fp in list(orphan_text)[:10]:
+                            print(f"       {fp}")
+                        if len(orphan_text) > 10:
+                            print(f"       … and {len(orphan_text) - 10} more")
+                        print("  → run `carta embed --purge-orphans` to review and delete them")
                     if changed:
                         print(f"  ⚠️  {len(changed)} file(s) changed since they were "
                               f"embedded — the index holds an older version:")
@@ -978,6 +1011,16 @@ def cmd_doctor(args):
                             print(f"       … and {len(changed) - 10} more")
                         print("  → run `carta embed` to re-embed them")
                 # Informational, not failures: printed whatever the verdict above.
+                kept = report.get("missing_kept_files", {})
+                if kept:
+                    from carta.embed.orphans import kept_lines
+                    print(f"  ℹ️  {len(kept)} file(s) with points are missing here but not known "
+                          f"to be deleted; left alone:")
+                    for line in kept_lines(k["reason"] for k in kept.values()):
+                        print(f"       {line}")
+                    if any(k["unverified"] for k in kept.values()):
+                        print("     → `carta embed --purge-orphans --include-unverified` deletes "
+                              "those git has no record of")
                 unhashed = report.get("unhashed_sidecars", [])
                 if unhashed:
                     print(
@@ -1052,6 +1095,8 @@ def cmd_audit(args):
 
         # Print summary
         summary = result["summary"]
+        if summary.get("error"):
+            print(f"Error: {summary['error']}", file=sys.stderr)
         print(f"\nAudit complete: {summary['total_issues']} issues found")
         if summary["total_issues"] > 0:
             for cat, count in summary["by_category"].items():
@@ -1345,16 +1390,36 @@ def cmd_export(args):
 def cmd_import(args):
     """Restore a shared embeddings bundle into the local Qdrant and wire up .carta/."""
     from carta.share import run_import
+    qdrant_url = getattr(args, "qdrant_url", None)
     try:
         cfg_path = find_config()
         carta_dir = cfg_path.parent
-        from carta.config import load_config
-        qdrant_url = load_config(cfg_path).get("qdrant_url")
+        if not qdrant_url:
+            from carta.config import load_config
+            qdrant_url = load_config(cfg_path).get("qdrant_url")
     except FileNotFoundError:
-        # Fresh machine, no local config yet — restore into ./.carta and let
-        # run_import read qdrant_url from the bundled config.
+        # Fresh machine, no local config yet — restore into ./.carta. run_import takes
+        # qdrant_url from the bundled config, asking first when it is another machine.
         carta_dir = Path.cwd() / ".carta"
-        qdrant_url = None
+
+    def confirm_url(url: str) -> bool:
+        print(f"This bundle's config names a Qdrant server on another machine: {url}\n"
+              "Its collections would be uploaded there, and this project's searches and "
+              "embeds would use it from now on.")
+        try:
+            return input(f"Use {url}? [y/N] ").strip().lower() in ("y", "yes")
+        except EOFError:
+            return False
+
+    def confirm_replace(names: list[str]) -> bool:
+        print("These existing collections do not belong to this directory's project:\n  "
+              + "\n  ".join(names))
+        try:
+            return input("Delete and replace them? [y/N] ").strip().lower() in ("y", "yes")
+        except EOFError:
+            return False
+
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
     try:
         summary = run_import(
             args.bundle,
@@ -1363,6 +1428,9 @@ def cmd_import(args):
             project=args.project,
             force=args.force,
             verbose=True,
+            confirm_url=confirm_url if interactive else None,
+            replace_project=getattr(args, "replace_project", None),
+            confirm_replace=confirm_replace if interactive else None,
         )
     except (RuntimeError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
@@ -1967,6 +2035,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="Detect and repair corpus-integrity issues (point-ID collisions, "
              "empty chunks, count mismatches), then exit.",
     )
+    embed_p.add_argument(
+        "--purge-orphans",
+        action="store_true",
+        help="List the text points of deleted documents (no source and no sidecar, "
+             "deleted on this branch's history), ask, delete them, then exit.",
+    )
+    embed_p.add_argument(
+        "--include-unverified",
+        action="store_true",
+        help="With --purge-orphans: also delete the points of missing files git has no "
+             "record of (never committed, or cut off by a shallow clone).",
+    )
+    embed_p.add_argument("--yes", "-y", action="store_true",
+                         help="With --purge-orphans: delete without asking.")
 
     audit_p = sub.add_parser(
         "audit",
@@ -2130,8 +2212,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Restore under a different project name (rewrites collection names)",
     )
     import_p.add_argument(
+        "--qdrant-url", metavar="URL",
+        help="Qdrant server to restore into (default: this project's config, else the "
+             "bundle's; a bundle's server on another machine needs your confirmation)",
+    )
+    import_p.add_argument(
         "--force", action="store_true",
-        help="Overwrite any collections that already exist",
+        help="Overwrite this project's collections if they already exist",
+    )
+    import_p.add_argument(
+        "--replace-project", metavar="NAME",
+        help="With --force: also allow replacing existing collections of project NAME when "
+             "it is not this directory's project (otherwise import asks)",
     )
 
     status_p = sub.add_parser(

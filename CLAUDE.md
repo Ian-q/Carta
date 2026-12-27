@@ -184,7 +184,7 @@ fails when one is missing. Run `carta <command> --help` for the full flag list.
 |---------|---------|
 | `init` | Bootstrap Carta in a repo (config, collections, skills, hook scripts copied to `.carta/hooks/`; it never writes `.claude/settings.json` — the plugin's `hooks/hooks.json` registers the hooks). `--skip-skills`. Skills always come from the package (`carta/skills/`), never the repo's own `skills/` (`CARTA_DEV_REPO_SKILLS=1` in Carta's checkout only). Skips copying when the `carta-cc` plugin is active for that repo (it provides them; `carta/install/plugin.py`); a plugin turned off only by the repo's own settings gets a project-local copy, never `~/.claude/skills` |
 | `scan` | Structural doc scan → `.carta/scan-results.json` (no LLM) |
-| `embed` | Extract/chunk/embed pending docs → Qdrant, and re-embed docs whose content changed since they were embedded (hash vs sidecar; `carta/embed/staleness.py`). `carta embed <file>...` embeds (or re-embeds) just those files. `--visual` drains image-heavy pages (two-pass; `--retry-failed` re-queues pages whose descriptions failed); `--repair` re-embeds damaged points; `--timeout`, `--no-tune`. `.xlsx`/`.csv` sources embed text-bearing cells only (frame names + notes; numerics stay out), mirrored to `.carta/companions/` |
+| `embed` | Extract/chunk/embed pending docs → Qdrant, and re-embed docs whose content changed since they were embedded (hash vs sidecar; `carta/embed/staleness.py`). `carta embed <file>...` embeds (or re-embeds) just those files. `--visual` drains image-heavy pages (two-pass; `--retry-failed` re-queues pages whose descriptions failed); `--repair` re-embeds damaged points; `--purge-orphans` (`--yes`) lists, then deletes, text points of deleted docs (no source, no sidecar, no other checkout has them, and in a git repo HEAD's history deleted them; `carta/embed/orphans.py` decides, for `--repair`'s `_visual` purge too), `--include-unverified` adds files git has no record of; `--timeout`, `--no-tune`. `.xlsx`/`.csv` sources embed text-bearing cells only (frame names + notes; numerics stay out), mirrored to `.carta/companions/` |
 | `flag` | Mark a document for the demand-driven deep visual scan: `flag <path> --reason R`, `flag <path> --clear`, bare `flag` lists flags (`carta/embed/flags.py`) |
 | `search` | Hybrid (BM25 + dense, RRF) semantic search, one result per file; each result also carries up to `search.passages_per_result - 1` (default 2) runner-up chunks of that file as `passages` (#153; the hook turns them off). `--hops N` adds docs linked by `related:` within N hops. `--hypothetical TEXT` blends a caller-written hypothetical answer into the dense lane (HyDE; `carta/search/hyde.py`); `--hyde-sparse` / `search.hyde.sparse: true` (off by default, #162; the config key also covers MCP `carta_search`) adds it to the BM25 query too, the query counted `search.hyde.sparse_query_repeat` (1) times. If the BM25 query cannot be encoded (fastembed missing or its model unloadable), a hybrid collection is searched dense-only with a stderr notice, never silently empty (#180). `--trace <substring>` reports per-stage ranks and scores (bm25 rank / dense rank + raw cosine / intra-RRF / fused / final) for matching paths, and for a document that is *not* in the results names the narrowing that dropped it — fusion, dedup, rerank, the visual cap, or falling below `top_n` — distinguishing a ranking loss from one never retrieved at all |
 | `focus` | Deep retrieval scoped to **one file**: page-anchored passages, an outline (omit query), and table/figure pages as images. `--source PATH` (required), `--limit` (default 15). Two-step partner to `search` (locate → go deep) |
@@ -198,7 +198,7 @@ fails when one is missing. Run `carta <command> --help` for the full flag list.
 | `claude-md` | Reconcile CLAUDE.md against the docs graph: `claude-md check` reports superseded sections (JSON), `claude-md record` stamps the sync sidecar. Pairs with the `/claude-md-sync` skill |
 | `impact` | Reverse lookup over the graph arm: `impact <path>...` or `impact --diff [range]` → the docs that name those paths, ranked, with evidence lines (`--json`, `--top`, `--kinds`, `--include-docs`, `--min-score`, `--no-build`). No model, Qdrant or Ollama (`carta/graph/query.py`) |
 | `graph` | The deterministic edge store at `.carta/graph/edges.db`: `graph build` (incremental by content hash; `--force`, `--no-cochange`, `--json`), `graph status` (never builds), `graph replay` (PR-replay eval over git history against popularity and basename baselines), `graph holdout` (temporal holdout for co-change edges: train before a cut, predict each later commit's files from one seed). Both evals read git objects only and need no config (`carta/graph/eval/`) |
-| `export` / `import` | Share / restore embeddings + sidecars (`export -o PATH`, `--no-visual`; session collections only with `--include-sessions`; `import <bundle> [--project NAME] [--force]`) |
+| `export` / `import` | Share / restore embeddings + sidecars (`export -o PATH`, `--no-visual`; session collections only with `--include-sessions`; `import <bundle> [--project NAME] [--qdrant-url URL] [--force] [--replace-project NAME]`). Import treats the bundle as untrusted: the whole manifest is checked before any request, and the target is `--qdrant-url`, else the local config, else the bundle's URL, which must be loopback or confirmed at a prompt (refused when non-interactive); a new config takes only `_PORTABLE_CONFIG` settings (embedding model, chunking, hybrid) from the bundle and lists the rest; `--force` replaces only the local project's collections, another project's need a prompt or `--replace-project` |
 | `sessions` | Session memory (#137): `sessions approve [--revoke] [--yes]` gives this machine's consent for the hooks to index this project to its current endpoints; `sessions index [--backfill]` indexes Claude Code transcripts into `{project}_sessions` (`--session`, `--force`, `--dry-run`, `--json`); `sessions brief` prints the SessionStart primer (≤15 lines, payloads only, no model call, silent when Qdrant is down); `sessions hook stop\|session-start` is the hook entry point (stdin JSON, always exit 0); `sessions import-claude-mem` imports a claude-mem store read-only as unverified session records (`--db`, `--with-narratives`, `--include-other-checkouts`, `--purge`, `--dry-run`) |
 | `recall` | Search past sessions: `recall "<words>" [--since 14d] [--worktree X\|.] [--branch B] [--limit N] [--json]` → session records with date, worktree, refs and the matching passages (`carta/sessions/recall.py`). `carta eval` scores a set with `target: sessions` (or `--sessions`) against it |
 | `update` | Self-update the installed package (`--check` only reports, `--yes`) |
@@ -286,6 +286,15 @@ Each invocation appends one JSONL calibration record to
 outside every repo, because the record holds the derived query (the prompt
 verbatim for prompts ≤500 chars). Disable with `proactive_recall.trace: false`.
 
+Before the gate, a rule-based pre-gate (#166, `proactive_recall.skip_non_questions`, default
+**true**; `carta/hook/prefilter.py`) skips recall, before any embedding, for prompts that ask
+nothing: Claude Code's own `<task-notification>` for a background command that completed or was
+stopped, bare slash commands, and confirmations ("yes", "go ahead", "api error, please
+continue"). Each rule must match the whole prompt. Slash commands with arguments, pasted
+logs/diffs, and notifications of a failure, a monitor event or a subagent's report are searched
+as usual. The trace record gains `"skip": <reason>` and `carta hook explain` shows it. Rule
+errors fail open into normal recall.
+
 A second, opt-in hook — `carta hook` — installs a managed git `pre-push` (or
 `pre-commit`) shim that scans changed docs and warns when a section has been
 superseded by an authoritative doc in the graph. Warn-only by default; fail-open.
@@ -317,7 +326,8 @@ bundled sidecars under the new name. Spreadsheets (`.csv`/`.xlsx`) never had a s
 
 Walk sidecars only through `carta/embed/sidecar_walk.py::iter_sidecar_files` — never
 `rglob` `.carta/sidecars/`. It skips **nested junk** (any `.carta` segment below
-`sidecars/`, e.g. a git worktree's tracked sidecar tree swept in by the old unfenced
+`sidecars/` except a root-level `.carta/companions/`, which holds the sidecars of Carta's own
+companion notes (#220); e.g. a git worktree's tracked sidecar tree swept in by the old unfenced
 legacy migration) and **junk-name** sidecars (`~$*`, `.~lock*`, `._*`, `.DS_Store`,
 `Thumbs.db`). The legacy co-located migration (`migrate_sidecars`) is fenced: it never
 enters `.carta`/`.claude`/`.worktrees`/`.git`/`node_modules`, nested repos or

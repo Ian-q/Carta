@@ -75,27 +75,30 @@ def needs_rehash(file_path: Path, sidecar: dict) -> bool:
 def mark_sidecar_stale(
     client,
     collection_name: str,
-    sidecar_id: str | None,
+    rel_path: str | None,
     now: datetime,
     exclude_generation: int | None = None,
 ) -> None:
-    """Mark all chunks with a given sidecar_id as stale in Qdrant.
+    """Mark all of one source file's chunks as stale in Qdrant.
+
+    Matched by the ``file_path`` payload. It used to match ``sidecar_id``, which
+    nothing writes, so the flag was never set (#219).
 
     Args:
         client: Qdrant client instance.
         collection_name: Qdrant collection name.
-        sidecar_id: Sidecar ID to match. If empty or None, this is a no-op (pre-999.1 guard).
+        rel_path: repo-relative source path. If empty or None, this is a no-op.
         now: Current datetime to record as stale_as_of.
         exclude_generation: when set, points whose ``doc_generation`` equals it
             are left alone — used to flag only the generations a just-completed
             re-embed superseded, never the one it wrote (#96).
 
     Behavior:
-        - If sidecar_id is empty string or None, returns without calling client (pre-999.1 migration boundary)
-        - Otherwise, calls client.set_payload with Filter on sidecar_id
+        - If rel_path is empty string or None, returns without calling client
+        - Otherwise, calls client.set_payload with Filter on file_path
         - Sets payload={stale_as_of: now.isoformat(), status: "stale"}
     """
-    if not sidecar_id:  # Empty string or None
+    if not rel_path:  # an empty match would hit every point without a path
         return
 
     must_not = []
@@ -104,7 +107,7 @@ def mark_sidecar_stale(
             FieldCondition(key="doc_generation", match=MatchValue(value=exclude_generation))
         )
     filter_condition = Filter(
-        must=[FieldCondition(key="sidecar_id", match=MatchValue(value=sidecar_id))],
+        must=[FieldCondition(key="file_path", match=MatchValue(value=rel_path))],
         must_not=must_not or None,
     )
 
