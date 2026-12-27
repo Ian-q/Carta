@@ -87,6 +87,9 @@ repository. The rules:
   already belongs to another checkout on this machine, one that would use a key you saved, and one
   with `cross_project_recall` on. Git worktrees share their main checkout's approval, and a moved
   checkout needs none for its name. A later change of server or name in such a project asks again.
+  Names that differ only in letter case or Unicode form count as the same name.
+- **`carta import` checks the name too**, also with `--qdrant-url`: restoring under another
+  checkout's project name needs a yes, or `--replace-project NAME`.
 - **Hooks, MCP tools, the git stale-scan hook and `carta embed --if-due` never ask.** They skip
   their work. Claude Code shows one line per session, and `carta doctor` and `carta status` say why.
 - **Redirects are never followed.** If a server redirects, put its final address in the config.

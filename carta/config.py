@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Optional
 import os
 import re
+import unicodedata
 import yaml
 
 
@@ -389,6 +390,35 @@ class ConfigError(Exception):
 # name, and `#` and percent escapes, which older qdrant-client versions put into the
 # request path as is (so `other_doc#` would address another project's collection).
 NAME_FORBIDDEN_RE = re.compile(r"""[<>"/\\|?*#]|%[0-9A-Fa-f]{2}""")
+_MAX_NAME_BYTES = 255                       # Qdrant's limit for a collection name
+
+
+def name_problem(name) -> Optional[str]:
+    """Why ``name`` cannot be a project or collection name, or ``None``. The one rule,
+    used by ``load_config``, ``carta.trust`` and ``carta.share``: every accepted name
+    reaches Qdrant exactly as written, so no two of them address one collection. A
+    project name is usually a directory name; inner spaces, dots and non-ASCII letters
+    are fine."""
+    if not isinstance(name, str) or not name:
+        return "it must be a non-empty string"
+    if name != name.strip():
+        return "it starts or ends with a space or line break"
+    if not name.isprintable():
+        return "it has a tab, line break or invisible character"
+    if name in (".", ".."):
+        return "it is a path, not a name"
+    if NAME_FORBIDDEN_RE.search(name):
+        return 'it has one of < > " / \\ | ? * # or a %-escape'
+    if len(name.encode("utf-8", "replace")) > _MAX_NAME_BYTES:
+        return f"it is longer than {_MAX_NAME_BYTES} bytes"
+    return None
+
+
+def same_name_key(name: str) -> str:
+    """Names with equal keys are treated as one project when deciding whose it is.
+    Qdrant tells ``Alpha`` from ``alpha``, but on a disk that ignores letter case or
+    Unicode form their collections share a folder."""
+    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", name).casefold())
 
 
 @dataclass(frozen=True)
@@ -475,6 +505,12 @@ def load_config(path: Path) -> dict:
     for field in REQUIRED_FIELDS:
         if not isinstance(raw[field], str) or not raw[field].strip():
             raise ConfigError(f"Field '{field}' must be a non-empty string")
+    problem = name_problem(raw["project_name"])
+    if problem:
+        raise ConfigError(
+            f"Field 'project_name' ({ascii(raw['project_name'][:80])}) in {path} cannot be "
+            f"used: {problem}. Correct it there. If documents were already embedded under "
+            "the old name, run `carta embed --repair` afterwards to index them under the new one.")
     for key in ("embed", "modules", "search", "graph", "sessions"):
         if key in raw and not isinstance(raw[key], dict):
             raise ConfigError(f"Field '{key}' must be a mapping, got {type(raw[key]).__name__}")

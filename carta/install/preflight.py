@@ -280,6 +280,14 @@ class PreflightChecker:
         """
         loaded = self._project_config()
         if loaded is None:
+            from carta.config import ConfigError, find_config, load_config
+            try:
+                load_config(find_config(self.project_root))
+            except ConfigError as e:
+                self.checks.append(PreflightCheck(
+                    name="project_config", status="fail", message=str(e), category="hooks"))
+            except Exception:
+                pass                    # no project here
             return
         cfg, repo_root = loaded
         from carta.hook import health

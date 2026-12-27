@@ -361,6 +361,16 @@ def run_bootstrap(project_root: Path, *, skip_skills: bool = False) -> None:
 
 
 def _detect_project_name(root: Path) -> str:
+    """The checkout's directory name, made acceptable to ``load_config``."""
+    from carta.config import NAME_FORBIDDEN_RE, name_problem
+    name = _directory_name(root)
+    if name_problem(name):
+        name = "".join(c if c.isprintable() else "-" for c in NAME_FORBIDDEN_RE.sub("-", name))
+        name = name.encode("utf-8", "replace")[:200].decode("utf-8", "ignore").strip()
+    return "carta-project" if name_problem(name) else name
+
+
+def _directory_name(root: Path) -> str:
     try:
         result = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"],

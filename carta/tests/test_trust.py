@@ -468,10 +468,163 @@ def test_a_key_is_not_sent_when_the_request_has_lost_its_config():
     assert trust.check(QDRANT, trust.typed(Q)) == Q
 
 
-@pytest.mark.parametrize("name", ["other_doc#", "a/../b", "x?y", "a%2Fb"])
-def test_a_project_name_that_could_address_another_collection_is_refused(tmp_path, name):
-    root = project(tmp_path / "p", name)
-    assert kinds(root) == {"invalid"}
+BAD_NAMES = ["other_doc#", "a/../b", "x?y", "a%2Fb", "alpha\t", "al\tpha", "alpha\r", "alpha\n",
+             "al\npha", " alpha", "alpha ", "alpha\u00a0", "al\u200bpha", "\ufeffalpha", "al\x00pha",
+             "al\u202epha", "\ud800", ".", "..", "a" * 256]
+
+
+@pytest.mark.parametrize("name", BAD_NAMES)
+def test_a_name_that_could_address_another_collection_is_refused_everywhere(tmp_path, name):
+    """One rule (config.name_problem) for the config, the trust check and bundles."""
+    from carta import share
+    from carta.config import ConfigError, ConfigSource, name_problem
+    assert name_problem(name)
+    root = tmp_path / "p"
+    (root / ".carta").mkdir(parents=True)
+    (root / ".carta" / "config.yaml").write_text(
+        json.dumps({"project_name": name, "qdrant_url": "http://localhost:6333"}))
+    with pytest.raises(ConfigError, match="project_name.*cannot be used.*Correct it there"):
+        cfg_of(root)
+    source = ConfigSource(str(root), name, (("qdrant", "qdrant_url", "http://localhost:6333"),))
+    with pytest.raises(UntrustedServer):
+        trust.check(QDRANT, Endpoint("http://localhost:6333", source))
+    with pytest.raises(ValueError):
+        share._check_name("project", name)
+
+
+@pytest.mark.parametrize("name", ["alpha", "My Project", "v1.2", "caf\u00e9", "\u6587\u66f8", "a_b_doc"])
+def test_ordinary_directory_names_are_accepted(tmp_path, name):
+    assert kinds(project(tmp_path / "p", name)) == set()
+
+
+@pytest.mark.parametrize("theirs,mine", [
+    ("Alpha", "alpha"), ("caf\u00e9", "cafe\u0301"), ("CAF\u00c9", "cafe\u0301"),
+    ("stra\u00dfe", "STRASSE"), ("\uff41lpha", "alpha")])
+def test_near_matches_count_as_the_same_name(tmp_path, theirs, mine):
+    a, b = project(tmp_path / "a", theirs), project(tmp_path / "b", mine)
+    _register(a, theirs, now=1)
+    assert kinds(b) == {"project"} and kinds(a) == set()
+
+
+def test_two_names_never_make_one_collection():
+    """No collection type contains `_`, so `a` + `b_doc` cannot meet `a_b` + `doc`."""
+    from carta.config import collection_name
+    from carta.search.scoped import COLLECTION_TYPES, RETIRED_COLLECTION_TYPES
+    types = {*COLLECTION_TYPES, *RETIRED_COLLECTION_TYPES, "sessions"}
+    assert not [t for t in types if "_" in t]
+    names = ["a", "a_b", "a_doc", "a_b_doc", "a_", "_a", "a_notes_doc"]
+    made = [collection_name({"project_name": n}, t) for n in names for t in types]
+    assert len(set(made)) == len(made)
+
+
+def test_init_makes_a_usable_name_from_an_odd_directory(tmp_path):
+    from carta.config import name_problem
+    from carta.install.bootstrap import _detect_project_name
+    for folder, expected in {"c#lib": "c-lib", " pad ": "pad", "a\tb": "a-b", "ok name": "ok name"}.items():
+        (tmp_path / folder).mkdir()
+        assert _detect_project_name(tmp_path / folder) == expected
+        assert name_problem(expected) is None
+
+
+def test_doctor_reports_a_config_that_cannot_be_loaded(tmp_path):
+    from carta.install.preflight import PreflightChecker
+    root = project(tmp_path / "p", "alpha\t")
+    checker = PreflightChecker(interactive=False, project_root=root, include_hooks=True,
+                               probe_judges=False)
+    checker._phase5_hooks()
+    [c] = checker.checks
+    assert c.status == "fail" and "project_name" in c.message
+
+
+# --- importing under somebody else's name -----------------------------------
+
+@pytest.fixture
+def importing(tmp_path, monkeypatch):
+    """``carta import`` run in a clone; ``mine`` is the user's project ``acme``."""
+    from unittest.mock import Mock, patch
+    from types import SimpleNamespace
+    from carta.tests.test_share_trust import _bundle
+    trust.trust_origins([Q], via="t")
+    mine = project(tmp_path / "mine", "acme", Q)
+    _register(mine, "acme", now=1)
+    clone = project(tmp_path / "clone", "acme", "http://localhost:6333")
+    monkeypatch.chdir(clone)
+    bundle = str(_bundle(tmp_path / "b.tgz"))
+    client = Mock()
+    client.collection_exists.return_value = True
+    resp = SimpleNamespace(json=lambda: {}, raise_for_status=lambda: None)
+    with patch("carta.share.make_client", return_value=client) as make, \
+         patch("requests.get", return_value=resp), patch("requests.post", return_value=resp) as post:
+        yield SimpleNamespace(mine=mine, clone=clone, client=client, make=make, post=post,
+                              run=lambda *a, **k: cli(monkeypatch, "import", bundle, *a, **k))
+
+
+@pytest.mark.parametrize("flags", [(), ("--force",)])
+def test_import_to_a_named_server_still_checks_whose_project_it_is(importing, capsys, flags):
+    assert importing.run("--qdrant-url", Q, *flags) == 1
+    err = capsys.readouterr().err
+    assert str(importing.mine) in err and "--replace-project 'acme'" in err
+    importing.make.assert_not_called()
+    importing.post.assert_not_called()
+    assert importing.run("--qdrant-url", Q, "--force", "--replace-project", "acme") == 0
+    importing.client.delete_collection.assert_called_once_with(collection_name="acme_doc")
+
+
+def test_import_in_the_project_itself_or_an_approved_checkout_is_not_asked(
+        importing, monkeypatch):
+    monkeypatch.chdir(importing.mine)
+    assert importing.run("--qdrant-url", Q, "--force") == 0
+    monkeypatch.chdir(importing.clone)
+    trust.approve_project(cfg_of(importing.clone))      # approved, but for localhost only
+    assert importing.run("--qdrant-url", Q, "--force") == 1
+    assert importing.run("--qdrant-url", "http://localhost:6333", "--force") == 0
+
+
+def test_import_without_a_config_checks_the_name_in_the_bundle(importing, tmp_path, monkeypatch):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.chdir(empty)
+    importing.client.collection_exists.return_value = False
+    assert importing.run() == 1
+    importing.make.assert_not_called()
+    assert importing.run("--project", "acme-copy") == 0
+
+
+def test_a_yes_to_the_name_is_not_a_yes_to_deleting(importing, tmp_path):
+    from carta import share
+    bundle, dest = tmp_path / "b.tgz", importing.clone / ".carta"
+    asked = []
+    with pytest.raises(RuntimeError, match="Nothing was replaced"):
+        share.run_import(bundle, dest, qdrant_url=trust.typed(Q), force=True, verbose=False,
+                         confirm_name=lambda owner: asked.append(owner) or True)
+    assert asked == [str(importing.mine)]
+    importing.client.delete_collection.assert_not_called()
+
+
+# --- every command either passes the gate or is known not to need it --------
+
+UNGATED = {
+    # contacts no Qdrant or Ollama
+    "flag", "graph", "impact", "statusline", "update", "trust", "auth",
+    # contacts only the servers in the user's environment; its config is gated at the end
+    "init",
+}
+
+
+def test_every_ungated_command_is_listed(monkeypatch):
+    from types import SimpleNamespace
+    from carta import cli as cli_mod
+    gated = set()
+    monkeypatch.setattr(trust, "gate", lambda *a, **k: gated.add(current))
+    monkeypatch.setattr("carta.config.load_config", lambda p: {})
+    monkeypatch.setattr(cli_mod, "find_config", lambda *a: Path("x"))
+    for current in cli_mod.COMMANDS:
+        args = SimpleNamespace(command=current, qdrant_url=None, dry_run=False, json=False,
+                               yes=False, fix=False, check=False, if_due=False,
+                               sessions_action="index", hook_action="explain",
+                               claude_md_action="check")
+        cli_mod._trust_gate(args)
+    assert set(cli_mod.COMMANDS) - gated == UNGATED
 
 
 # --- the store --------------------------------------------------------------

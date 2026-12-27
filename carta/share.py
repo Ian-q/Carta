@@ -38,11 +38,11 @@ from carta.embed.induct import legacy_sidecar_rel, sidecar_rel
 from carta.embed.sidecar_walk import (
     SIDECAR_SUFFIX, is_nested, is_nested_dir, iter_sidecar_files, junk_reason,
 )
-from carta.config import DEFAULTS, NAME_FORBIDDEN_RE, collection_name, is_loopback_url
+from carta.config import DEFAULTS, collection_name, is_loopback_url, name_problem
 from carta.qdrant import make_client
 from carta.search.scoped import COLLECTION_TYPES, RETIRED_COLLECTION_TYPES
 from carta.sessions.consent import QDRANT, EndpointError, _check_url, safe_text
-from carta.trust import typed
+from carta.trust import name_taken, typed
 
 VISUAL_SUFFIX = "_visual"
 # Session-memory collections hold text from Claude Code transcripts — whatever was
@@ -57,10 +57,6 @@ DEFAULT_QDRANT_URL = "http://localhost:6333"
 _BUNDLE_FILES = ("manifest.json", "config.yaml")
 _BUNDLE_DIRS = ("snapshots", "sidecars", "companions")
 _MAX_BUNDLE_FILE_BYTES = 16 * 1024 * 1024   # manifest.json / config.yaml
-
-# A project name is a directory name, so spaces, dots and non-ASCII letters are
-# normal. Refused: NAME_FORBIDDEN_RE (carta.config).
-_MAX_NAME_LEN = 255                         # Qdrant's limit
 
 # A model name as Ollama and Hugging Face write them: at most one namespace, which
 # cannot be a host name or a path.
@@ -400,11 +396,9 @@ def _unpack_bundle(bundle_path: Path, dest_dir: Path) -> None:
 
 def _check_name(kind: str, name) -> str:
     """``name`` if it can be a Carta project or collection name, else ``ValueError``."""
-    if (not isinstance(name, str) or not name
-            or len(name.encode("utf-8", "replace")) > _MAX_NAME_LEN
-            or name != name.strip() or name in (".", "..") or not name.isprintable()
-            or NAME_FORBIDDEN_RE.search(name)):
-        raise ValueError(f"Invalid {kind} name: {safe_text(str(name)[:80])}")
+    problem = name_problem(name)
+    if problem:
+        raise ValueError(f"Invalid {kind} name: {safe_text(str(name)[:80])}: {problem}")
     return name
 
 
@@ -533,10 +527,28 @@ def _portable_config(bundled_cfg: dict, project: str, qdrant_url: str) -> tuple[
     return cfg, dropped
 
 
+def _check_name_is_free(carta_dir: Path, target_project: str, qdrant_url,
+                        replace_project, confirm_name) -> bool:
+    """Before any request: may this directory write under ``target_project``? The name
+    can come from the bundle, or from a cloned repo's config. When it belongs to another
+    checkout on this machine, ``replace_project`` must name it or ``confirm_name(owner)``
+    say yes. Returns whether the name is this directory's own."""
+    owner = name_taken(carta_dir.absolute().parent, target_project, QDRANT, qdrant_url)
+    if owner is None:
+        return True
+    if target_project == replace_project or (confirm_name is not None and confirm_name(owner)):
+        return False
+    raise RuntimeError(
+        f"The project name '{target_project}' belongs to {safe_text(owner)} on this machine. "
+        "Nothing was sent. Restore under another name with --project, or, to change that "
+        f"project's data, pass --replace-project '{target_project}'.")
+
+
 def _check_replace(conflicts: list[str], target_project: str, local_project,
                    replace_project, confirm_replace) -> None:
     """Before ``--force`` deletes anything: replacing this project's own collections is
-    what the flag is for; another project's need ``replace_project`` to name it, or a
+    what the flag is for (``local_project`` is ``None`` when the config's name is another
+    checkout's); another project's need ``replace_project`` to name it, or a
     yes from ``confirm_replace(names)``."""
     if not conflicts or target_project in (local_project, replace_project):
         return
@@ -649,7 +661,7 @@ def _copy_sidecars_non_destructive(src_dir: Path, dst_dir: Path,
 
 def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
                force: bool = False, verbose: bool = True, confirm_url=None,
-               replace_project=None, confirm_replace=None) -> dict:
+               replace_project=None, confirm_replace=None, confirm_name=None) -> dict:
     """Restore a bundle into the local Qdrant and wire up `.carta/`.
 
     Args:
@@ -667,6 +679,10 @@ def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
         confirm_replace: called with the names of such collections when
             ``replace_project`` does not cover them; returns whether to replace them.
             ``None`` refuses.
+        confirm_name: called with the path of the checkout on this machine that the
+            target project name belongs to, when it is not this one and
+            ``replace_project`` does not name it; returns whether to go on. ``None``
+            refuses.
 
     Returns:
         Summary dict: {"project", "restored": [{"name","points"}], "sidecars_written",
@@ -705,6 +721,8 @@ def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
                 f"is {safe_text(local_project)}. Nothing was replaced. Pass --project with the "
                 "name to restore under.")
         effective_url = _target_url(qdrant_url, local_cfg, bundled_cfg, confirm_url)
+        own_name = _check_name_is_free(carta_dir, target_project, effective_url,
+                                       replace_project, confirm_name)
 
         try:
             client = make_client(url=effective_url, timeout=30)
@@ -730,7 +748,7 @@ def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
                 ". Re-run with --force to overwrite them."
             )
         if conflicts and force:
-            _check_replace(sorted(conflicts), target_project, local_project,
+            _check_replace(sorted(conflicts), target_project, local_project if own_name else None,
                            replace_project, confirm_replace)
             for name in conflicts:
                 client.delete_collection(collection_name=name)

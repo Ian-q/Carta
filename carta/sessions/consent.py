@@ -300,7 +300,7 @@ def check_bound(cfg: dict, repo_root: Path | str,
     from carta.config import Endpoint
     if trust.problems(cfg):
         return None, trust.REFUSED
-    source = getattr(cfg.get("qdrant_url"), "source", None)
+    source = trust.source_of(cfg)       # never None: that would mean "typed by a person"
     bound = copy.deepcopy(cfg)
     bound["qdrant_url"] = Endpoint(rec["qdrant"], source)
     embed = bound.setdefault("embed", {})

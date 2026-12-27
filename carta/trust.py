@@ -43,7 +43,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from carta.config import NAME_FORBIDDEN_RE, SERVER_KEYS, ConfigSource, Endpoint
+from carta.config import name_problem, same_name_key, SERVER_KEYS, ConfigSource, Endpoint
 from carta.sessions.consent import (
     OLLAMA, QDRANT, EndpointError, _check_url, is_loopback_origin, safe_text,
 )
@@ -288,9 +288,11 @@ def _name_owner(name: str, key: str) -> str | None:
     records go), or ``None``. A path that is gone was moved or deleted, and owns nothing."""
     from carta.registry import _config_exists, registry_path
     data, _ = _read_json(registry_path())
+    wanted = same_name_key(name)
     mine, others = math.inf, []
     for path, entry in _section(data or {}, "projects").items():
-        if not isinstance(entry, dict) or entry.get("name") != name:
+        other = entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(other, str) or (other != name and same_name_key(other) != wanted):
             continue
         seen = entry.get("first_seen")
         seen = seen if isinstance(seen, (int, float)) else 0    # from before the field
@@ -368,9 +370,10 @@ def _source_problems(source: ConfigSource) -> list[Problem]:
         seen.add(origin)
     if not source.root:
         return found
-    if NAME_FORBIDDEN_RE.search(source.project_name):
-        found.append(Problem("invalid", "project_name has a character Qdrant does not allow: "
-                                        f"{safe_text(source.project_name)}"))
+    bad_name = name_problem(source.project_name)
+    if bad_name:
+        found.append(Problem("invalid", f"project_name {safe_text(source.project_name)} "
+                                        f"cannot be used: {bad_name}"))
         return found
     key = project_key(source.root)
     if not _approved(source, key, rows):
@@ -382,6 +385,21 @@ def problems(cfg: dict) -> list[Problem]:
     """Everything that stops ``cfg`` from being used; empty when it may be. Reads local
     files only, never the network."""
     return _source_problems(source_of(cfg))
+
+
+def name_taken(root, name: str, service: str, url) -> str | None:
+    """For a write under ``name`` that no config vouches for (``carta import``): the
+    checkout the name belongs to, unless it is the project at ``root`` or that project
+    was approved for this name on this server. ``None`` when it is free to use."""
+    key = project_key(str(root))
+    owner = _name_owner(name, key)
+    if owner is None:
+        return None
+    entry = _section(_section(_load()[0], "projects"), key)
+    servers = _section(_section(entry, "configs"), name).get("servers")
+    if isinstance(servers, list) and split_url(service, url)[0] in servers:
+        return None
+    return owner
 
 
 def approve_project(cfg: dict) -> None:

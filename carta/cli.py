@@ -93,7 +93,7 @@ def _trust_gate(args) -> None:
         return                                  # a scheduler runs it: never asks
     if cmd == "import":
         if args.qdrant_url:
-            return                              # cmd_import asks about that one
+            return      # cmd_import asks about that server, run_import whose name it is
         fatal = True
     elif cmd == "sessions":
         if (action not in ("index", "import-claude-mem") or args.dry_run
@@ -1508,6 +1508,15 @@ def cmd_import(args):
         except EOFError:
             return False
 
+    def confirm_name(owner: str) -> bool:
+        print("The project name to restore under belongs to another checkout on this "
+              f"machine:\n  {trust.safe_text(owner)}\n"
+              "Its searches would then use the bundle's documents too.")
+        try:
+            return input("Restore under that name? [y/N] ").strip().lower() in ("y", "yes")
+        except EOFError:
+            return False
+
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
     try:
         summary = run_import(
@@ -1520,6 +1529,7 @@ def cmd_import(args):
             confirm_url=confirm_url if interactive else None,
             replace_project=getattr(args, "replace_project", None),
             confirm_replace=confirm_replace if interactive else None,
+            confirm_name=confirm_name if interactive else None,
         )
     except (RuntimeError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
