@@ -717,6 +717,7 @@ def check_embed_induction_needed(repo_root: Path, cfg: dict = None) -> list:
     from carta.embed.staleness import REPICKABLE_STATUSES
     issues = []
     scan_dirs = _get_embed_scan_dirs(cfg or {})
+    guard = SourceGuard(repo_root, cfg)
     for scan_dir in scan_dirs:
         dir_path = repo_root / scan_dir
         if not dir_path.exists():
@@ -726,6 +727,8 @@ def check_embed_induction_needed(repo_root: Path, cfg: dict = None) -> list:
                 continue
             if f.name.startswith("."):
                 continue
+            if guard.problem(f) is not None:
+                continue  # `carta embed` will not read it
             rel = str(f.relative_to(repo_root))
             sidecar = get_sidecar_path(f, repo_root)
             if not sidecar.exists():
@@ -757,6 +760,7 @@ def check_embed_drift(repo_root: Path, cfg: dict = None) -> list:
     import os
     issues = []
     scan_dirs = _get_embed_scan_dirs(cfg or {})
+    guard = SourceGuard(repo_root, cfg)
     for scan_dir in scan_dirs:
         dir_path = repo_root / scan_dir
         if not dir_path.exists():
@@ -766,6 +770,8 @@ def check_embed_drift(repo_root: Path, cfg: dict = None) -> list:
                 continue
             if f.name.startswith("."):
                 continue
+            if guard.problem(f) is not None:
+                continue  # `carta embed` will not read it
             sidecar = get_sidecar_path(f, repo_root)
             if not sidecar.exists():
                 continue  # no sidecar = pending, not drift

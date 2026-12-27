@@ -274,3 +274,17 @@ def test_other_sidecar_readers_ignore_outside_sources(repo, opened, current):
     assert list(scanner._iter_sidecar_files(repo, CFG)) == []
     assert list_flagged(repo) == []
     _assert_only_inside(repo, [], opened)
+
+
+def test_scan_and_audit_do_not_ask_for_files_embed_refuses(repo):
+    from carta.audit import audit
+    from carta.scanner import scanner
+    ref = repo / "docs" / "reference"
+    ref.mkdir()
+    (repo.parent / "outside" / "x.pdf").write_bytes(b"%PDF-1.4\n")
+    (ref / "link.pdf").symlink_to(repo.parent / "outside" / "x.pdf")
+    (ref / "ok.pdf").write_bytes(b"%PDF-1.4\n")
+    assert [i["doc"] for i in scanner.check_embed_induction_needed(repo, CFG)] == [
+        "docs/reference/ok.pdf"]
+    listed = str(audit.detect_disconnected_files(repo, CFG, {}, {}))
+    assert "ok.pdf" in listed and "link.pdf" not in listed
