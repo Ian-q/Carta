@@ -334,6 +334,12 @@ excluded, an embeddable type; only `carta embed <file>` on the command line may 
 Folders are compared by device and inode, never by path text. Anything else is skipped with one warning. A file named after a sidecar
 field or source path is written or deleted only after `inside_carta_dir`.
 
+Before writing a file whose path comes from the config or lies under `.carta/`, call
+`containment.py::require_writable` (or `write_problem`): it must resolve inside the repo or its docs
+folder, and a `.carta/` file inside the project's `.carta` (which may itself be a symlink; nothing
+below it may lead out). `write_yaml_atomic` does this for sidecars. Page images named by the index are
+read only through `read_page_png`.
+
 Walk sidecars only through `carta/embed/sidecar_walk.py::iter_sidecar_files` — never
 `rglob` `.carta/sidecars/`. It skips **nested junk** (any `.carta` segment below
 `sidecars/` except a root-level `.carta/companions/`, which holds the sidecars of Carta's own

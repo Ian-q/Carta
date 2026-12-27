@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 from typing import Optional
 
+from carta.embed.containment import docs_root_problem
 from carta.scanner.scanner import parse_frontmatter
 
 
@@ -31,7 +32,7 @@ def _bare_stem(entry: str) -> str:
 def _iter_md_paths(repo_root: Path, docs_root: Path) -> list[Path]:
     """All markdown docs: root-level *.md plus everything under docs_root."""
     paths = [p for p in repo_root.glob("*.md")]
-    if docs_root.exists():
+    if docs_root_problem(repo_root, str(docs_root)) is None and docs_root.exists():
         paths += [p for p in docs_root.rglob("*.md") if ".git" not in p.parts]
     return paths
 

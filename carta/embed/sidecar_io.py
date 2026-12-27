@@ -21,6 +21,8 @@ from pathlib import Path
 
 import yaml
 
+from carta.embed.containment import require_writable
+
 # Temp files end in ``.tmp`` so no sidecar walk (``*.embed-meta.yaml``) ever
 # mistakes a stray one for a sidecar.
 _TMP_SUFFIX = ".tmp"
@@ -38,6 +40,15 @@ class SidecarUnreadable(Exception):
         )
 
 
+def _require_sidecar_writable(path: Path) -> None:
+    """Refuse a sidecar whose folder is a symlink out of the project's ``.carta``."""
+    parts = path.parts
+    for i in range(len(parts) - 2, 0, -1):
+        if parts[i:i + 2] == (".carta", "sidecars"):
+            require_writable(Path(*parts[:i]), path)
+            return
+
+
 def write_yaml_atomic(path: Path, data, *, safe: bool = False) -> Path:
     """Write ``data`` as YAML to ``path`` atomically. Returns ``path``.
 
@@ -45,6 +56,7 @@ def write_yaml_atomic(path: Path, data, *, safe: bool = False) -> Path:
     default matches the embed sidecars' historical ``yaml.dump`` output.
     """
     path = Path(path)
+    _require_sidecar_writable(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         mode = path.stat().st_mode & 0o777

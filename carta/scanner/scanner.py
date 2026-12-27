@@ -11,7 +11,9 @@ import yaml
 
 from carta.embed.filetypes import AUDIO_SUFFIXES, INDUCTION_CHECK_SUFFIXES
 from carta.graph.paths import ALWAYS_EXCLUDED_DIRS, is_excluded_rel
-from carta.embed.containment import SourceGuard, inside_repo
+from carta.embed.containment import (
+    SourceGuard, docs_root_problem, inside_repo, require_writable,
+)
 from carta.embed.sidecar_walk import iter_sidecar_files
 
 
@@ -164,8 +166,7 @@ def check_broken_related(doc_path: Path, frontmatter: dict, repo_root: Path, doc
     for rel_path in frontmatter.get("related") or []:
         if not isinstance(rel_path, str) or not rel_path.strip():
             continue
-        target = repo_root / rel_path
-        if target.exists():
+        if inside_repo(repo_root, rel_path) and (repo_root / rel_path).exists():
             continue
         # With a doc_index use the resolver: only flag if NO tier resolves it.
         if doc_index is not None:
@@ -839,7 +840,10 @@ def check_embed_transcript_unprocessed(repo_root: Path, cfg: dict = None) -> lis
     if not transcripts_dir.exists() or not inputs_dir.exists():
         return issues
 
+    guard = SourceGuard(repo_root, cfg)
     for transcript in transcripts_dir.glob("*.txt"):
+        if guard.problem(transcript, typed=True) is not None:
+            continue
         stem = transcript.stem
         summary = processed_dir / f"{stem}-summary.md" if processed_dir.exists() else None
         if summary and summary.exists():
@@ -932,6 +936,9 @@ def run_scan(
 
     effective_output = output_path if output_path is not None else repo_root / "scan-results.json"
 
+    if inside_repo(repo_root, str(effective_output)):
+        require_writable(repo_root, effective_output, cfg)
+
     # Load previous scan for baseline hash
     previous_scan = _load_previous_scan(effective_output)
     previous_hash = previous_scan.get("run_at_git_hash") if previous_scan else None
@@ -947,7 +954,11 @@ def run_scan(
     docs_root_rel = cfg.get("docs_root", "docs/").rstrip("/")
     docs_root = repo_root / docs_root_rel
     tracked_docs: list[Path] = []
-    if docs_root.exists():
+    docs_problem = docs_root_problem(repo_root, str(cfg.get("docs_root") or "docs/"))
+    if docs_problem:
+        print(f"Warning: docs not scanned: {docs_problem}. Fix docs_root in "
+              f".carta/config.yaml.", file=sys.stderr, flush=True)
+    elif docs_root.exists():
         for p in docs_root.rglob("*.md"):
             if not is_excluded(p, cfg, repo_root):
                 tracked_docs.append(p)

@@ -12,6 +12,7 @@ from qdrant_client import models as qmodels
 from qdrant_client.models import Filter
 
 from carta.config import collection_name, find_config
+from carta.embed.containment import read_page_png
 from carta.embed.embed import collection_is_hybrid, DENSE_VECTOR_NAME
 from carta.embed.sparse import bm25_model_for
 from carta.qdrant import make_client
@@ -67,12 +68,10 @@ def render_page_png(abs_file_path: Path, page: int, repo_root: Path,
     try:
         if abs_file_path.suffix.lower() != ".pdf":
             return None
-        cache_dir = Path((embed_cfg or {}).get("colpali_sidecar_path", ".carta/visual_cache/"))
-        if not cache_dir.is_absolute():
-            cache_dir = repo_root / cache_dir
-        cached = cache_dir / abs_file_path.stem / f"page_{page:04d}.png"
-        if cached.is_file():
-            return cached.read_bytes()
+        cached = read_page_png(repo_root, embed_cfg,
+                               cached=Path(abs_file_path.stem) / f"page_{page:04d}.png")
+        if cached is not None:
+            return cached
         import fitz  # PyMuPDF, imported lazily
         with fitz.open(str(abs_file_path)) as doc:
             if page < 1 or page > len(doc):
