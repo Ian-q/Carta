@@ -22,10 +22,9 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-import requests
 import yaml
 
-from carta import __version__
+from carta import __version__, backend
 from carta.embed.induct import legacy_sidecar_rel, sidecar_rel
 from carta.embed.sidecar_walk import SIDECAR_SUFFIX, iter_sidecar_files, junk_reason
 from carta.qdrant import make_client
@@ -114,7 +113,7 @@ def _rewrite_collection_name(name: str, old_project: str, new_project: str) -> s
 def _qdrant_server_version(qdrant_url: str):
     """Best-effort Qdrant server version from the REST root; None on failure."""
     try:
-        resp = requests.get(qdrant_url.rstrip("/") + "/", timeout=5)
+        resp = backend.qdrant("get", qdrant_url, "/", timeout=5)
         resp.raise_for_status()
         return resp.json().get("version")
     except Exception:
@@ -133,8 +132,8 @@ def _create_and_download_snapshot(client, qdrant_url: str, collection: str, dest
     name = snap.name
     dest = Path(dest_dir) / f"{collection}.snapshot"
     try:
-        url = f"{qdrant_url.rstrip('/')}/collections/{collection}/snapshots/{name}"
-        resp = requests.get(url, timeout=600)
+        resp = backend.qdrant(
+            "get", qdrant_url, f"/collections/{collection}/snapshots/{name}", timeout=600)
         resp.raise_for_status()
         dest.write_bytes(resp.content)
     finally:
@@ -148,9 +147,10 @@ def _create_and_download_snapshot(client, qdrant_url: str, collection: str, dest
 
 def _upload_snapshot(qdrant_url: str, collection: str, snapshot_file: Path) -> None:
     """Restore `collection` on the target Qdrant from a local snapshot file."""
-    url = f"{qdrant_url.rstrip('/')}/collections/{collection}/snapshots/upload?priority=snapshot"
     with open(snapshot_file, "rb") as fh:
-        resp = requests.post(url, files={"snapshot": (Path(snapshot_file).name, fh)}, timeout=1800)
+        resp = backend.qdrant(
+            "post", qdrant_url, f"/collections/{collection}/snapshots/upload?priority=snapshot",
+            files={"snapshot": (Path(snapshot_file).name, fh)}, timeout=1800)
     resp.raise_for_status()
 
 

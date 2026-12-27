@@ -59,7 +59,7 @@ def _norm(url) -> str:
 
 # The port each consumer uses when the URL names none. qdrant-client defaults to
 # 6333 whatever the scheme (QdrantRemote: ``port=6333`` unless the URL has one);
-# Carta's Ollama calls are plain ``requests.post(f"{url}/api/...")``, so the
+# Carta's Ollama calls are plain ``requests`` calls to ``{url}/api/...``, so the
 # scheme's own port.
 QDRANT = "qdrant"
 OLLAMA = "ollama"
@@ -150,6 +150,15 @@ def _check_url(name: str, raw, service: str = OLLAMA) -> str:
     if port is None:
         port = _default_port(service, parts.scheme)
     return f"{parts.scheme}://{shown_host}:{port}"
+
+
+def canonical_origin(url, service: str = OLLAMA) -> str | None:
+    """``url`` as a strict canonical origin (``_check_url``), or ``None`` when it is
+    not a bare origin. ``carta.auth`` binds credentials to this."""
+    try:
+        return _check_url("endpoint", url, service)
+    except EndpointError:
+        return None
 
 
 def endpoints(cfg: dict) -> dict:

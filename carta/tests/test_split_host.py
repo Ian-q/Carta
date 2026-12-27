@@ -279,7 +279,7 @@ def _by_name(items):
 
 def test_endpoints_single_host_checks_one_ollama():
     from carta.hook import health
-    with patch("carta.hook.health.requests.get", side_effect=_fake_get({
+    with patch("requests.get", side_effect=_fake_get({
         "http://localhost:6333": _ok(),
         QUERY: _tags("embedder:latest"),
     })):
@@ -295,7 +295,7 @@ def test_endpoints_single_host_still_checks_ocr_and_vision_models():
     # Doctor-in-project skips phase 3's fixed model list in favour of phase 5, so
     # a single-host project must still hear about a missing OCR/vision model here.
     from carta.hook import health
-    with patch("carta.hook.health.requests.get", side_effect=_fake_get({
+    with patch("requests.get", side_effect=_fake_get({
         "http://localhost:6333": _ok(),
         QUERY: _tags("embedder:latest"),
     })):
@@ -308,7 +308,7 @@ def test_endpoints_single_host_still_checks_ocr_and_vision_models():
 
 def test_endpoints_split_host_all_good():
     from carta.hook import health
-    with patch("carta.hook.health.requests.get", side_effect=_fake_get({
+    with patch("requests.get", side_effect=_fake_get({
         "http://localhost:6333": _ok(),
         QUERY: _tags("embedder:latest"),
         INGEST: _tags("embedder:latest", "glm-ocr:latest", "qwen3-vl:8b"),
@@ -324,7 +324,7 @@ def test_endpoints_split_host_all_good():
 
 def test_endpoints_ingest_host_missing_models():
     from carta.hook import health
-    with patch("carta.hook.health.requests.get", side_effect=_fake_get({
+    with patch("requests.get", side_effect=_fake_get({
         "http://localhost:6333": _ok(),
         QUERY: _tags("embedder:latest"),
         INGEST: _tags("something-else:1b"),
@@ -337,7 +337,7 @@ def test_endpoints_ingest_host_missing_models():
 
 def test_endpoints_embed_model_build_mismatch_is_an_error():
     from carta.hook import health
-    with patch("carta.hook.health.requests.get", side_effect=_fake_get({
+    with patch("requests.get", side_effect=_fake_get({
         "http://localhost:6333": _ok(),
         QUERY: _tags("embedder:latest", digest="sha-local"),
         INGEST: _tags("embedder:latest", "glm-ocr:latest", "qwen3-vl:8b", digest="sha-gpu"),
@@ -348,7 +348,7 @@ def test_endpoints_embed_model_build_mismatch_is_an_error():
 
 def test_endpoints_ingest_host_down_is_a_warning_query_down_is_an_error():
     from carta.hook import health
-    with patch("carta.hook.health.requests.get", side_effect=_fake_get({
+    with patch("requests.get", side_effect=_fake_get({
         "http://localhost:6333": _ok(),
         QUERY: requests.ConnectionError("refused"),
         INGEST: requests.ConnectTimeout("timed out"),
@@ -363,7 +363,7 @@ def test_endpoints_ingest_host_down_is_a_warning_query_down_is_an_error():
 def test_endpoints_remote_qdrant_down_points_at_the_network():
     from carta.hook import health
     q = "http://vectors.example:6333"
-    with patch("carta.hook.health.requests.get", side_effect=_fake_get({
+    with patch("requests.get", side_effect=_fake_get({
         q: requests.ConnectTimeout("timed out"),
         QUERY: _tags("embedder:latest"),
     })):
@@ -378,7 +378,7 @@ def test_endpoints_slow_remote_round_trip_warns():
     q = "http://vectors.example:6333"
     clock = iter([0.0, 2.5] + [10.0] * 20)
     with patch("carta.hook.health.time.monotonic", side_effect=lambda: next(clock)), \
-         patch("carta.hook.health.requests.get", side_effect=_fake_get({
+         patch("requests.get", side_effect=_fake_get({
              q: _ok(), QUERY: _tags("embedder:latest")})):
         items = _by_name(health.check_endpoints(_cfg(qdrant=q)))
     assert items["endpoint_qdrant"].status == "warn"

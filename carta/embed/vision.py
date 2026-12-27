@@ -2,7 +2,6 @@
 
 import base64
 import sys
-import requests
 from pathlib import Path
 
 try:
@@ -10,6 +9,7 @@ try:
 except ImportError:
     fitz = None  # type: ignore
 
+from carta import backend
 from carta.mupdf_util import mupdf_quiet
 
 # ---------------------------------------------------------------------------
@@ -165,8 +165,8 @@ def _call_vision_model(
     """
     from carta.vision.router import vision_request_body
     b64 = base64.b64encode(image_png_bytes).decode("utf-8")
-    resp = requests.post(
-        f"{ollama_url}/api/generate",
+    resp = backend.ollama(
+        "post", ollama_url, "/api/generate",
         json=vision_request_body(model, VISION_PROMPT, b64, stream=False, num_ctx=num_ctx),
         timeout=timeout,
     )

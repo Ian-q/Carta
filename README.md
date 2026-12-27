@@ -475,7 +475,9 @@ fine and a slow prompt is not.
 With a remote backend the hook also opens one TCP connection to each non-local backend before
 doing anything else (`proactive_recall.connect_timeout_s`, default 1 s). If the VPN is down or the
 host is asleep, the hook prints one line and lets the prompt through. To keep queries local while
-`carta embed` uses a GPU machine, set `embed.ingest_ollama_url`. See
+`carta embed` uses a GPU machine, set `embed.ingest_ollama_url`. A backend that failed the probe is
+skipped without probing for `proactive_recall.down_cache_s` (default 60 s). If the remote Qdrant
+or Ollama needs a key, save it with `carta auth set` (never in the config). See
 [docs/split-host.md](docs/split-host.md).
 
 ### Hypothetical answers (HyDE)

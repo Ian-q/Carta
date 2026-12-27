@@ -64,6 +64,7 @@ DEFAULTS = {
             "model": "BAAI/bge-reranker-base",   # used when backend=cross-encoder
             "llm_model": "qwen3.5:0.8b",  # used when backend=llm (local Ollama)
             "llm_timeout_s": 20,
+            "llm_ollama_url": "",         # Ollama for backend=llm; "" = embed.ollama_url (#192)
             "candidate_pool": 30,
             # Rerank chunks, then collapse to one result per file (#153). False =
             # collapse first, so the reranker sees each file's fusion-best chunk only.
@@ -181,6 +182,9 @@ DEFAULTS = {
         # the hook does any work; if one does not answer in this time the prompt
         # proceeds with no recall. 0 disables the probe. (#106)
         "connect_timeout_s": 1.0,
+        # After a failed probe, prompts skip recall at once for this many seconds
+        # (machine-wide, per origin; at most 300) instead of probing again. 0 = off. (#192)
+        "down_cache_s": 60,
         # Optional `hook_timeout_s`: a hard ceiling on the whole hook. Unset, it is
         # connect + search + judge budgets (+4 s for prompts over 500 chars) + 1 s.
         "ollama_model": "qwen3.5:0.8b",   # used when judge_backend == "ollama"
@@ -241,6 +245,7 @@ DEFAULTS = {
             "candidate_depth": 30,
             "judge_timeout_s": 60,
             "ollama_model": "qwen3.5:9b",
+            "ollama_url": "",       # Ollama for this judge; "" = embed.ollama_url (#192)
             "max_judge_calls": 30,
             "claude_md_nudge": True,
         },
@@ -416,6 +421,11 @@ def load_config(path: Path) -> dict:
             f"Field 'embed.ingest_ollama_url' must be a URL string, got {type(ingest).__name__}"
         )
     merged = _deep_merge(DEFAULTS, raw)
+    for path in (_RERANK_URL_KEY, _STALE_JUDGE_URL_KEY):
+        url = _nested(merged, path)
+        if url is not None and not isinstance(url, str):
+            raise ConfigError(
+                f"Field '{'.'.join(path)}' must be a URL string, got {type(url).__name__}")
     return merged
 
 
@@ -430,9 +440,10 @@ def query_ollama_url(cfg: dict) -> str:
     """Ollama for the QUERY path: `embed.ollama_url`.
 
     Used by everything that runs while someone waits: the query embed (and HyDE) in
-    `carta search`, the MCP tools and the recall hook; the LLM reranker; the recall
-    hook's judge and long-prompt query extractor; the stale-scan judge; doctor's
-    recall checks. Single-host configs only ever set this key.
+    `carta search`, the MCP tools and the recall hook; the recall hook's judge and
+    long-prompt query extractor; doctor's recall checks. The LLM reranker and the
+    stale-scan judge use it too unless they name their own (`rerank_ollama_url`,
+    `stale_judge_ollama_url`). Single-host configs only ever set this key.
     """
     embed = cfg.get("embed") or {}
     url = embed.get("ollama_url") or DEFAULT_OLLAMA_URL
@@ -452,6 +463,38 @@ def ingest_ollama_url(cfg: dict) -> str:
     if isinstance(url, str) and url.strip():
         return url.strip().rstrip("/")
     return query_ollama_url(cfg)
+
+
+_RERANK_URL_KEY = ("search", "rerank", "llm_ollama_url")
+_STALE_JUDGE_URL_KEY = ("hooks", "stale_scan", "ollama_url")
+
+
+def _nested(cfg: dict, path: tuple[str, ...]):
+    node = cfg
+    for part in path:
+        node = node.get(part) if isinstance(node, dict) else None
+    return node
+
+
+def _component_ollama_url(cfg: dict, path: tuple[str, ...]) -> str:
+    url = _nested(cfg, path)
+    if isinstance(url, str) and url.strip():
+        return url.strip().rstrip("/")
+    return query_ollama_url(cfg)
+
+
+def rerank_ollama_url(cfg: dict) -> str:
+    """Ollama for the LLM reranker: `search.rerank.llm_ollama_url`, else
+    `embed.ollama_url` (#192)."""
+    return _component_ollama_url(cfg, _RERANK_URL_KEY)
+
+
+def stale_judge_ollama_url(cfg: dict) -> str:
+    """Ollama for the stale-scan / claude-md supersession judge:
+    `hooks.stale_scan.ollama_url`, else `embed.ollama_url` (#192). That judge is a
+    large model run before a push, so it can live on a GPU host while the
+    prompt-blocking calls stay local."""
+    return _component_ollama_url(cfg, _STALE_JUDGE_URL_KEY)
 
 
 def vision_num_ctx(cfg: dict) -> int:

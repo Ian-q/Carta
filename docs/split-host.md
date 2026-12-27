@@ -12,7 +12,9 @@ A split-host setup puts each kind of work on the machine that suits it:
 |---|---|---|
 | Vector store | GPU host, or any always-on box | `qdrant_url` |
 | Document embeds, OCR, vision (`carta embed`) | GPU host | `embed.ingest_ollama_url` |
-| Query embed, HyDE, LLM rerank, long-prompt shortening in the recall hook, the recall-hook judge when `judge_backend: ollama`, stale-scan judge | this machine | `embed.ollama_url` |
+| Query embed, HyDE, long-prompt shortening in the recall hook, the recall-hook judge when `judge_backend: ollama` | this machine | `embed.ollama_url` |
+| LLM rerank (`search.rerank.backend: llm`) | either | `search.rerank.llm_ollama_url`, else `embed.ollama_url` |
+| Stale-scan and `claude-md` judge (a 9b model, run before a push) | GPU host | `hooks.stale_scan.ollama_url`, else `embed.ollama_url` |
 
 The recall hook's default judge is a cross-encoder that runs inside the hook process (fastembed),
 so it uses no Ollama host at all. The hostnames below are placeholders.
@@ -31,6 +33,11 @@ embed:
 proactive_recall:
   connect_timeout_s: 1.0   # TCP probe of remote backends before each prompt
   search_timeout_s: 3      # wall-clock budget for the recall search
+  down_cache_s: 60         # after a failed probe, skip recall this long without probing again
+
+hooks:
+  stale_scan:
+    ollama_url: http://gpu-box.example:11434       # optional: the large judge on the GPU host
 ```
 
 If you leave `ingest_ollama_url` out, both paths use `ollama_url`, exactly as before this setting
@@ -54,6 +61,43 @@ spaces, and search quality drops with no error message. `carta doctor` compares 
 Ollama on the GPU host has to listen on the network (`OLLAMA_HOST=0.0.0.0`), and Qdrant's port
 has to be reachable from this machine. Neither service has authentication by default. Keep them
 on a private network or a VPN, and do not expose either one to the internet.
+
+## Authentication
+
+Carta can send an API key to Qdrant (the `api-key` header, for a server started with
+`QDRANT__SERVICE__API_KEY`) and a bearer token to Ollama. Ollama does not check tokens itself, so
+that one is for a reverse proxy in front of it.
+
+```bash
+carta auth set qdrant --url https://gpu-box.example:6333    # asks for the key; or pipe it on stdin
+carta auth set ollama --url https://gpu-box.example:11434
+carta auth list                                             # origins only, never keys
+carta auth remove qdrant --url https://gpu-box.example:6333
+```
+
+Keys never go in `.carta/config.yaml`. That file is usually committed, and in a cloned repository
+someone else wrote it. They are stored in `~/.carta/credentials.json` (`$CARTA_HOME`), readable only
+by you, and these rules apply:
+
+- **A key belongs to one origin.** It is sent only when the configured URL is exactly the
+  `scheme://host:port` you saved it for. A config that points elsewhere gets no key. The URL must be
+  a bare origin: one with a path, a query or `user@` never gets a key.
+- **No plain http to another host** unless you save the key with `--allow-http`, for example
+  because the network is a VPN. `https://` and this machine (`localhost`, `127.0.0.1`, `::1`) need
+  no flag.
+- **Redirects are not followed** on a request that carries a key.
+- If other users can read the file, Carta ignores it and says how to fix it.
+
+For CI or containers, `CARTA_QDRANT_AUTH` and `CARTA_OLLAMA_AUTH` hold the origin and the key in one
+value, and win over the file for that origin:
+
+```bash
+export CARTA_QDRANT_AUTH="https://gpu-box.example:6333 $QDRANT_KEY"
+export CARTA_OLLAMA_AUTH="http://gpu-box.example:11434 $OLLAMA_TOKEN allow-http"
+```
+
+`carta doctor` says whether a saved key is sent and accepted, and reports a server that asks for a
+key when none is saved.
 
 ## Verify
 
@@ -86,9 +130,15 @@ line to stderr and lets the prompt through without recall:
 carta-hook: Qdrant at http://gpu-box.example:6333 unreachable (connect timed out after 1s) — skipping recall (fail-open)
 ```
 
-That costs at most `connect_timeout_s` per prompt, whatever the network does. A hung DNS lookup
+That costs at most `connect_timeout_s`, whatever the network does. A hung DNS lookup
 is covered too. Local endpoints are not probed, because a local service that is down refuses the
 connection at once. Set `connect_timeout_s: 0` to turn the probe off.
+
+After a failed probe, the hook remembers that origin for `proactive_recall.down_cache_s` (default 60
+seconds, at most 300, `0` = off) and skips recall at once, so only about one prompt a minute pays
+for the probe. The memory is shared by every project on the machine. It clears as soon as the
+backend answers a later probe or another Carta command such as `carta search` or `carta doctor`, so
+after reconnecting a VPN either of those brings recall back immediately.
 
 The whole hook also has a hard ceiling. By default it is the sum of its budgets (connect, search,
 judge, plus 4 s to shorten prompts over 500 characters) plus 1 s. Set

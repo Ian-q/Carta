@@ -40,6 +40,7 @@ Carta is a semantic memory sidecar for Claude Code that gives agents automatic a
 - Extras: `visual` (torch/transformers/accelerate/pillow/numpy/psutil for ColPali), `spreadsheet` (openpyxl), `dev` (pytest, pytest-timeout, openpyxl)
 ## Configuration
 - `CARTA_QDRANT_URL` / `CARTA_OLLAMA_URL` - **Seed values, not runtime overrides.** Read only by `carta/install/bootstrap.py` (at `carta init`, to write the URL *into* the config) and `carta/install/preflight.py` (so a remote backend isn't reported as down). `load_config` never consults them, so setting one at runtime does **not** redirect `carta search`, the MCP tools, or the hook — those follow `qdrant_url` / `embed.ollama_url` in `.carta/config.yaml`. To point an existing project elsewhere, edit the config.
+- `CARTA_QDRANT_AUTH` / `CARTA_OLLAMA_AUTH` - `"scheme://host:port KEY"` (optionally ` allow-http`): a credential bound to that origin; overrides the file `carta auth set` writes
 - `PYTHONPATH` - Set during tests in `carta/tests/test_cli.py`
 - `CARTA_UPDATE_CHECK=0` - Turns off the passive "newer version on PyPI" notice (same as `update_check: false` in config, for CI and the test suite); `carta update` itself is unaffected
 - `pyproject.toml` - Single source of truth for package metadata and dependencies
@@ -201,6 +202,7 @@ fails when one is missing. Run `carta <command> --help` for the full flag list.
 | `export` / `import` | Share / restore embeddings + sidecars (`export -o PATH`, `--no-visual`; session collections only with `--include-sessions`; `import <bundle> [--project NAME] [--force]`) |
 | `sessions` | Session memory (#137): `sessions approve [--revoke] [--yes]` gives this machine's consent for the hooks to index this project to its current endpoints; `sessions index [--backfill]` indexes Claude Code transcripts into `{project}_sessions` (`--session`, `--force`, `--dry-run`, `--json`); `sessions brief` prints the SessionStart primer (≤15 lines, payloads only, no model call, silent when Qdrant is down); `sessions hook stop\|session-start` is the hook entry point (stdin JSON, always exit 0); `sessions import-claude-mem` imports a claude-mem store read-only as unverified session records (`--db`, `--with-narratives`, `--include-other-checkouts`, `--purge`, `--dry-run`) |
 | `recall` | Search past sessions: `recall "<words>" [--since 14d] [--worktree X\|.] [--branch B] [--limit N] [--json]` → session records with date, worktree, refs and the matching passages (`carta/sessions/recall.py`). `carta eval` scores a set with `target: sessions` (or `--sessions`) against it |
+| `auth` | Keys for a remote Qdrant (`api-key`) or Ollama (bearer), machine-local in `<carta home>/credentials.json` (0600): `auth set {qdrant,ollama} --url ORIGIN [--allow-http]` (prompt or stdin), `auth list` (never the keys), `auth remove` (`carta/auth.py`) |
 | `update` | Self-update the installed package (`--check` only reports, `--yes`) |
 
 ### MCP — `carta-mcp` (stdio, `carta/mcp/server.py`)
@@ -299,6 +301,21 @@ have drifted from the docs. The sync itself runs via the `/claude-md-sync` skill
 agent drafts → human approves → `carta claude-md record`); metadata lives out-of-band in
 `.carta/sidecars/CLAUDE.md.sync.yaml`.
 
+A remote backend that fails the hook's connect probe is remembered for
+`proactive_recall.down_cache_s` (60; max 300) in `<carta home>/backend-down.json`, keyed by origin,
+so later prompts skip recall without probing; any answer from it clears the entry
+(`carta/hook/down_cache.py`).
+
+### Requests to Qdrant and Ollama
+
+Send them only through `carta/backend.py` (`backend.ollama` / `backend.qdrant`) and
+`carta/qdrant.py` (`make_client`, or `client_kwargs` where a caller must build its own client);
+`carta/tests/test_backend_auth.py` fails on a direct call. They attach a saved key only when the
+URL's strict canonical origin (`consent.canonical_origin`) equals the one it was saved for, never
+over plain http to another host without the per-origin opt-in, and follow no redirects with it.
+Repo config never holds or redirects a key. Ollama endpoints per component: `query_ollama_url`,
+`ingest_ollama_url`, `rerank_ollama_url`, `stale_judge_ollama_url` in `carta/config.py`.
+
 ### Sidecars
 
 Embedding state lives at `.carta/sidecars/<source-path-relative-to-repo>.embed-meta.yaml`
@@ -335,7 +352,7 @@ files), `sidecar_updates.py` (sidecar merges, re-embed lifecycle, migrations),
 names where they are looked up, never there · `search/` hybrid retrieval: `search.py`
 (`run_search`: fusion, visual cap, dedup, rerank, trace stages), `hybrid.py` (lane queries,
 client-side RRF, query embedding), `focus.py` (`run_focus`), plus rerank/related-graph ·
-`qdrant.py` the one Qdrant client factory · `cli.py` `build_parser()` + the `COMMANDS`
+`qdrant.py` the one Qdrant client factory · `backend.py` direct HTTP to Ollama/Qdrant · `auth.py` machine-local keys · `cli.py` `build_parser()` + the `COMMANDS`
 dispatch table · `scanner/` structural scan · `audit/`
 embed-integrity scan · `eval/` retrieval eval · `vision/` PDF routing/OCR/ColPali ·
 `mcp/` MCP server · `hook/` recall judge (`hooks/` = shell entry) · `memory/` note

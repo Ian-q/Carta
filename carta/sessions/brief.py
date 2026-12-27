@@ -130,10 +130,11 @@ def build_brief(cfg: dict, cwd: str | Path, *, repo_root: Path | None = None,
     coll = sessions_collection(cfg)
     if client is None:
         # No version probe: it is one more round trip at every session start.
-        # Built here, not with carta.qdrant.make_client: that factory always
-        # leaves the version check on.
-        client = QdrantClient(url=cfg["qdrant_url"], timeout=timeout,
-                              check_compatibility=False)
+        # Built here, not with carta.qdrant.make_client: that factory leaves the
+        # version check on.
+        from carta.qdrant import client_kwargs
+        client = QdrantClient(**{**client_kwargs(url=cfg["qdrant_url"], timeout=timeout),
+                                 "check_compatibility": False})
     if not client.collection_exists(coll):
         return []
     # Unverified records (derived text with no transcript to check it against, e.g. a

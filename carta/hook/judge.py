@@ -3,8 +3,8 @@ stale-reference scan. Returns None on any error so callers can fail open."""
 from __future__ import annotations
 
 import json
-import requests
 
+from carta import backend
 from carta.config import ollama_keep_alive
 
 # _NO_THINK: the default judges (qwen3.5:0.8b, qwen3.5:9b) are reasoning models, and Ollama lets a
@@ -40,8 +40,8 @@ def ollama_yesno(
     hid behind a silent hook (#138).
     """
     try:
-        resp = requests.post(
-            f"{ollama_url}/api/chat",
+        resp = backend.ollama(
+            "post", ollama_url, "/api/chat",
             json={
                 "model": model,
                 "messages": [
@@ -103,8 +103,8 @@ def ollama_json(ollama_url, model, system, user, *, timeout_s: float = 20, schem
     caller can fail open.
     """
     try:
-        resp = requests.post(
-            f"{ollama_url}/api/chat",
+        resp = backend.ollama(
+            "post", ollama_url, "/api/chat",
             json={
                 "model": model,
                 "messages": [

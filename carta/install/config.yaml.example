@@ -72,6 +72,7 @@ search:
     model: BAAI/bge-reranker-base
     llm_model: qwen3.5:0.8b   # used when backend=llm
     llm_timeout_s: 20
+    llm_ollama_url: ""        # Ollama for backend=llm; empty = embed.ollama_url
     candidate_pool: 30        # chunks fed to the reranker (grows until it holds top_n files)
     before_dedupe: true       # rerank chunks, then collapse per file; false = collapse first
 
@@ -104,10 +105,18 @@ proactive_recall:
   agree_rank: 1              # rank 0 in BOTH lanes to skip the judge
   max_results: 5
   judge_timeout_s: 3
+  down_cache_s: 60           # after a remote backend fails to answer, skip it this long (0 = off)
   judge_backend: auto        # cross-encoder when fastembed is installed, else ollama
   judge_model: Xenova/ms-marco-MiniLM-L-6-v2
   judge_threshold: -10.4     # raw cross-encoder logit, NOT a probability
   ollama_model: qwen3.5:0.8b # used when judge_backend resolves to ollama
+
+# Stale-reference scan (`carta hook check`, `carta claude-md check`)
+hooks:
+  stale_scan:
+    ollama_url: ""           # Ollama for its judge; empty = embed.ollama_url
+
+# Keys for a remote Qdrant or Ollama never go in this file: run `carta auth set`.
 
 # Cross-project recall: MCP carta_search(scope="shared") also searches other
 # projects' collections on the same Qdrant

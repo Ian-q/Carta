@@ -258,7 +258,7 @@ class TestCallOllamaVision:
             b'{"response": " world", "done": false}',
             b'{"response": "", "done": true}',
         ]
-        with patch("carta.vision.router.requests") as mock_requests:
+        with patch("carta.backend.requests") as mock_requests:
             mock_requests.post.return_value = self._mock_stream(lines)
             result = router._call_ollama_vision(b"fakepng", model="glm-ocr:latest", prompt="extract")
         assert result == "Hello world"
@@ -271,14 +271,14 @@ class TestCallOllamaVision:
             b'{"response": "  description  ", "done": false}',
             b'{"response": "", "done": true}',
         ]
-        with patch("carta.vision.router.requests") as mock_requests:
+        with patch("carta.backend.requests") as mock_requests:
             mock_requests.post.return_value = self._mock_stream(lines)
             result = router._call_ollama_vision(b"fakepng", model="llava", prompt="describe")
         assert result == "description"
 
     def test_raises_on_non_200(self):
         router = SmartRouter(_cfg())
-        with patch("carta.vision.router.requests") as mock_requests:
+        with patch("carta.backend.requests") as mock_requests:
             mock_requests.post.return_value = self._mock_stream([], status_code=503)
             with pytest.raises(RuntimeError, match="503"):
                 router._call_ollama_vision(b"fakepng", model="llava", prompt="describe")
@@ -306,7 +306,7 @@ class TestPublicAPI:
             doc.__iter__ = MagicMock(return_value=iter([make_page() for _ in range(3)]))
             doc.__len__ = MagicMock(return_value=3)
             mock_fitz.open.return_value = doc
-            with patch("carta.vision.router.requests") as mock_requests:
+            with patch("carta.backend.requests") as mock_requests:
                 result = extract_image_descriptions_intelligent(Path("fake.pdf"), cfg)
         assert result == []
         mock_requests.post.assert_not_called()
@@ -1082,7 +1082,7 @@ class TestResourceCleanup:
         cm = MagicMock()
         cm.__enter__ = MagicMock(return_value=resp)
         cm.__exit__ = MagicMock(return_value=False)
-        with patch("carta.vision.router.requests.post", return_value=cm) as post:
+        with patch("requests.post", return_value=cm) as post:
             out = router._call_ollama_vision(b"PNG", "glm-ocr", "prompt")
         assert out == "hi"
         assert post.call_args.kwargs.get("stream") is True
@@ -1386,7 +1386,7 @@ class TestExtractPageDeepCancel:
 
         resp = _ok_stream()
         resp.iter_lines.return_value = endless()
-        with patch("carta.vision.router.requests") as mock_requests:
+        with patch("carta.backend.requests") as mock_requests:
             mock_requests.post.return_value = resp
             with pytest.raises(RuntimeError, match="cancel"):
                 router._call_ollama_vision(b"png", model="m", prompt="p",
@@ -1402,7 +1402,7 @@ class TestExtractPageDeepCancel:
         router.cancel_event = threading.Event()
         router.cancel_event.set()
         resp = _ok_stream()
-        with patch("carta.vision.router.requests") as mock_requests:
+        with patch("carta.backend.requests") as mock_requests:
             mock_requests.post.return_value = resp
             with pytest.raises(RuntimeError, match="cancel"):
                 router._call_ollama_vision(b"png", model="m", prompt="p")
@@ -1427,7 +1427,7 @@ class TestVisionNumCtx:
         at its server default (often 4096), smaller than one page image."""
         from carta.config import DEFAULTS
         router = SmartRouter(_cfg())
-        with patch("carta.vision.router.requests") as mock_requests:
+        with patch("carta.backend.requests") as mock_requests:
             mock_requests.post.return_value = _ok_stream()
             router._call_ollama_vision(b"png", model="qwen3-vl:8b", prompt="describe")
         body = mock_requests.post.call_args[1]["json"]
@@ -1436,14 +1436,14 @@ class TestVisionNumCtx:
 
     def test_configured_num_ctx_wins(self):
         router = SmartRouter(_cfg(vision_num_ctx=32768))
-        with patch("carta.vision.router.requests") as mock_requests:
+        with patch("carta.backend.requests") as mock_requests:
             mock_requests.post.return_value = _ok_stream()
             router._call_ollama_vision(b"png", model="glm-ocr:latest", prompt="extract")
         assert mock_requests.post.call_args[1]["json"]["options"] == {"num_ctx": 32768}
 
     def test_zero_sends_no_options(self):
         router = SmartRouter(_cfg(vision_num_ctx=0))
-        with patch("carta.vision.router.requests") as mock_requests:
+        with patch("carta.backend.requests") as mock_requests:
             mock_requests.post.return_value = _ok_stream()
             router._call_ollama_vision(b"png", model="glm-ocr:latest", prompt="extract")
         assert "options" not in mock_requests.post.call_args[1]["json"]
@@ -1452,7 +1452,7 @@ class TestVisionNumCtx:
         from carta.embed import vision
         resp = MagicMock(status_code=200)
         resp.json.return_value = {"response": "a caption"}
-        with patch.object(vision.requests, "post", return_value=resp) as post:
+        with patch("requests.post", return_value=resp) as post:
             vision._call_vision_model(b"png", "http://x", "m", num_ctx=16384)
         assert post.call_args[1]["json"]["options"] == {"num_ctx": 16384}
 

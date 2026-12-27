@@ -1828,6 +1828,12 @@ def cmd_recall(args):
     run_recall(args)
 
 
+def cmd_auth(args):
+    """Machine-local keys for a remote Qdrant/Ollama (carta.auth, #192)."""
+    from carta.auth import run
+    run(args)
+
+
 def cmd_sessions(args):
     """Session memory: `carta sessions index` (see carta/sessions/cli.py)."""
     from carta.sessions.cli import run
@@ -2227,6 +2233,9 @@ def build_parser() -> argparse.ArgumentParser:
     impact_p.add_argument("--json", action="store_true", help="Print the result as JSON")
     impact_p.set_defaults(impact_usage=impact_p.format_usage())
 
+    from carta.auth import add_parser as _add_auth_parser
+    _add_auth_parser(sub)
+
     from carta.sessions.cli import add_parser as _add_sessions_parser
     from carta.sessions.cli import add_recall_parser as _add_recall_parser
     _add_sessions_parser(sub)
@@ -2257,6 +2266,7 @@ COMMANDS = {
     "graph": cmd_graph,
     "impact": cmd_impact,
     "sessions": cmd_sessions,
+    "auth": cmd_auth,
     "recall": cmd_recall,
 }
 

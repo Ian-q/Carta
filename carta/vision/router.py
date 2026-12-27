@@ -14,13 +14,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-import requests
 
 try:
     import fitz  # PyMuPDF
 except ImportError:
     fitz = None  # type: ignore
 
+from carta import backend
 from carta.mupdf_util import mupdf_quiet
 from carta.vision.classifier import PageAnalyzer, PageClass, PageProfile
 
@@ -677,8 +677,8 @@ class SmartRouter:
         # first done:true line, leaving the body undrained — without an explicit
         # close urllib3 will not return the connection to the pool, leaking a
         # socket per page over a long visual drain.
-        with requests.post(
-            f"{self.ollama_url}/api/generate",
+        with backend.ollama(
+            "post", self.ollama_url, "/api/generate",
             json=vision_request_body(model, prompt, b64, stream=True, num_ctx=self.num_ctx),
             timeout=timeout,
             stream=True,

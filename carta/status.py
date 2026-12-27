@@ -154,9 +154,8 @@ def _gather_check(name: str, qdrant_url: str, ollama_url: str | None) -> dict:
     except Exception:
         out["qdrant"] = {"reachable": False}
     try:
-        import requests
-        url = (ollama_url or "").rstrip("/") + "/api/tags"
-        resp = requests.get(url, timeout=2)
+        from carta import backend
+        resp = backend.ollama("get", ollama_url or "", "/api/tags", timeout=2)
         out["ollama"] = {"reachable": resp.status_code == 200}
     except Exception:
         out["ollama"] = {"reachable": False}
@@ -310,8 +309,8 @@ def probe_qdrant(url) -> bool:
     if not url:
         return False
     try:
-        import requests
-        requests.get(str(url).rstrip("/") + "/collections", timeout=2)
+        from carta import backend
+        backend.qdrant("get", str(url), "/collections", timeout=2)
         return True
     except Exception:
         return False

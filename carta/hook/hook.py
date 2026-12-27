@@ -39,14 +39,13 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import requests
-
 # stdout carries only the JSON context block, and Claude Code adds whatever a
 # UserPromptSubmit hook prints there to the prompt. PyMuPDF (imported below via the
 # embed pipeline) writes its own notices to stdout by default, e.g. the `fitz`
 # deprecation line; send them to stderr. Set before the import, which reads it once.
 os.environ.setdefault("PYMUPDF_MESSAGE", "fd:2")
 
+from carta import backend  # noqa: E402
 from carta.config import (find_config, load_config, NOTE_DOC_TYPES,  # noqa: E402
                           ollama_keep_alive, query_ollama_url)
 from carta.search.search import run_search  # noqa: E402
@@ -314,11 +313,13 @@ def _fmt(x) -> str:
     return "none" if x is None else f"{x:.3f}" if isinstance(x, float) else str(x)
 
 
-def decide(prompt: str, cfg: dict) -> Decision:
+def decide(prompt: str, cfg: dict, *, use_down_cache: bool = True) -> Decision:
     """Run query extraction, search, gate and judge for one prompt — no side effects.
 
     Does not consult `modules.proactive_recall` (the caller does), does not inject
     and does not write a trace. Search errors are returned in `search_error`.
+    `use_down_cache=False` probes remote backends even when one was just seen down
+    (`carta hook explain`: the person asking wants the state now).
     """
     pr = cfg.get("proactive_recall", {})
     high_threshold = pr.get("high_threshold", 0.85)
@@ -338,14 +339,32 @@ def decide(prompt: str, cfg: dict) -> Decision:
     # endpoint under connect_timeout_s. A tailnet that is down makes every later
     # step wait out its full timeout, so find out in one short, bounded step and
     # skip the rest. Loopback endpoints are not probed (they fail instantly anyway).
-    from carta.hook.reach import DEFAULT_CONNECT_TIMEOUT_S, probe
+    # A backend seen down in the last down_cache_s is not probed again (#192).
+    from carta.hook import down_cache
+    from carta.hook.reach import DEFAULT_CONNECT_TIMEOUT_S, Unreachable, probe
     connect_timeout_s = pr.get("connect_timeout_s", DEFAULT_CONNECT_TIMEOUT_S)
     d.thresholds["connect_timeout_s"] = connect_timeout_s
     t_probe = time.monotonic()
     d.started_at = t_probe
     if connect_timeout_s and connect_timeout_s > 0:
-        down = probe({"Qdrant": cfg.get("qdrant_url", ""),
-                      "Ollama (query)": query_ollama_url(cfg)}, connect_timeout_s)
+        remotes = {"Qdrant": (backend.QDRANT, cfg.get("qdrant_url", "")),
+                   "Ollama (query)": (backend.OLLAMA, query_ollama_url(cfg))}
+        ttl = down_cache.ttl_s(cfg)
+        down = []
+        if use_down_cache:
+            for name, (service, url) in remotes.items():
+                why = down_cache.recent(service, url, ttl)
+                if why:
+                    down.append(Unreachable(name, url, why))
+        if not down:
+            down = probe({name: url for name, (_, url) in remotes.items()}, connect_timeout_s,
+                         default_ports={"Qdrant": 6333})
+            failed = {u.name: u.reason for u in down}
+            for name, (service, url) in remotes.items():
+                if name not in failed:
+                    down_cache.clear(service, url)
+                elif ttl > 0:
+                    down_cache.record(service, url, failed[name])
         d.timings_ms["connect"] = int((time.monotonic() - t_probe) * 1000)
         if down:
             d.backends_down = [str(u) for u in down]
@@ -611,8 +630,8 @@ def _extract_query(prompt: str, cfg: dict, info: dict | None = None) -> str:
     try:
         ollama_url = query_ollama_url(cfg)
         model = cfg["proactive_recall"]["ollama_model"]
-        resp = requests.post(
-            f"{ollama_url}/api/chat",
+        resp = backend.ollama(
+            "post", ollama_url, "/api/chat",
             json={
                 "model": model,
                 "messages": [

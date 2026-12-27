@@ -34,6 +34,8 @@ from urllib.parse import urlparse
 
 import requests
 
+from carta import backend
+
 _DEFAULT_PROJECT_ROOT = Path.cwd()
 
 # Storage lives in a named Docker volume rather than the container's writable
@@ -712,7 +714,7 @@ class PreflightChecker:
         if not is_loopback_url(url):
             return self._check_remote_qdrant(url)
         try:
-            response = requests.get(f"{url}/healthz", timeout=3)
+            response = backend.qdrant("get", url, "/healthz", timeout=3)
             if response.status_code == 200:
                 return PreflightCheck(
                     name="qdrant_running",
@@ -758,7 +760,7 @@ class PreflightChecker:
         import time as _time
         t0 = _time.monotonic()
         try:
-            response = requests.get(f"{url}/healthz", timeout=5)
+            response = backend.qdrant("get", url, "/healthz", timeout=5)
             ms = int((_time.monotonic() - t0) * 1000)
             if response.status_code == 200:
                 return PreflightCheck(
@@ -808,7 +810,7 @@ class PreflightChecker:
         if url is None:
             url = os.environ.get("CARTA_OLLAMA_URL", "http://localhost:11434")
         try:
-            response = requests.get(url, timeout=3)
+            response = backend.ollama("get", url, "", timeout=3)
             if response.status_code == 200:
                 return PreflightCheck(
                     name="ollama_running",
