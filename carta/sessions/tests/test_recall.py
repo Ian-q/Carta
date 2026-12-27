@@ -128,6 +128,14 @@ def test_time_phrase_puts_sessions_of_that_date_first(indexed):
     assert hits[0]["session_id"] == "sess-theme" and hits[0]["date_match"] == "March 5"
 
 
+def test_since_a_date_does_not_demote_newer_sessions(indexed):
+    # The counter session is on March 2 itself; the exporter (03-04) is in range too.
+    hits = _recall(indexed, "csv export upload retries with backoff since March 2",
+                   now=DATED_NOW)
+    assert hits[0]["session_id"] == "sess-exporter"
+    assert hits[0]["date_match"] == "since March 2"
+
+
 def test_time_phrase_is_a_preference_not_a_filter(indexed):
     hits = _recall(indexed, "csv export upload retries on March 5", now=DATED_NOW)
     ids = [h["session_id"] for h in hits]
