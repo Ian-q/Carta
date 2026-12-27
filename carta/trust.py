@@ -238,6 +238,8 @@ def trust_origins(origins, *, via: str) -> None:
 # ---------------------------------------------------------------------------
 
 def _read_line(path: str) -> str:
+    if not os.path.isfile(path):        # a pipe would block the prompt hook
+        raise OSError("not a regular file")
     with open(path, encoding="utf-8") as f:
         return f.read(4096).strip()
 

@@ -513,6 +513,15 @@ def test_a_worktree_inside_its_repository_and_a_forged_one(tmp_path):
         assert kinds(fake) == {"project"}
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+@pytest.mark.timeout(10)
+def test_a_git_file_naming_a_pipe_does_not_block(tmp_path):
+    root = project(tmp_path / "p", "alpha", Q)
+    os.mkfifo(root / "commondir")
+    (root / ".git").write_text("gitdir: .\n")
+    assert trust.project_key(str(root)) == str(root.resolve())
+
+
 def test_a_saved_key_and_cross_project_search_need_approval(tmp_path):
     root = project(tmp_path / "p", "alpha", Q)
     auth.save(QDRANT, Q, KEY)                           # also trusts the server
