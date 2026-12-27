@@ -15,7 +15,9 @@ It exits 0 at once, printing nothing, when any of these is true:
 
 - the last run on this machine is newer than `embed.if_due_interval_hours` (default 20);
 - no doc is new, pending or changed (this counts as a run, so the index is not flagged as old);
-- another `carta embed` is already running in the project.
+- another `carta embed` is already running in the project;
+- the config names a server this machine has not trusted (`carta trust`, see
+  [split-host.md](split-host.md#trusted-servers)). `carta status` and `carta doctor` say so.
 
 Otherwise it runs a normal `carta embed`. Its progress output is dropped; warnings and failures go
 to stderr, and the exit status is 1 if any file failed. If nothing got through, for example because
@@ -35,7 +37,8 @@ Before you schedule it:
 - Keys for a remote Qdrant or Ollama must be saved with `carta auth set` (see
   [split-host.md](split-host.md)). Variables from your shell profile are not visible to the job.
 - The job embeds to whatever `qdrant_url` and Ollama URLs the project's `.carta/config.yaml` names
-  when it runs, and `git pull` can change that file. Schedule it only for repositories you trust.
+  when it runs, and `git pull` can change that file. It only uses servers you have trusted, so
+  run `carta trust` in the project first if any is on another machine.
 
 ## macOS: launchd
 

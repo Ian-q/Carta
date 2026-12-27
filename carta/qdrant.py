@@ -6,8 +6,10 @@ caller on purpose (a 2 s status probe, a 5 s preflight, a long upsert client),
 so there is no default. Building a client does not connect: a dead backend
 surfaces at the first request.
 
-An API key saved on this machine for exactly this URL's origin is attached here
-(#192, ``carta.auth``). The two callers that build their own client
+``client_kwargs`` first asks ``carta.trust`` whether this machine allows the server and
+the config its URL came from, and raises ``UntrustedServer`` when not: nothing may even
+construct a client for it, since that sends a version request. An API key saved for
+exactly this URL's origin is attached here (#192, ``carta.auth``). The two callers that build their own client
 (``carta.sessions.brief``, ``carta.scanner.scanner``) pass ``client_kwargs``.
 
 ``qdrant_client`` is imported on first use, so importing this module stays
@@ -26,9 +28,10 @@ def _scrubber(cred):
 
 def client_kwargs(*, url: str | None, timeout: float) -> dict:
     """``QdrantClient`` arguments for ``url``, with this machine's API key for that
-    origin when one is saved."""
-    from carta import auth
-    kwargs: dict = {"url": url, "timeout": timeout}
+    origin when one is saved. Raises ``carta.trust.UntrustedServer``."""
+    from carta import auth, trust
+    url = trust.check(auth.QDRANT, url)
+    kwargs: dict = {"url": url, "timeout": timeout, "follow_redirects": False}
     cred = auth.lookup(auth.QDRANT, url)
     if cred is None:
         return kwargs
@@ -36,8 +39,7 @@ def client_kwargs(*, url: str | None, timeout: float) -> dict:
     # Plain http reached here only for loopback or an origin the user opted in.
     warnings.filterwarnings("ignore", message="Api key is used with an insecure connection")
     kwargs.update(
-        url=cred.origin, api_key=cred.key,
-        follow_redirects=False,
+        api_key=cred.key,
         # The version probe is one more request carrying the key, and it would skip
         # the settings here.
         check_compatibility=False,

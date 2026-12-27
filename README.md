@@ -304,6 +304,32 @@ can call (`carta_search`, `carta_focus`, `carta_embed`, `carta_scan`, `carta_rem
 | `carta sessions brief` | The session-start primer: recent sessions of this worktree, then this repo, one line each, ending with a `[session t<turns>]` citation, at most 15 lines, no model call; an unverified summary is never shown. Printed at session start only when `sessions.enabled: true` and the project is approved (`carta sessions approve`); enabled but unapproved, one line saying how to approve |
 | `carta sessions import-claude-mem` | One-off import of this project's history from a claude-mem store (read-only) into the sessions collection, for sessions whose transcripts are gone. Records are marked `source: claude-mem`, `verified: false`: searchable by recall (flagged UNVERIFIED, with a citation), never in the brief. Sessions already indexed from a transcript, or with a transcript still on disk, are skipped. `--dry-run` counts by month; `--purge` removes every import |
 
+### Trusted servers
+
+A project's `.carta/config.yaml` says which Qdrant and Ollama to use, and in a cloned repo someone
+else wrote it. So Carta asks once per server: do you trust this one? The answer is kept on this
+machine, in `~/.carta/trust.json`, and covers every project. Servers on your own computer are
+trusted automatically.
+
+- The first command you type that needs a new server shows its address and asks. Without a terminal
+  it stops and tells you to run `carta trust`.
+- Hooks and MCP tools never ask and never contact a server you have not trusted. Recall stays off
+  in that project, and Claude Code shows one line about it per session. `carta doctor` and
+  `carta status` report it too.
+- A project also needs your approval if it uses another project's name, a key you saved, or
+  `cross_project_recall`. Otherwise a cloned repo could read your other projects from a server
+  you trust.
+
+`carta trust` reviews the current project, `carta trust --list` shows your answers, and
+`carta trust --revoke URL` takes one back. For CI and the details, see
+[docs/split-host.md](docs/split-host.md#trusted-servers).
+
+**Upgrading:** if your projects use a server on another machine, recall and the MCP tools pause
+there until you answer. Run any command such as `carta status` in a terminal: the first one lists
+the servers all your registered projects use and asks once for all of them. If everything runs on
+your own computer, nothing changes, unless two checkouts share a project name; those are listed in
+the same question.
+
 ### Session memory consent
 
 The session hooks read your Claude Code transcripts (your prompts, the assistant's final replies,
@@ -331,8 +357,9 @@ Without both, the hooks index nothing and contact nothing; the SessionStart hook
 saying how to approve. The SessionStart catch-up looks back at most 14 days (less if
 `sessions.window_days` is smaller) and never picks up a transcript last modified before you
 approved; run `carta sessions index --backfill` yourself for older sessions. Commands you run by
-hand (`carta sessions index`, `carta recall`, `carta sessions brief`) are not gated, since running
-them is the consent; `carta sessions index` prints where it is sending records. `carta doctor`
+hand (`carta sessions index`, `carta recall`, `carta sessions brief`) do not need this approval, since
+running them is the consent (their servers must still be [trusted](#trusted-servers), which
+approving also does); `carta sessions index` prints where it is sending records. `carta doctor`
 shows the approval under "Session memory".
 
 **Upgrading:** if a project already had `sessions.enabled: true`, its hooks stop indexing after

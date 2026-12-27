@@ -41,7 +41,7 @@ def _overflow_then_ok(max_chars: int):
     from carta.embed.embed import _CONTEXT_OVERFLOW
     sent = []
 
-    def post(url, json, timeout):
+    def post(url, json, timeout, **_kw):
         sent.append(json["prompt"])
         resp = MagicMock()
         if len(json["prompt"]) > max_chars:

@@ -516,9 +516,11 @@ def test_approval_does_not_cover_a_config_turned_unapprovable(project):
 def test_manual_index_escapes_the_destination(project, monkeypatch, recorded_index, capsys):
     _rewrite(project, qdrant_url="http://h:1\x1b[2K")
     monkeypatch.chdir(project["root"])
-    _main(["sessions", "index", "--session", str(project["transcript"])], monkeypatch)
+    with pytest.raises(SystemExit) as e:        # carta.trust: such a URL is never used
+        _main(["sessions", "index", "--session", str(project["transcript"])], monkeypatch)
     err = capsys.readouterr().err
-    assert "\x1b" not in err and "(invalid)" in err
+    assert e.value.code == 1 and recorded_index == []
+    assert "\x1b" not in err and "qdrant_url contains whitespace, control" in err
 
 
 # ---------------------------------------------------------------------------

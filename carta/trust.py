@@ -1,0 +1,792 @@
+"""Which servers this machine has been told it may talk to, and for which projects.
+
+``.carta/config.yaml`` is usually committed, so whoever controls a repository chooses
+the servers in it. Without a check, opening a cloned repository would send the user's
+prompts to its Ollama, and a config naming the user's own Qdrant and another project's
+``project_name`` would read that project's text. So Carta asks once per server and
+keeps the answer in ``<carta home>/trust.json`` (0600), outside every repository.
+
+The rules, all applied to the config object in use (``carta.config.Endpoint`` carries
+its config, so nothing is read again between check and use):
+
+1. A server on this machine (``localhost`` or a loopback IP address) is trusted.
+   Any other origin needs an entry in the store.
+2. Every server a config names must be trusted before anything is sent to any of them.
+   Text read from a trusted Qdrant can therefore only go to trusted servers, whichever
+   feature would have carried it.
+3. The project itself needs an approval, keyed by its main checkout, when its
+   ``project_name`` belongs to another checkout registered on this machine, when a
+   saved key would be sent, or when it reads other projects (``cross_project_recall``).
+
+``check`` enforces them. ``carta.backend`` and ``carta.qdrant`` call it for every
+request, so no caller can forget. Automatic paths (hooks, MCP tools, ``--if-due``) ask
+``problems`` first, to stay quiet. Only ``gate``, for commands a person types, prompts
+or reads ``CARTA_TRUSTED_ORIGINS``.
+
+Store: ``{"version", "offered", "origins": {origin: {...}}, "projects": {main checkout:
+{"configs": {project_name: {...}}}}}``. Keys this version does not know are kept, so a
+later one can add per-project entries (such as a trusted docs folder).
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import stat
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from carta.config import NAME_FORBIDDEN_RE, SERVER_KEYS, ConfigSource, Endpoint
+from carta.sessions.consent import (
+    OLLAMA, QDRANT, EndpointError, _check_url, is_loopback_origin, safe_text,
+)
+
+TRUST_FILE = "trust.json"
+VERSION = 1
+ENV_VAR = "CARTA_TRUSTED_ORIGINS"
+
+# Origins trusted for this process only: CARTA_TRUSTED_ORIGINS, read by ``gate``.
+_process_origins: set[str] = set()
+
+# Shown by hooks and MCP tools. Deliberately names no server: this text can reach
+# Claude's context, and the host name is the repository author's to choose.
+NOTICE = ("Carta: this repo's config names a server or project this machine has not "
+          "approved, so nothing was sent and recall is off here. Run `carta trust` in a "
+          "terminal to see it and decide.")
+REFUSED = ("this repo's config names a server or project this machine has not approved, "
+           "so nothing was sent. A person can review it by running `carta trust` in this "
+           "project.")
+
+
+class UntrustedServer(RuntimeError):
+    """A request that was not sent. The message names no server (see ``NOTICE``)."""
+
+    def __init__(self, found: list["Problem"] | None = None, message: str = REFUSED):
+        super().__init__(message)
+        self.problems = found or []
+
+
+@dataclass(frozen=True)
+class Problem:
+    """One reason a config may not be used. ``kind``: ``server`` (an origin nobody
+    approved), ``project`` (the project needs approval), or ``invalid`` (nothing to
+    approve: the config has to change). ``text`` is for a person's terminal."""
+    kind: str
+    text: str
+    origin: str | None = None
+
+
+# ---------------------------------------------------------------------------
+# URLs
+# ---------------------------------------------------------------------------
+
+_PATH_RE = re.compile(r"(?:/[A-Za-z0-9._~-]+)+")
+_HOST_RE = re.compile(r"[A-Za-z0-9._-]+")   # `_` too: container service names have it
+
+
+def _origin(name: str, url, service: str) -> str:
+    return _check_url(name, url, service, host_re=_HOST_RE)
+
+
+def split_url(service: str, url, name: str = "the URL") -> tuple[str, str]:
+    """``(canonical origin, path)``; ``EndpointError`` when the URL is not acceptable.
+
+    The origin goes through the strict parser. A plain path prefix (a server behind a
+    reverse proxy) is allowed here, unlike for keys and session approval, but only
+    ordinary segments: no ``//``, ``.`` or ``..``.
+    """
+    raw = str(url).strip() if isinstance(url, str) else url
+    path = ""
+    if isinstance(raw, str):
+        m = re.fullmatch(r"(https?://[^/]+)(/.+?)/?", raw, re.I)
+        if m and _PATH_RE.fullmatch(m[2]) and not {".", ".."} & set(m[2].split("/")):
+            raw, path = m[1], m[2]
+    return _origin(name, raw, service), path
+
+
+def typed(url) -> Endpoint:
+    """Mark ``url`` as one a person typed, not one read from a config."""
+    return url if isinstance(url, Endpoint) else Endpoint(str(url))
+
+
+# ---------------------------------------------------------------------------
+# The store
+# ---------------------------------------------------------------------------
+
+_cache: dict[str, tuple] = {}
+
+
+def _read_json(path: Path, *, private: bool = False) -> tuple[dict | None, str | None]:
+    """``(data, problem)``; ``(None, None)`` when there is no file. Parsed again only
+    when the file changes: this runs for every request and every prompt. ``private``
+    refuses a file other users can access."""
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return None, None
+    except OSError as e:
+        return {}, f"{path} cannot be read ({e.strerror or type(e).__name__})"
+    if private and os.name == "posix":
+        if stat.S_IMODE(st.st_mode) & 0o077:
+            return {}, (f"{path} ignored: other users can access it "
+                        f"(fix: chmod 600 {path})")
+        if st.st_uid != os.getuid():
+            return {}, f"{path} ignored: it belongs to another user"
+    sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+    hit = _cache.get(str(path))
+    if hit and hit[0] == sig:
+        return hit[1], None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError
+    except (OSError, ValueError):
+        return {}, f"{path} ignored: not valid JSON"
+    _cache[str(path)] = (sig, data)
+    return data, None
+
+
+def store_path() -> Path:
+    from carta.registry import carta_home
+    return carta_home() / TRUST_FILE
+
+
+def _section(data: dict, name: str) -> dict:
+    value = data.get(name)
+    return value if isinstance(value, dict) else {}
+
+
+def _load() -> tuple[dict, str | None]:
+    """``(store, problem)``. Before the store exists, the servers approved with
+    ``carta sessions approve`` count: a person agreed to send transcripts there."""
+    data, problem = _read_json(store_path(), private=True)
+    if data is not None:
+        return data, problem
+    from carta.sessions.consent import load_approvals
+    origins = {}
+    for rec in load_approvals().values():
+        for service in (QDRANT, OLLAMA):
+            url = rec.get(service) if isinstance(rec, dict) else None
+            try:
+                origins[_check_url("", url, service)] = {"via": "carta sessions approve"}
+            except EndpointError:
+                pass
+    return {"origins": origins}, None
+
+
+@contextmanager
+def _updating():
+    """The store, to change in place; written atomically (0600) on exit, one writer at
+    a time. Raises ``RuntimeError`` rather than overwrite a file it would not read."""
+    path = store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(TRUST_FILE + ".lock"), "a") as lock:
+        try:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        except ImportError:             # Windows: last writer wins
+            pass
+        data, problem = _load()
+        if problem:
+            raise RuntimeError(problem)
+        data = json.loads(json.dumps(data))     # never edit the cached copy
+        for name in ("origins", "projects"):
+            data[name] = _section(data, name)
+        yield data
+        data["version"] = VERSION
+        fd, tmp = tempfile.mkstemp(prefix=".trust.", dir=str(path.parent))  # mode 0600
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, sort_keys=True)
+                f.write("\n")
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+def is_trusted(origin: str) -> bool:
+    """Whether a canonical origin may be contacted from this machine."""
+    return (is_loopback_origin(origin) or origin in _process_origins
+            or origin in _section(_load()[0], "origins"))
+
+
+def trust_origins(origins, *, via: str) -> None:
+    """Record canonical origins as trusted. Loopback ones need no entry."""
+    new = [o for o in origins if not is_loopback_origin(o)]
+    if new:
+        with _updating() as data:
+            for o in new:
+                data["origins"].setdefault(o, {"trusted_at": _now(), "via": via})
+
+
+# ---------------------------------------------------------------------------
+# Projects
+# ---------------------------------------------------------------------------
+
+def _read_line(path: str) -> str:
+    with open(path, encoding="utf-8") as f:
+        return f.read(4096).strip()
+
+
+def _main_of_worktree(top: str, dotgit: str) -> str | None:
+    """The main checkout of the linked worktree at ``top``. A ``.git`` file alone proves
+    nothing (an unpacked archive can contain one naming somebody's repository), so that
+    repository must list this worktree too."""
+    try:
+        line = _read_line(dotgit)
+        if not line.startswith("gitdir:"):
+            return None
+        gitdir = os.path.realpath(os.path.join(top, line[len("gitdir:"):].strip()))
+        common = os.path.realpath(os.path.join(
+            gitdir, _read_line(os.path.join(gitdir, "commondir"))))
+        back = os.path.join(gitdir, _read_line(os.path.join(gitdir, "gitdir")))
+        if (os.path.basename(common) == ".git"
+                and os.path.dirname(gitdir) == os.path.join(common, "worktrees")
+                and os.path.realpath(back) == os.path.realpath(dotgit)):
+            return os.path.dirname(common)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+@lru_cache(maxsize=1024)
+def project_key(root: str) -> str:
+    """The project at ``root``: its directory in the main checkout, resolved, so every
+    linked worktree shares one approval. Reads files only: a git process would cost more
+    than the rest of the check, on every prompt."""
+    here = os.path.realpath(root)
+    top = here
+    while True:
+        dotgit = os.path.join(top, ".git")
+        if os.path.isdir(dotgit):
+            return here
+        if os.path.isfile(dotgit):
+            main = _main_of_worktree(top, dotgit)
+            return os.path.normpath(os.path.join(main, os.path.relpath(here, top))) \
+                if main else here
+        if os.path.dirname(top) == top:
+            return here
+        top = os.path.dirname(top)
+
+
+def _name_owner(name: str, key: str) -> str | None:
+    """Another live checkout that had this ``project_name`` first (or as early as the
+    records go), or ``None``. A path that is gone was moved or deleted, and owns nothing."""
+    from carta.registry import _config_exists, registry_path
+    data, _ = _read_json(registry_path())
+    mine, others = math.inf, []
+    for path, entry in _section(data or {}, "projects").items():
+        if not isinstance(entry, dict) or entry.get("name") != name:
+            continue
+        seen = entry.get("first_seen")
+        seen = seen if isinstance(seen, (int, float)) else 0    # from before the field
+        if path == key or path.startswith(key + os.sep):
+            mine = min(mine, seen)
+        else:
+            others.append((seen, path))
+    owners = []
+    for seen, path in others:
+        if not _config_exists(path):
+            continue
+        if project_key(path) == key:
+            mine = min(mine, seen)      # a worktree of this project
+        else:
+            owners.append((seen, path))
+    owner = min(owners, default=None)
+    return owner[1] if owner and owner[0] <= mine else None
+
+
+def _servers(source: ConfigSource) -> tuple[list[tuple[str, str, str]], list[Problem]]:
+    """``([(service, config key, origin)], problems with the URLs themselves)``."""
+    rows, bad = [], []
+    for service, key, url in source.servers:
+        try:
+            rows.append((service, key, split_url(service, url, key)[0]))
+        except EndpointError as e:
+            bad.append(Problem("invalid", str(e)))
+    return rows, bad
+
+
+def _project_reasons(source: ConfigSource, key: str, rows) -> list[str]:
+    """Why this project needs an approval of its own, for a person to read."""
+    from carta import auth
+    out = []
+    owner = _name_owner(source.project_name, key)
+    if owner:
+        out.append(f"it uses the project name {safe_text(source.project_name)}, which "
+                   f"belongs to {safe_text(owner)}")
+    keyed = {(c.service, c.origin) for c in auth.all_saved() if c.sendable}
+    used = sorted({origin for service, _k, origin in rows if (service, origin) in keyed})
+    if used:
+        out.append(f"it would use your saved key for {', '.join(used)}")
+    if source.shared:
+        out.append("it searches the other projects on its Qdrant (cross_project_recall)")
+    return out
+
+
+def _approved(source: ConfigSource, key: str, rows) -> bool:
+    entry = _section(_section(_load()[0], "projects"), key)
+    rec = _section(entry, "configs").get(source.project_name)
+    if not isinstance(rec, dict) or not isinstance(rec.get("servers"), list):
+        return False
+    return ({origin for _s, _k, origin in rows} <= set(map(str, rec["servers"]))
+            and (not source.shared or rec.get("shared") is True))
+
+
+def source_of(cfg: dict) -> ConfigSource:
+    """The source ``load_config`` recorded, or one made from a hand-built config
+    (which has no project, so it is never sent a key)."""
+    url = cfg.get("qdrant_url")
+    if isinstance(url, Endpoint) and url.source is not None:
+        return url.source
+    from carta.config import _nested
+    found = [(s, ".".join(path), _nested(cfg, path)) for s, path in SERVER_KEYS]
+    return ConfigSource("", str(cfg.get("project_name") or ""),
+                        tuple(row for row in found if isinstance(row[2], str) and row[2].strip()))
+
+
+def _source_problems(source: ConfigSource) -> list[Problem]:
+    rows, found = _servers(source)
+    seen = set()
+    for _service, _key, origin in rows:
+        if origin not in seen and not is_trusted(origin):
+            found.append(Problem("server", origin, origin))
+        seen.add(origin)
+    if not source.root:
+        return found
+    if NAME_FORBIDDEN_RE.search(source.project_name):
+        found.append(Problem("invalid", "project_name has a character Qdrant does not allow: "
+                                        f"{safe_text(source.project_name)}"))
+        return found
+    key = project_key(source.root)
+    if not _approved(source, key, rows):
+        found += [Problem("project", r) for r in _project_reasons(source, key, rows)]
+    return found
+
+
+def problems(cfg: dict) -> list[Problem]:
+    """Everything that stops ``cfg`` from being used; empty when it may be. Reads local
+    files only, never the network."""
+    return _source_problems(source_of(cfg))
+
+
+def approve_project(cfg: dict) -> None:
+    """Let this project use its name, any saved keys, and its servers as they are now."""
+    source = source_of(cfg)
+    rows, _bad = _servers(source)
+    with _updating() as data:
+        entry = data["projects"].setdefault(project_key(source.root), {})
+        entry.setdefault("configs", {})[source.project_name] = {
+            "servers": sorted({origin for _s, _k, origin in rows}),
+            "shared": source.shared, "approved_at": _now()}
+
+
+# ---------------------------------------------------------------------------
+# Enforcement (carta.backend, carta.qdrant, carta.hook.reach)
+# ---------------------------------------------------------------------------
+
+def check(service: str, url) -> str:
+    """The URL to contact for ``url``: canonical origin plus path. Raises
+    ``UntrustedServer`` when it, or the config it came from, may not be used."""
+    source = getattr(url, "source", None)
+    if source is not None:
+        found = _source_problems(source)
+        if found:
+            raise UntrustedServer(found)
+    try:
+        origin, path = split_url(service, url)
+    except EndpointError as e:
+        raise UntrustedServer([Problem("invalid", str(e))]) from None
+    if not is_trusted(origin):
+        raise UntrustedServer([Problem("server", origin, origin)])
+    if not isinstance(url, Endpoint):
+        from carta import auth
+        cred = auth.saved_for(service, url)
+        if cred is not None and cred.sendable:
+            raise UntrustedServer(message=(
+                f"a key is saved for this {service} server, but this request does not say "
+                "which project it is for, so it was not sent (a bug in Carta)"))
+    return origin + path
+
+
+# ---------------------------------------------------------------------------
+# Asking a person
+# ---------------------------------------------------------------------------
+
+_ROLES = {
+    "qdrant_url": "Qdrant: stores your document text and answers searches",
+    "embed.ollama_url": "Ollama: receives your prompts and searches",
+    "embed.ingest_ollama_url": "Ollama: receives document text",
+    "search.rerank.llm_ollama_url": "Ollama: receives searches and the text found",
+    "hooks.stale_scan.ollama_url": "Ollama: receives document text",
+}
+
+
+def _say(text: str = "") -> None:
+    """Prompts and notes go to stderr, so ``carta search ... > file`` still can ask."""
+    print(text, file=sys.stderr, flush=True)
+
+
+def interactive() -> bool:
+    try:
+        return sys.stdin.isatty() and sys.stderr.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+def _confirm(question: str) -> bool:
+    print(f"{question} [y/N] ", end="", file=sys.stderr, flush=True)
+    try:
+        return input().strip().lower() in ("y", "yes")
+    except (EOFError, OSError):
+        return False
+
+
+def _server_lines(rows) -> list[str]:
+    """One line per server not on this machine: its origin, then what it is used for."""
+    uses: dict[str, list[str]] = {}
+    for _service, key, origin in rows:
+        if not is_loopback_origin(origin) and _ROLES[key] not in uses.setdefault(origin, []):
+            uses[origin].append(_ROLES[key])
+    width = max(map(len, uses), default=0)
+    return [f"  {o:<{width}}  {'; '.join(u)}" for o, u in sorted(uses.items())]
+
+
+def describe(cfg: dict, found: list[Problem]) -> list[str]:
+    """What a person has to decide about ``cfg``, or fix in it."""
+    source = source_of(cfg)
+    rows, _bad = _servers(source)
+    wanted = {p.origin for p in found if p.kind == "server"}
+    lines = []
+    if wanted:
+        lines += ["This project's config sends data to servers this machine does not trust yet:",
+                  "", *_server_lines([r for r in rows if r[2] in wanted]), ""]
+    reasons = [p.text for p in found if p.kind == "project"]
+    if reasons:
+        lines += [f"The project in {safe_text(project_key(source.root))} needs your approval:",
+                  *(f"  - {r}" for r in reasons), ""]
+    invalid = [p.text for p in found if p.kind == "invalid"]
+    if invalid:
+        lines += ["Carta cannot use this config until it is corrected:",
+                  *(f"  - {t}" for t in invalid), ""]
+    return lines
+
+
+def ask(cfg: dict, *, yes: bool = False, via: str = "asked") -> bool:
+    """Show what ``cfg`` needs and record a yes. Returns whether it may be used now."""
+    found = problems(cfg)
+    if not found:
+        return True
+    for line in describe(cfg, found):
+        _say(line)
+    if any(p.kind == "invalid" for p in found):
+        return False
+    servers = [p.origin for p in found if p.kind == "server"]
+    project = any(p.kind == "project" for p in found)
+    if servers and project:
+        question = "Trust these servers on this machine, and allow this project to use them?"
+    elif servers:
+        question = "Trust " + ("them" if len(servers) > 1 else "it") + \
+                   " on this machine, for every project?"
+    else:
+        question = "Allow it?"
+    if not yes and not _confirm(question):
+        return False
+    trust_origins(servers, via=via)
+    if project:
+        approve_project(cfg)
+    return not problems(cfg)
+
+
+def _names(names: list[str]) -> str:
+    shown = ", ".join(safe_text(n) for n in names[:6])
+    return shown + (f" and {len(names) - 6} more" if len(names) > 6 else "")
+
+
+def offer_registered() -> None:
+    """Once per machine, at the first interactive command: one question for every server
+    and project approval that the projects registered here need. It saves people who
+    already use remote servers from one question per project after upgrading."""
+    data, problem = _load()
+    if problem or data.get("offered"):
+        return
+    from carta.config import load_config
+    from carta.registry import load_registry
+    servers: dict[str, set[str]] = {}
+    projects: dict[str, tuple[dict, list[str], str]] = {}
+    for entry in load_registry():
+        try:
+            cfg = load_config(Path(entry["path"]) / ".carta" / "config.yaml")
+            found = problems(cfg)
+        except Exception:
+            continue
+        if any(p.kind == "invalid" for p in found):
+            continue                    # its own command says what to correct
+        for p in found:
+            if p.kind == "server":
+                servers.setdefault(p.origin, set()).add(cfg["project_name"])
+        reasons = [p.text for p in found if p.kind == "project"]
+        if reasons:
+            key = project_key(entry["path"])
+            projects[f"{key}\0{cfg['project_name']}"] = (cfg, reasons, key)
+    yes = False
+    if servers or projects:
+        _say("Carta now asks before it uses a server on another machine, because a cloned "
+             "repo's config\ncan name any server. This is asked once for the projects you "
+             "already use here.")
+        if servers:
+            width = max(map(len, servers))
+            _say("\nServers in their configs:")
+            for origin, names in sorted(servers.items()):
+                _say(f"  {origin:<{width}}  used by {_names(sorted(names))}")
+        if projects:
+            _say("\nProjects that also need approval:")
+            for _cfg, reasons, key in projects.values():
+                _say(f"  {safe_text(key)}")
+                for r in reasons:
+                    _say(f"    - {r}")
+        _say("\nAnswer n if you do not recognise one of these; Carta then asks project by "
+             "project.")
+        yes = _confirm("Trust all of these on this machine?")
+        if yes:
+            trust_origins(servers, via="upgrade question")
+            for cfg, _reasons, _key in projects.values():
+                approve_project(cfg)
+            _say("Saved. `carta trust --list` shows them; `carta trust --revoke URL` "
+                 "removes one.\n")
+    with _updating() as store:
+        store["offered"] = _now()
+
+
+def _read_env() -> None:
+    """Trust the origins in ``CARTA_TRUSTED_ORIGINS`` for this process."""
+    for item in re.split(r"[,\s]+", os.environ.get(ENV_VAR, "").strip()):
+        if item:
+            try:
+                _process_origins.add(typed_origin(item))
+            except EndpointError as e:
+                _say(f"carta: {ENV_VAR}: ignored one entry: {e}")
+
+
+def gate(cfg: dict | None, *, fatal: bool = True, prompt: bool = True) -> bool:
+    """For a command a person typed, before it contacts anything. Asks when there is a
+    terminal; otherwise says what to run. Returns whether ``cfg`` may be used; with
+    ``fatal`` it exits (status 1) instead of returning ``False``."""
+    _read_env()
+    can_ask = prompt and interactive()
+    if can_ask:
+        try:
+            offer_registered()
+        except (OSError, RuntimeError) as e:
+            _say(f"carta: {e}")
+    if cfg is None or not problems(cfg):
+        return True
+    if can_ask:
+        if ask(cfg):
+            return True
+        _say("Nothing was sent. `carta trust` asks again.")
+    elif fatal:
+        for line in describe(cfg, problems(cfg)):
+            _say(line)
+        _say("Nothing was sent. Run `carta trust` in a terminal to decide. For CI and "
+             "scripts see\n\"Trusted servers\" in docs/split-host.md.")
+    elif prompt:
+        _say(f"carta: {REFUSED}")
+    if fatal:
+        sys.exit(1)
+    return False
+
+
+def gate_url(service: str, url: str) -> Endpoint:
+    """``gate`` for a server named on the command line: asks, or exits (status 1)."""
+    _read_env()
+    try:
+        origin, _path = split_url(service, url)
+    except EndpointError as e:
+        _say(f"Error: {e}")
+        sys.exit(1)
+    if not is_trusted(origin):
+        _say(f"{origin} is on another machine and not trusted yet.")
+        if not interactive():
+            _say(f"Nothing was sent. Run `carta trust {origin}` first.")
+            sys.exit(1)
+        if not _confirm("Trust it on this machine, for every project?"):
+            _say("Nothing was sent.")
+            sys.exit(1)
+        trust_origins([origin], via="asked")
+    return typed(url)
+
+
+def trust_init_servers() -> None:
+    """``carta init`` writes the servers in ``CARTA_QDRANT_URL`` / ``CARTA_OLLAMA_URL``
+    into the new config; choosing them there is the answer to the trust question."""
+    for service, var in ((QDRANT, "CARTA_QDRANT_URL"), (OLLAMA, "CARTA_OLLAMA_URL")):
+        url = os.environ.get(var)
+        if not url:
+            continue
+        try:
+            origin, _path = split_url(service, url, var)
+        except EndpointError as e:
+            _say(f"carta: {e}")
+            continue
+        if not is_trusted(origin):
+            trust_origins([origin], via=var)
+            print(f"Trusted {origin} on this machine (from {var}).")
+
+
+# ---------------------------------------------------------------------------
+# Telling the user once per Claude Code session
+# ---------------------------------------------------------------------------
+
+_STAMP_MAX_AGE_S = 7 * 86400
+
+
+def notice_once(session_id) -> str | None:
+    """``NOTICE`` the first time it is asked for in a session, else ``None``. Shared by
+    the SessionStart and prompt hooks. Never raises."""
+    try:
+        name = re.sub(r"[^A-Za-z0-9._-]", "_", str(session_id or "unknown"))[:128]
+        folder = store_path().with_name("trust-notices")
+        folder.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        for old in folder.iterdir():
+            if now - old.stat().st_mtime > _STAMP_MAX_AGE_S:
+                old.unlink(missing_ok=True)
+        os.close(os.open(folder / f"s-{name}", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        return NOTICE
+    except Exception:                   # already told, or no way to record it
+        return None
+
+
+# ---------------------------------------------------------------------------
+# `carta trust`
+# ---------------------------------------------------------------------------
+
+def typed_origin(url: str) -> str:
+    """The origin a person named. The port must be written out: the default differs
+    between Qdrant (6333) and Ollama (the scheme's), and trust covers both."""
+    origin = _origin("the server", url, OLLAMA)
+    if urlsplit(url.strip()).port is None:
+        raise EndpointError("the server needs its port, for example "
+                            f"{origin.rsplit(':', 1)[0]}:6333 for Qdrant")
+    return origin
+
+
+def add_parser(sub) -> None:
+    """Register ``trust`` on the top-level subparsers."""
+    p = sub.add_parser(
+        "trust", help="Choose which servers on other machines Carta may use",
+        description="Choose which servers on other machines Carta may use. A repo's config "
+                    "names the servers, but this machine decides: each one is asked about "
+                    "once. Servers on this machine are always trusted. With no URL, reviews "
+                    "the current project.")
+    p.add_argument("urls", nargs="*", metavar="URL", help="A server, as scheme://host:port")
+    p.add_argument("--list", action="store_true", help="List trusted servers and approved projects")
+    p.add_argument("--revoke", action="store_true",
+                   help="Stop trusting URL; with no URL, withdraw this project's approval")
+    p.add_argument("--yes", "-y", action="store_true", help="Do not ask for confirmation")
+
+
+def _project_cfg() -> dict:
+    from carta.config import find_config, load_config
+    return load_config(find_config())
+
+
+def _print_list() -> None:
+    data, problem = _load()
+    if problem:
+        _say(f"Warning: {problem}")
+    origins, projects = _section(data, "origins"), _section(data, "projects")
+    print("Trusted servers (this machine is always trusted):")
+    for o, rec in sorted(origins.items()):
+        via = rec.get("via") if isinstance(rec, dict) else None
+        print(f"  {safe_text(o)}" + (f"  ({safe_text(via)})" if via else ""))
+    if not origins:
+        print("  none")
+    if projects:
+        print("Approved projects:")
+        for key, entry in sorted(projects.items()):
+            for name in sorted(_section(entry if isinstance(entry, dict) else {}, "configs")):
+                print(f"  {safe_text(key)}  as {safe_text(name)}")
+
+
+def _revoke(urls: list[str]) -> None:
+    if urls:
+        for origin in [typed_origin(u) for u in urls]:
+            with _updating() as data:
+                had = data["origins"].pop(origin, None) is not None
+            if is_loopback_origin(origin):
+                print(f"{origin} is on this machine and always trusted.")
+            else:
+                print(f"No longer trusted: {origin}" if had else f"Was not trusted: {origin}")
+        return
+    key = project_key(source_of(_project_cfg()).root)
+    with _updating() as data:
+        had = _section(data["projects"].get(key) or {}, "configs")
+        if had:
+            del data["projects"][key]["configs"]
+            if not data["projects"][key]:
+                del data["projects"][key]
+    print(f"Withdrew the approval of {safe_text(key)}." if had
+          else f"No approval to withdraw for {safe_text(key)}.")
+
+
+def run(args) -> None:
+    """``carta trust [URL ...] [--list] [--revoke] [--yes]``."""
+    try:
+        if args.list:
+            _print_list()
+        elif args.revoke:
+            _revoke(args.urls)
+        elif args.urls:
+            origins = [typed_origin(u) for u in args.urls]
+            new = [o for o in dict.fromkeys(origins) if not is_trusted(o)]
+            for o in origins:
+                if o not in new:
+                    print(f"Already trusted: {o}")
+            if new:
+                _need_terminal(args.yes)
+                print("Any project on this machine may then send document text, prompts and "
+                      "searches to:\n" + "\n".join(f"  {o}" for o in new), flush=True)
+                if not args.yes and not _confirm("Trust " + ("them?" if len(new) > 1 else "it?")):
+                    print("Nothing changed.")
+                    sys.exit(1)
+                trust_origins(new, via="carta trust")
+                print("Trusted.")
+        else:
+            cfg = _project_cfg()
+            if problems(cfg):
+                if not any(p.kind == "invalid" for p in problems(cfg)):
+                    _need_terminal(args.yes)
+                if not ask(cfg, yes=args.yes, via="carta trust"):
+                    print("Nothing changed.")
+                    sys.exit(1)
+                print("Trusted.")
+            else:
+                rows = _server_lines(_servers(source_of(cfg))[0])
+                print("Nothing to decide: " + ("this project's servers are trusted:\n"
+                      + "\n".join(rows) if rows else
+                      "this project only uses servers on this machine."))
+    except (EndpointError, RuntimeError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _need_terminal(yes: bool) -> None:
+    if not yes and not interactive():
+        raise RuntimeError("not a terminal. Run `carta trust` in one, or pass --yes if you "
+                           "have checked the servers yourself")

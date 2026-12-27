@@ -462,6 +462,24 @@ def _auth_items(check: str, service: str, url: str, probe_path: str) -> list[Hea
         "so whether it is accepted is unknown")]
 
 
+def check_server_trust(cfg: dict) -> list[HealthItem]:
+    """Whether this machine approved the servers (and project) the config names
+    (``carta.trust``). Files only."""
+    from carta import trust
+    found = trust.problems(cfg)
+    problem = trust._load()[1]
+    items = [HealthItem("trust_file", "warn", problem)] if problem else []
+    if not found:
+        return [HealthItem("server_trust", "pass",
+                           "this machine trusts every server this project uses"), *items]
+    return [HealthItem(
+        "server_trust", "fail",
+        "not approved on this machine, so nothing is sent and recall is off: "
+        + "; ".join(p.text for p in found),
+        suggestion="Correct .carta/config.yaml" if all(p.kind == "invalid" for p in found)
+                   else "Run `carta trust` in this project to review and decide"), *items]
+
+
 def check_endpoints(cfg: dict) -> list[HealthItem]:
     """Reachability, round-trip time and models for every backend the config names.
 

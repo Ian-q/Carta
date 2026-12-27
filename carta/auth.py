@@ -20,7 +20,6 @@ A key is not sent over plain http to another host unless that origin was saved w
 """
 from __future__ import annotations
 
-import ipaddress
 import json
 import os
 import re
@@ -31,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from carta.sessions.consent import OLLAMA, QDRANT, canonical_origin
+from carta.sessions.consent import OLLAMA, QDRANT, canonical_origin, is_loopback_origin
 
 SERVICES = (QDRANT, OLLAMA)
 ENV_VARS = {QDRANT: "CARTA_QDRANT_AUTH", OLLAMA: "CARTA_OLLAMA_AUTH"}
@@ -75,16 +74,9 @@ def credentials_path() -> Path:
 def _is_private_channel(origin: str) -> bool:
     """https, or this machine. Stricter than ``config.is_loopback_url``: a
     ``*.localhost`` name may still be looked up in DNS."""
-    parts = urlsplit(origin)
-    if parts.scheme == "https":
+    if urlsplit(origin).scheme == "https":
         return True
-    host = parts.hostname or ""
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+    return is_loopback_origin(origin)
 
 
 def _valid_key(key) -> bool:
@@ -235,6 +227,8 @@ def save(service: str, url: str, key: str, *, allow_http: bool = False) -> Crede
     services = _services_for_update()
     services.setdefault(service, {})[origin] = {"key": key, "allow_http": bool(allow_http)}
     _write(services)
+    from carta import trust
+    trust.trust_origins([origin], via="carta auth set")
     return cred
 
 

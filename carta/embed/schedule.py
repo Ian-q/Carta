@@ -189,7 +189,8 @@ def run_if_due(repo_root: Path, cfg: dict, lock_path: Path) -> int:
     """Body of ``carta embed --if-due``; returns the exit code.
 
     Prints nothing on stdout and exits 0 when it is not due, nothing changed, another
-    embed holds the lock, or the run worked. Warnings and failures go to stderr, so
+    embed holds the lock, this machine has not approved the config's servers
+    (``carta.trust``), or the run worked. Warnings and failures go to stderr, so
     cron mails only when something needs attention. A run in which nothing got through
     is not stamped, so the next tick retries.
     """
@@ -198,8 +199,11 @@ def run_if_due(repo_root: Path, cfg: dict, lock_path: Path) -> int:
     import sys
     import warnings
 
+    from carta import trust
     from carta.embed.lock import EmbedLockHeld, embed_lock
 
+    if trust.problems(cfg):
+        return 0        # not approved here: `carta status`, `doctor` and the hooks say so
     if not is_due(repo_root, cfg):
         return 0
     try:

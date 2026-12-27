@@ -42,6 +42,7 @@ Carta is a semantic memory sidecar for Claude Code that gives agents automatic a
 - `CARTA_QDRANT_URL` / `CARTA_OLLAMA_URL` - **Seed values, not runtime overrides.** Read only by `carta/install/bootstrap.py` (at `carta init`, to write the URL *into* the config) and `carta/install/preflight.py` (so a remote backend isn't reported as down). `load_config` never consults them, so setting one at runtime does **not** redirect `carta search`, the MCP tools, or the hook — those follow `qdrant_url` / `embed.ollama_url` in `.carta/config.yaml`. To point an existing project elsewhere, edit the config.
 - `CARTA_QDRANT_AUTH` / `CARTA_OLLAMA_AUTH` - `"scheme://host:port KEY"` (optionally ` allow-http`): a credential bound to that origin; overrides the file `carta auth set` writes
 - `PYTHONPATH` - Set during tests in `carta/tests/test_cli.py`
+- `CARTA_TRUSTED_ORIGINS` - Servers (`scheme://host:port`, comma or space separated, no wildcard) a typed command may use without asking, for CI and scripts. Hooks, MCP tools and `--if-due` ignore it (`carta/trust.py`)
 - `CARTA_UPDATE_CHECK=0` - Turns off the passive "newer version on PyPI" notice (same as `update_check: false` in config, for CI and the test suite); `carta update` itself is unaffected
 - `pyproject.toml` - Single source of truth for package metadata and dependencies
 ## Platform Requirements
@@ -203,12 +204,14 @@ fails when one is missing. Run `carta <command> --help` for the full flag list.
 | `sessions` | Session memory (#137): `sessions approve [--revoke] [--yes]` gives this machine's consent for the hooks to index this project to its current endpoints; `sessions index [--backfill]` indexes Claude Code transcripts into `{project}_sessions` (`--session`, `--force`, `--dry-run`, `--json`); `sessions brief` prints the SessionStart primer (≤15 lines, payloads only, no model call, silent when Qdrant is down); `sessions hook stop\|session-start` is the hook entry point (stdin JSON, always exit 0); `sessions import-claude-mem` imports a claude-mem store read-only as unverified session records (`--db`, `--with-narratives`, `--include-other-checkouts`, `--purge`, `--dry-run`) |
 | `recall` | Search past sessions: `recall "<words>" [--since 14d] [--worktree X\|.] [--branch B] [--limit N] [--json]` → session records with date, worktree, refs and the matching passages (`carta/sessions/recall.py`). `carta eval` scores a set with `target: sessions` (or `--sessions`) against it |
 | `auth` | Keys for a remote Qdrant (`api-key`) or Ollama (bearer), machine-local in `<carta home>/credentials.json` (0600): `auth set {qdrant,ollama} --url ORIGIN [--allow-http]` (prompt or stdin), `auth list` (never the keys), `auth remove` (`carta/auth.py`) |
+| `trust` | Which servers on other machines Carta may use, machine-local in `<carta home>/trust.json` (0600): `trust` reviews this project, `trust URL...` trusts servers (the port is required), `--list`, `--revoke [URL...]` (no URL: this project's approval), `--yes` (`carta/trust.py`) |
 | `update` | Self-update the installed package (`--check` only reports, `--yes`) |
 
 ### MCP — `carta-mcp` (stdio, `carta/mcp/server.py`)
 
 Claude-initiated tools. Every registered tool and parameter is listed here (checked by
-`carta/tests/test_docs_surface.py`); errors come back as `{"error", "detail"}` dicts.
+`carta/tests/test_docs_surface.py`); errors come back as `{"error", "detail"}` dicts. A config whose servers this machine has not
+approved gives `not_trusted` from every tool that needs one (`carta/trust.py`).
 
 | Tool | Parameters | Purpose |
 |------|------------|---------|
@@ -312,9 +315,26 @@ Send them only through `carta/backend.py` (`backend.ollama` / `backend.qdrant`) 
 `carta/qdrant.py` (`make_client`, or `client_kwargs` where a caller must build its own client);
 `carta/tests/test_backend_auth.py` fails on a direct call. They attach a saved key only when the
 URL's strict canonical origin (`consent.canonical_origin`) equals the one it was saved for, never
-over plain http to another host without the per-origin opt-in, and follow no redirects with it.
+over plain http to another host without the per-origin opt-in. No request follows a redirect.
 Repo config never holds or redirects a key. Ollama endpoints per component: `query_ollama_url`,
 `ingest_ollama_url`, `rerank_ollama_url`, `stale_judge_ollama_url` in `carta/config.py`.
+
+**Repo config is not trust** (`carta/trust.py`). Both modules call `trust.check` first, which raises
+`UntrustedServer` before any connection unless: every server the config names is on this machine
+(exactly `localhost` or a loopback IP, no DNS) or in `trust.json`; and the project itself is
+approved when its `project_name` belongs to another registered checkout (the registry's
+`first_seen` decides whose it is), when a saved key would be sent, or when
+`cross_project_recall` is on. All servers must pass before any is used, so text read from the
+user's Qdrant cannot reach a server they did not approve.
+`load_config` returns server URLs as `Endpoint`, a `str` that carries its config, so the check
+sees the config in use; do not rebuild such a URL with an f-string (it then gets no key), wrap one
+a person typed in `trust.typed`, and add a new server setting to `config.SERVER_KEYS`.
+Automatic paths (hooks, MCP, `--if-due`, git hook) call `trust.problems(cfg)` first and stay
+quiet; the SessionStart or prompt hook says so once per session (`trust.notice_once`). Only
+`trust.gate`, called by `carta/cli.py::_trust_gate` for typed commands, asks or reads
+`CARTA_TRUSTED_ORIGINS`. `carta sessions approve`, `carta auth set`, `carta import` and
+`carta init` (`CARTA_*_URL`) also record trust; session indexing still needs its own approval.
+Tests treat every made-up server as trusted unless marked `real_trust`.
 
 ### Sidecars
 
@@ -353,7 +373,7 @@ files), `sidecar_updates.py` (sidecar merges, re-embed lifecycle, migrations),
 names where they are looked up, never there · `search/` hybrid retrieval: `search.py`
 (`run_search`: fusion, visual cap, dedup, rerank, trace stages), `hybrid.py` (lane queries,
 client-side RRF, query embedding), `focus.py` (`run_focus`), plus rerank/related-graph ·
-`qdrant.py` the one Qdrant client factory · `backend.py` direct HTTP to Ollama/Qdrant · `auth.py` machine-local keys · `cli.py` `build_parser()` + the `COMMANDS`
+`qdrant.py` the one Qdrant client factory · `backend.py` direct HTTP to Ollama/Qdrant · `auth.py` machine-local keys · `trust.py` which servers and projects this machine approved · `cli.py` `build_parser()` + the `COMMANDS`
 dispatch table · `scanner/` structural scan · `audit/`
 embed-integrity scan · `eval/` retrieval eval · `vision/` PDF routing/OCR/ColPali ·
 `mcp/` MCP server · `hook/` recall judge (`hooks/` = shell entry) · `memory/` note

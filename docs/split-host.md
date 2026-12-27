@@ -62,6 +62,63 @@ Ollama on the GPU host has to listen on the network (`OLLAMA_HOST=0.0.0.0`), and
 has to be reachable from this machine. Neither service has authentication by default. Keep them
 on a private network or a VPN, and do not expose either one to the internet.
 
+## Trusted servers
+
+The first time a command you type needs a server on another machine, Carta shows what it is for and
+asks:
+
+```
+This project's config sends data to servers this machine does not trust yet:
+
+  http://gpu-box.example:11434  Ollama: receives document text
+  http://gpu-box.example:6333   Qdrant: stores your document text and answers searches
+
+Trust them on this machine, for every project? [y/N]
+```
+
+The answer is stored in `~/.carta/trust.json` (`$CARTA_HOME`), readable only by you, never in a
+repository. The rules:
+
+- **Trust belongs to one exact `scheme://host:port`.** `localhost` and loopback addresses such as
+  `127.0.0.1` need no answer. Names are not looked up, so `box.localhost` is asked about.
+- **All or nothing per config.** Until every server a config names is trusted, Carta contacts none
+  of them. Text read from your Qdrant can then never reach a server you did not approve.
+- **Some projects need their own approval** even on trusted servers: one whose `project_name`
+  already belongs to another checkout on this machine, one that would use a key you saved, and one
+  with `cross_project_recall` on. Git worktrees share their main checkout's approval, and a moved
+  checkout needs none for its name. A later change of server or name in such a project asks again.
+- **Hooks, MCP tools, the git stale-scan hook and `carta embed --if-due` never ask.** They skip
+  their work. Claude Code shows one line per session, and `carta doctor` and `carta status` say why.
+- **Redirects are never followed.** If a server redirects, put its final address in the config.
+- A server URL may have a plain path (`https://host.example/qdrant`), but no query, `user@` or
+  escapes. Keys and session approval still need a bare origin.
+
+`carta sessions approve`, `carta auth set`, `carta import` and the `CARTA_QDRANT_URL` /
+`CARTA_OLLAMA_URL` you give `carta init` count as the answer for the servers they name.
+
+```bash
+carta trust                                   # review the current project
+carta trust http://gpu-box.example:6333       # trust a server (the port is required)
+carta trust --list
+carta trust --revoke http://gpu-box.example:6333
+carta trust --revoke                          # withdraw this project's own approval
+```
+
+**CI and scripts.** Without a terminal, a command that needs an untrusted server fails and sends
+nothing. Name the servers in the job's environment:
+
+```bash
+export CARTA_TRUSTED_ORIGINS="https://qdrant.example:6333 http://gpu-box.example:11434"
+```
+
+There is no wildcard, and only commands you type read it: hooks and MCP tools do not. If the job
+also uses a key or `cross_project_recall`, run `carta trust --yes` in the checkout instead, after
+checking the config. `--yes` accepts whatever servers the config names, so do not use it on a
+repository you have not read.
+
+What this does not cover: a trusted server can be used by any project under a name no other
+checkout here has. On a Qdrant shared with other people, that includes their projects.
+
 ## Authentication
 
 Carta can send an API key to Qdrant (the `api-key` header, for a server started with
@@ -85,7 +142,7 @@ by you, and these rules apply:
 - **No plain http to another host** unless you save the key with `--allow-http`, for example
   because the network is a VPN. `https://` and this machine (`localhost`, `127.0.0.1`, `::1`) need
   no flag.
-- **Redirects are not followed** on a request that carries a key.
+- **Each project that uses a key needs your approval once** (see [Trusted servers](#trusted-servers)).
 - If other users can read the file, Carta ignores it and says how to fix it.
 
 For CI or containers, `CARTA_QDRANT_AUTH` and `CARTA_OLLAMA_AUTH` hold the origin and the key in one

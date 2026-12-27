@@ -114,6 +114,16 @@ def _run() -> None:
         sys.exit(0)
 
     decision = _decide_bounded(prompt, cfg)
+    if decision is not None and decision.untrusted:
+        # Nothing was sent (carta.trust). Tell the user once per session, unless the
+        # SessionStart hook already did.
+        from carta import trust
+        note = trust.notice_once(data.get("session_id"))
+        if note:
+            sys.__stdout__.write(json.dumps({"systemMessage": note}))
+            sys.__stdout__.flush()
+        _debug(lambda: f"carta-hook: {trust.REFUSED}")
+        sys.exit(0)
     if decision is None:
         # The hard ceiling fired: something below ignored its own timeout. Leave
         # now — the worker is a daemon thread, and os._exit skips waiting on any
@@ -232,6 +242,7 @@ class Decision:
     hits: list = field(default_factory=list)
     search_error: str | None = None
     backends_down: list = field(default_factory=list)  # one line per unreachable remote (#106)
+    untrusted: bool = False               # refused by carta.trust, nothing contacted
     zone: str = "silent"                  # "silent" | "judge" | "inject"
     zone_reason: str = ""
     thresholds: dict = field(default_factory=dict)
@@ -334,6 +345,16 @@ def decide(prompt: str, cfg: dict, *, use_down_cache: bool = True) -> Decision:
         "judge_timeout_s": judge_timeout_s, "search_timeout_s": search_timeout_s,
         "max_results": max_results,
     })
+
+    # Before anything leaves this machine, the connect probe included: the config is the
+    # repository author's, and it says where this prompt would go.
+    from carta import trust
+    if trust.problems(cfg):
+        d.untrusted = True
+        d.search_error = trust.REFUSED
+        d.zone_reason = "servers or project not approved on this machine"
+        d.timings_ms["total"] = 0
+        return d
 
     # Remote backends first (#106): one parallel TCP connect per non-loopback
     # endpoint under connect_timeout_s. A tailnet that is down makes every later

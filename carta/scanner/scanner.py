@@ -413,7 +413,8 @@ class RelatedSuggestUnavailable(Exception):
 def _is_backend_unavailable(exc: BaseException) -> bool:
     """True for "nothing to ask" failures; False for real ones that must be reported."""
     import requests
-    if isinstance(exc, (requests.ConnectionError, requests.Timeout)):
+    from carta.trust import UntrustedServer
+    if isinstance(exc, (requests.ConnectionError, requests.Timeout, UntrustedServer)):
         return True
     try:
         import httpx

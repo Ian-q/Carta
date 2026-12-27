@@ -60,11 +60,20 @@ def register_project(
         key = str(Path(repo_root).resolve())
         data = _read_raw()
         projects = data["projects"]
+        now = time.time() if now is None else now
+        old = projects.get(key)
         projects[key] = {
             "name": name,
             "qdrant_url": qdrant_url,
-            "last_seen": time.time() if now is None else now,
+            "last_seen": now,
         }
+        # When this path took this name: carta.trust uses it to tell the project a name
+        # belongs to from a later checkout claiming it. An entry from before this field
+        # keeps lacking it, which reads as "earliest".
+        if not isinstance(old, dict) or old.get("name") != name:
+            projects[key]["first_seen"] = now
+        elif "first_seen" in old:
+            projects[key]["first_seen"] = old["first_seen"]
         data["projects"] = projects
         data["schema"] = SCHEMA
         path = registry_path()

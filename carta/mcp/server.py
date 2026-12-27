@@ -16,6 +16,7 @@ from pathlib import Path
 from mcp.server.fastmcp import FastMCP
 from typing import Literal, Optional, Union
 
+from carta import trust
 from carta.config import find_config, load_config, ConfigError
 from carta.embed.orchestrator import run_embed_file, run_embed, FILE_TIMEOUT_S
 from carta.search.focus import run_focus
@@ -54,6 +55,14 @@ def _load_cfg() -> dict:
     Raises ConfigError or FileNotFoundError if not found.
     """
     return load_config(find_config())
+
+
+def _trust_error(cfg: dict) -> dict | None:
+    """The error for a config whose servers this machine has not approved. Claude can
+    call these tools in any cloned repo, so they never ask and never contact one."""
+    if trust.problems(cfg):
+        return {"error": "not_trusted", "detail": trust.REFUSED}
+    return None
 
 
 def _repo_root_from_cfg() -> Path:
@@ -132,6 +141,9 @@ def carta_search(
         return {"error": "invalid_request",
                 "detail": f"Invalid scope: {scope}. Must be one of {', '.join(_SEARCH_SCOPES)}."}
 
+    refused = _trust_error(cfg)
+    if refused:
+        return refused
     try:
         # The CLI's run_search, so agents get the ranking `carta search` and
         # `carta eval` measure (#179). Only the depth differs: the agent picks it.
@@ -189,6 +201,9 @@ def carta_focus(source: str, query: str = "", top_k: int = 15) -> list[dict] | d
     except (ConfigError, FileNotFoundError) as e:
         return {"error": "service_unavailable", "detail": str(e)}
 
+    refused = _trust_error(cfg)
+    if refused:
+        return refused
     try:
         results = run_focus(source, cfg, query=query, limit=top_k)
     except RuntimeError as e:
@@ -262,6 +277,9 @@ def carta_embed(
     except (ConfigError, FileNotFoundError) as e:
         return {"error": "service_unavailable", "detail": str(e)}
 
+    refused = _trust_error(cfg)
+    if refused:
+        return refused
     # Backward compat: if scope is not in valid enum and path is None, treat scope as path
     if scope not in ("stale", "file", "all") and path is None:
         path = scope
@@ -394,6 +412,9 @@ def _remember(text: str, *, note_type: str = "helpful-note", title: str = "",
         repo_root = _repo_root_from_cfg()
     except (ConfigError, FileNotFoundError) as e:
         return {"error": "service_unavailable", "detail": str(e)}
+    refused = _trust_error(cfg)
+    if refused:
+        return refused
     try:
         from carta.memory.capture import capture_note
         result = capture_note(cfg, repo_root, text, note_type=note_type,
@@ -511,6 +532,9 @@ def _recall(query: str, since: str = "", worktree: str = "", branch: str = "",
         return {"error": "service_unavailable", "detail": str(e)}
     if not (cfg.get("modules") or {}).get("session_memory", True):
         return {"error": "disabled", "detail": "modules.session_memory is false"}
+    refused = _trust_error(cfg)
+    if refused:
+        return refused
     try:
         from carta.sessions.recall import RecallUnavailable, parse_since, recall
         since_ts = parse_since(since or None)

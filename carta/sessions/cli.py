@@ -169,6 +169,15 @@ def _cmd_approve(args) -> None:
     if not sessions_auto_enabled(cfg):
         print("Note: sessions.enabled is not true in this project's config, so the hooks "
               "stay off until it is.")
+    # The same yes covers the rest of what this config needs (carta.trust).
+    from carta import trust
+    here = {ep["qdrant"], ep["ollama"]}
+    rest = [p for p in trust.problems(cfg) if p.origin not in here]
+    if rest:
+        print("\n" + "\n".join(trust.describe(cfg, rest)))
+    if any(p.kind == "invalid" for p in rest):
+        print("Error: cannot approve until the config is corrected.", file=sys.stderr)
+        sys.exit(1)
     if not args.yes:
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             print("Error: not a terminal; re-run with --yes to approve.", file=sys.stderr)
@@ -181,6 +190,9 @@ def _cmd_approve(args) -> None:
             print("Not approved.")
             sys.exit(1)
     consent.approve(cfg, root)
+    trust.trust_origins([p.origin for p in rest if p.origin], via="carta sessions approve")
+    if any(p.kind == "project" for p in trust.problems(cfg)):
+        trust.approve_project(cfg)
     print(f"Approved. Recorded in {consent.approvals_path()}. Sessions modified before "
           f"now are not caught up automatically; run `carta sessions index --backfill` "
           f"for those.")

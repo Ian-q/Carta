@@ -307,6 +307,18 @@ def scan_for_projects(root, max_depth: int = SCAN_MAX_DEPTH) -> list:
     return found
 
 
+def trusted_qdrant_url(root) -> tuple:
+    """``(whether this machine approved the project's servers, its qdrant_url)``, from
+    its config; ``(False, None)`` when that cannot be loaded. Never raises."""
+    try:
+        from carta import trust
+        from carta.config import load_config
+        cfg = load_config(Path(root) / ".carta" / "config.yaml")
+        return not trust.problems(cfg), cfg["qdrant_url"]
+    except Exception:
+        return False, None
+
+
 def probe_qdrant(url) -> bool:
     """True if anything answers ``GET <url>/collections`` within 2 s.
 
@@ -441,6 +453,9 @@ def format_current(snap: dict, *, color: bool = True) -> str:
         lines.append("  " + flag_line)
     if snap.get("worktrees"):
         lines.append("  " + _worktree_note(snap["worktrees"]))
+    if snap.get("trusted") is False:
+        lines.append("  trust   " + _col(color, _YELLOW, "servers not approved on this machine")
+                     + ", so nothing is sent to them — run carta trust")
     lines += ["  " + ln for ln in _qdrant_lines(snap, color)]
     return "\n".join(lines)
 
@@ -483,7 +498,9 @@ def format_other(snap: dict, *, color: bool = True) -> str:
     if snap.get("qdrant_url"):
         line += "\n  " + " " * 15 + _col(color, _DIM, f"qdrant {snap['qdrant_url']}")
         reachable = snap.get("endpoint_reachable")
-        if reachable is False:
+        if snap.get("trusted") is False:
+            line += " " + _col(color, _YELLOW, "not trusted here, not checked")
+        elif reachable is False:
             line += " " + _col(color, _RED, "unreachable")
         elif reachable is True:
             line += " " + _col(color, _GREEN, "up")

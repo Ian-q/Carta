@@ -38,10 +38,11 @@ from carta.embed.induct import legacy_sidecar_rel, sidecar_rel
 from carta.embed.sidecar_walk import (
     SIDECAR_SUFFIX, is_nested, is_nested_dir, iter_sidecar_files, junk_reason,
 )
-from carta.config import DEFAULTS, collection_name, is_loopback_url
+from carta.config import DEFAULTS, NAME_FORBIDDEN_RE, collection_name, is_loopback_url
 from carta.qdrant import make_client
 from carta.search.scoped import COLLECTION_TYPES, RETIRED_COLLECTION_TYPES
 from carta.sessions.consent import QDRANT, EndpointError, _check_url, safe_text
+from carta.trust import typed
 
 VISUAL_SUFFIX = "_visual"
 # Session-memory collections hold text from Claude Code transcripts — whatever was
@@ -58,9 +59,7 @@ _BUNDLE_DIRS = ("snapshots", "sidecars", "companions")
 _MAX_BUNDLE_FILE_BYTES = 16 * 1024 * 1024   # manifest.json / config.yaml
 
 # A project name is a directory name, so spaces, dots and non-ASCII letters are
-# normal. Refused: characters Qdrant does not allow in a collection name, and `#` and
-# percent escapes, which older qdrant-client versions put into the request path as is.
-_NAME_FORBIDDEN_RE = re.compile(r"""[<>"/\\|?*#]|%[0-9A-Fa-f]{2}""")
+# normal. Refused: NAME_FORBIDDEN_RE (carta.config).
 _MAX_NAME_LEN = 255                         # Qdrant's limit
 
 # A model name as Ollama and Hugging Face write them: at most one namespace, which
@@ -404,7 +403,7 @@ def _check_name(kind: str, name) -> str:
     if (not isinstance(name, str) or not name
             or len(name.encode("utf-8", "replace")) > _MAX_NAME_LEN
             or name != name.strip() or name in (".", "..") or not name.isprintable()
-            or _NAME_FORBIDDEN_RE.search(name)):
+            or NAME_FORBIDDEN_RE.search(name)):
         raise ValueError(f"Invalid {kind} name: {safe_text(str(name)[:80])}")
     return name
 
@@ -486,14 +485,14 @@ def _target_url(qdrant_url, local_cfg: dict | None, bundled_cfg: dict, confirm_u
         return url
     raw = bundled_cfg.get("qdrant_url")
     if raw is None:
-        return DEFAULT_QDRANT_URL
+        return typed(DEFAULT_QDRANT_URL)
     try:
         url = _check_url("the bundle's qdrant_url", raw, QDRANT)
     except EndpointError as e:
         raise RuntimeError(f"{e}. Pass --qdrant-url to choose the server "
                            f"(e.g. {DEFAULT_QDRANT_URL}).") from None
     if is_loopback_url(url) or (confirm_url is not None and confirm_url(url)):
-        return url
+        return typed(url)
     raise RuntimeError(
         f"This bundle's config points at a Qdrant server on another machine: {url}. "
         "Nothing was sent. Pass --qdrant-url with the server to restore into "

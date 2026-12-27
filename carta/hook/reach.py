@@ -72,7 +72,8 @@ def probe(endpoints: dict[str, str], timeout_s: float = DEFAULT_CONNECT_TIMEOUT_
 
     Bounded by `timeout_s` wall-clock in total (plus thread start-up), whatever the
     resolver or the network does. `endpoints` maps a display name to a URL;
-    `default_ports` gives the port for a name whose URL has none.
+    `default_ports` gives the port for a name whose URL has none (Qdrant's). A server
+    `carta.trust` does not allow is not connected to.
     """
     results: list[tuple[str, str, dict, threading.Thread]] = []
     for name, url in endpoints.items():
@@ -81,6 +82,13 @@ def probe(endpoints: dict[str, str], timeout_s: float = DEFAULT_CONNECT_TIMEOUT_
         hp = host_port(url, (default_ports or {}).get(name))
         if hp is None:
             results.append((name, url, {"reason": "not a valid URL"}, None))
+            continue
+        from carta import trust
+        service = trust.QDRANT if (default_ports or {}).get(name) else trust.OLLAMA
+        try:
+            trust.check(service, url)
+        except trust.UntrustedServer:
+            results.append((name, url, {"reason": "not trusted on this machine"}, None))
             continue
         out: dict = {}
         t = threading.Thread(target=_connect, args=(hp[0], hp[1], timeout_s, out),

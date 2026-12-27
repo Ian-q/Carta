@@ -12,6 +12,7 @@ import pytest
 from carta import auth, backend
 from carta.auth import OLLAMA, QDRANT
 from carta.qdrant import client_kwargs, make_client
+from carta.trust import UntrustedServer, typed
 
 KEY = "s3cret-key-0123456789"
 Q = "https://qdrant.example:6333"
@@ -45,7 +46,7 @@ def server():
 
     srv = HTTPServer(("127.0.0.1", 0), Handler)
     srv.seen, srv.reply = [], (200, {}, b"{}")
-    srv.url = f"http://127.0.0.1:{srv.server_port}"
+    srv.url = typed(f"http://127.0.0.1:{srv.server_port}")
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield srv
     srv.shutdown()
@@ -72,7 +73,11 @@ def test_saved_file_is_private_and_round_trips():
 def test_key_never_follows_the_config_elsewhere(url):
     auth.save(QDRANT, Q, KEY)
     assert auth.lookup(QDRANT, url) is None
-    assert KEY not in repr(client_kwargs(url=url, timeout=1))
+    try:
+        kwargs = client_kwargs(url=url, timeout=1)
+    except UntrustedServer as e:            # not a usable URL at all
+        kwargs = {"error": str(e)}
+    assert KEY not in repr(kwargs)
 
 
 def test_plain_http_needs_opt_in(capsys):
@@ -163,7 +168,8 @@ def test_plain_http_key_bypasses_the_proxy(server, monkeypatch):
 def test_redirects_are_not_followed_with_a_key(server):
     server.reply = (307, {"Location": f"{server.url}/elsewhere"}, b"")
     auth.save(QDRANT, server.url, KEY)
-    assert backend.qdrant("get", server.url, "/healthz").status_code == 307
+    with pytest.raises(backend.RedirectRefused):
+        backend.qdrant("get", server.url, "/healthz")
     with pytest.raises(Exception) as e:
         make_client(url=server.url, timeout=5).get_collections()
     assert KEY not in str(e.value)
@@ -285,5 +291,5 @@ def test_doctor_suggests_only_a_canonical_origin_from_repo_config(server):
     [item] = _auth_items("x", QDRANT, server.url + "/", "/collections")
     assert item.suggestion.endswith(f"carta auth set qdrant --url {server.url}")
     assert "this repo's config" in item.suggestion
-    [item] = _auth_items("x", QDRANT, server.url + "/a;touch x", "/collections")
+    [item] = _auth_items("x", QDRANT, server.url + "/prefix", "/collections")
     assert item.status == "fail" and "auth set" not in item.suggestion

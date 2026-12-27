@@ -88,7 +88,7 @@ class TestRememberAbout:
         from unittest.mock import patch
         from carta.mcp import server as mcp_server_mod
         with patch.object(mcp_server_mod, "_load_cfg",
-                          return_value={"project_name": "p", "qdrant_url": "u"}), \
+                          return_value={"project_name": "p", "qdrant_url": "http://q"}), \
              patch.object(mcp_server_mod, "_repo_root_from_cfg", return_value=tmp_path), \
              patch("carta.memory.capture.capture_note",
                    return_value={"path": "docs/notes/x.md", "collection": "p_notes",

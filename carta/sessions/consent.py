@@ -72,7 +72,7 @@ def _default_port(service: str, scheme: str) -> int:
     return 443 if scheme == "https" else 80
 
 
-def _check_url(name: str, raw, service: str = OLLAMA) -> str:
+def _check_url(name: str, raw, service: str = OLLAMA, *, host_re=_HOSTNAME_RE) -> str:
     """``raw`` as a canonical bare origin ``scheme://host:port``, or ``EndpointError``.
 
     The approval prompt shows these URLs to a person who decides on what they see,
@@ -133,7 +133,7 @@ def _check_url(name: str, raw, service: str = OLLAMA) -> str:
         except ValueError:
             raise EndpointError(f"{name} has an invalid IPv6 host: {raw!r}") from None
         shown_host = f"[{host}]"
-    elif _HOSTNAME_RE.fullmatch(host):
+    elif host_re.fullmatch(host):
         shown_host = host
     else:
         raise EndpointError(f"{name} has a host outside [A-Za-z0-9.-]: {raw!r}")
@@ -159,6 +159,20 @@ def canonical_origin(url, service: str = OLLAMA) -> str | None:
         return _check_url("endpoint", url, service)
     except EndpointError:
         return None
+
+
+def is_loopback_origin(url: str) -> bool:
+    """Whether a canonical origin is this machine: exactly ``localhost``, or a loopback
+    IP address. No name lookup, so ``box.localhost`` is not (it can resolve anywhere)."""
+    import ipaddress
+    from urllib.parse import urlsplit
+    host = urlsplit(url).hostname or ""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def endpoints(cfg: dict) -> dict:
@@ -282,16 +296,25 @@ def check_bound(cfg: dict, repo_root: Path | str,
         return None, str(e)
     if state != APPROVED or (rec["qdrant"], rec["ollama"]) != tuple(expected):
         return None, "automatic session indexing is not approved for this project's endpoints"
+    from carta import trust
+    from carta.config import Endpoint
+    if trust.problems(cfg):
+        return None, trust.REFUSED
+    source = getattr(cfg.get("qdrant_url"), "source", None)
     bound = copy.deepcopy(cfg)
-    bound["qdrant_url"] = rec["qdrant"]
+    bound["qdrant_url"] = Endpoint(rec["qdrant"], source)
     embed = bound.setdefault("embed", {})
     # Both Ollama keys (written, not read: see carta.config's URL helpers).
-    embed.update({"ollama_url": rec["ollama"], "ingest_ollama_url": rec["ollama"]})
+    ollama = Endpoint(rec["ollama"], source)
+    embed.update({"ollama_url": ollama, "ingest_ollama_url": ollama})
     return bound, None
 
 
 def approve(cfg: dict, repo_root: Path | str, *, now: float | None = None) -> dict:
-    """Record consent for this project's current endpoints. Returns the record."""
+    """Record consent for this project's current endpoints, and trust those servers
+    (``carta.trust``): agreeing to send transcripts there answers that question too.
+    Returns the record."""
+    from carta import trust
     key = project_key(repo_root)
     now = time.time() if now is None else now
     rec = {**endpoints(cfg), "approved_at": now,
@@ -300,6 +323,7 @@ def approve(cfg: dict, repo_root: Path | str, *, now: float | None = None) -> di
     projects = load_approvals()
     projects[key] = rec
     _save(projects)
+    trust.trust_origins([rec["qdrant"], rec["ollama"]], via="carta sessions approve")
     return rec
 
 

@@ -81,6 +81,25 @@ def isolate_carta_home(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("CARTA_HOME", str(tmp_path_factory.mktemp("carta-home")))
 
 
+class _AnyServer(set):
+    """Stands in for ``carta.trust._process_origins``: every server is trusted."""
+
+    def __contains__(self, origin):
+        return True
+
+
+@pytest.fixture(autouse=True)
+def trust_fake_servers(monkeypatch, request):
+    """Tests name made-up remote hosts and mock the requests to them, so by default
+    every server counts as trusted. ``@pytest.mark.real_trust`` keeps the real check;
+    URL parsing, project approval and the saved-key rules are always real."""
+    from carta import trust
+    trust._cache.clear()
+    trust.project_key.cache_clear()
+    real = request.node.get_closest_marker("real_trust") is not None
+    monkeypatch.setattr(trust, "_process_origins", set() if real else _AnyServer())
+
+
 class _OfflineBM25:
     """Stand-in for fastembed's ``SparseTextEmbedding``: bag-of-words term counts over
     hashed tokens, no download. Same interface the encoder in carta/embed/sparse.py uses."""

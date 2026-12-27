@@ -558,7 +558,7 @@ class TestSnapshotHttpHelpers:
         snap = tmp_path / "myproj_doc.snapshot"; snap.write_bytes(b"x")
         posted = {}
 
-        def fake_post(url, files=None, timeout=None):
+        def fake_post(url, files=None, timeout=None, **_kw):
             posted["url"] = url
             return SimpleNamespace(raise_for_status=lambda: None)
 

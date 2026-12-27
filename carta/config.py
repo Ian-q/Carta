@@ -1,6 +1,8 @@
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 import os
+import re
 import yaml
 
 
@@ -370,6 +372,47 @@ class ConfigError(Exception):
     pass
 
 
+# Characters a project name cannot have: those Qdrant does not allow in a collection
+# name, and `#` and percent escapes, which older qdrant-client versions put into the
+# request path as is (so `other_doc#` would address another project's collection).
+NAME_FORBIDDEN_RE = re.compile(r"""[<>"/\\|?*#]|%[0-9A-Fa-f]{2}""")
+
+
+@dataclass(frozen=True)
+class ConfigSource:
+    """What ``carta.trust`` must know about the config a server URL came from."""
+    root: str                                   # directory holding .carta/
+    project_name: str
+    servers: tuple[tuple[str, str, str], ...]   # (service, config key, URL), all of them
+    shared: bool = False                        # may read other projects' collections
+
+
+class Endpoint(str):
+    """A server URL that remembers the config it was read from (``source``).
+
+    ``load_config`` returns these for every server a config names, so ``carta.backend``
+    and ``carta.qdrant`` can check the very config whose URL they were handed, with no
+    second read of the file, and without each caller passing the config along.
+    ``source`` is ``None`` for a URL a person typed. A URL rebuilt some other way (an
+    f-string) is a plain ``str``, and is never sent a saved key.
+    """
+    source: Optional[ConfigSource]
+
+    def __new__(cls, url: str, source: Optional[ConfigSource] = None):
+        self = super().__new__(cls, url)
+        self.source = source
+        return self
+
+    def __str__(self) -> str:
+        return self
+
+    def strip(self, *args) -> "Endpoint":
+        return Endpoint(super().strip(*args), self.source)
+
+    def rstrip(self, *args) -> "Endpoint":
+        return Endpoint(super().rstrip(*args), self.source)
+
+
 def sessions_auto_enabled(cfg: dict) -> bool:
     """True when this project opted in to session memory running on its own (the
     indexing hook and the session-start brief): ``modules.session_memory`` is not
@@ -428,12 +471,52 @@ def load_config(path: Path) -> dict:
             f"Field 'embed.ingest_ollama_url' must be a URL string, got {type(ingest).__name__}"
         )
     merged = _deep_merge(DEFAULTS, raw)
+    root = path.absolute().parent.parent
     for path in (_RERANK_URL_KEY, _STALE_JUDGE_URL_KEY):
         url = _nested(merged, path)
         if url is not None and not isinstance(url, str):
             raise ConfigError(
                 f"Field '{'.'.join(path)}' must be a URL string, got {type(url).__name__}")
+    _bind_servers(merged, root)
     return merged
+
+
+def _represent_endpoint(dumper, url: Endpoint):
+    return dumper.represent_str("".join(url))
+
+
+yaml.add_representer(Endpoint, _represent_endpoint)
+yaml.add_representer(Endpoint, _represent_endpoint, Dumper=yaml.SafeDumper)
+
+
+# Every config key that names a server, with the service behind it. A new key that
+# holds a server URL must be added here (carta/tests/test_trust.py checks DEFAULTS).
+SERVER_KEYS = (
+    ("qdrant", ("qdrant_url",)),
+    ("ollama", ("embed", "ollama_url")),
+    ("ollama", ("embed", "ingest_ollama_url")),
+    ("ollama", ("search", "rerank", "llm_ollama_url")),
+    ("ollama", ("hooks", "stale_scan", "ollama_url")),
+)
+
+
+def _bind_servers(cfg: dict, root: Path) -> None:
+    """Replace every server URL in ``cfg`` by an ``Endpoint`` carrying its source."""
+    found = []
+    for service, path in SERVER_KEYS:
+        url = _nested(cfg, path)
+        if isinstance(url, str) and url.strip():
+            found.append((service, path, url.strip()))
+    shared = cfg.get("cross_project_recall")
+    source = ConfigSource(
+        root=str(root), project_name=cfg["project_name"],
+        servers=tuple((service, ".".join(path), url) for service, path, url in found),
+        shared=isinstance(shared, dict) and bool(shared.get("enabled")))
+    for _service, path, url in found:
+        node = cfg
+        for part in path[:-1]:
+            node = node[part]
+        node[path[-1]] = Endpoint(url, source)
 
 
 # ---------------------------------------------------------------------------
