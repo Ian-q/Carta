@@ -8,107 +8,113 @@ This module provides structured detection of seven issue categories:
 - disconnected_files: files with no sidecar and no chunks
 - qdrant_sidecar_mismatches: chunks don't align with sidecar metadata
 - missing_source_sidecars: sidecars with no corresponding source file on disk
+
+A sidecar and its points are matched by the repo-relative source path — the
+sidecar's ``current_path`` and the payload's ``file_path`` — the same key
+``carta/embed/integrity.py`` uses. Nothing in the embed pipeline writes a
+``sidecar_id`` (#219).
 """
 
-import fnmatch
+import hashlib
 import os
 from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import datetime
 from qdrant_client import QdrantClient
 
 import yaml
 
-from carta.embed.filetypes import EMBEDDABLE_SUFFIXES
+from carta.config import collection_for_doc_type, collection_name
+from carta.embed.discovery import _iter_inductable_files
+from carta.embed.induct import iter_canonical_sidecars, sidecar_path as sidecar_path_for
 from carta.embed.lifecycle import compute_file_hash
 from carta.scanner.scanner import is_excluded
 from carta.embed.sidecar_walk import iter_sidecar_files
+from carta.embed.visual_queue import VISUAL_TEXT_CHUNKS_KEY
 from carta.qdrant import make_client
+
+# Payload `source` of the visual drain's OCR points (see carta/embed/integrity.py):
+# counted in the sidecar's visual_text_chunks, never in chunk_count (#147).
+_DRAIN_SOURCE = "visual_drainer"
+
+
+def _issue_id(prefix: str, rel: str) -> str:
+    """A stable issue id for one source path (paths share long prefixes, so hash them)."""
+    return f"{prefix}_{hashlib.sha1(rel.encode('utf-8')).hexdigest()[:8]}"
 
 
 def _build_sidecar_registry(repo_root: Path, cfg: dict) -> dict:
-    """Build registry of all sidecars under .carta/sidecars/.
+    """Build registry of the canonical sidecars under .carta/sidecars/.
+
+    Sidecars of excluded sources are left out.
 
     Returns:
-        Dict mapping sidecar_id -> {
+        Dict mapping the source's repo-relative path (``current_path``) -> {
             "path": Path to sidecar file,
             "data": Parsed YAML content,
             "file_path": Path to source file if it exists, else None
         }
     """
     registry = {}
-    sidecars_root = repo_root / ".carta" / "sidecars"
-
-    if not sidecars_root.exists():
-        return registry
-
-    for sidecar_path in iter_sidecar_files(repo_root):
-        try:
-            sidecar_data = yaml.safe_load(sidecar_path.read_text())
-            if not sidecar_data or "sidecar_id" not in sidecar_data:
-                continue
-
-            current_path = sidecar_data.get("current_path")
-            if current_path and is_excluded(repo_root / current_path, cfg, repo_root):
-                continue
-
-            sidecar_id = sidecar_data["sidecar_id"]
-            source_file = (repo_root / current_path) if current_path else None
-
-            registry[sidecar_id] = {
-                "path": sidecar_path,
-                "data": sidecar_data,
-                "file_path": source_file if (source_file and source_file.exists()) else None,
-            }
-        except Exception:
+    for sc_path, data in iter_canonical_sidecars(repo_root):
+        rel = data["current_path"]
+        source_file = repo_root / rel
+        if is_excluded(source_file, cfg, repo_root):
             continue
-
+        registry[rel] = {
+            "path": sc_path,
+            "data": data,
+            "file_path": source_file if source_file.exists() else None,
+        }
     return registry
 
 
-def _build_qdrant_chunk_index(client: QdrantClient, collection_name: str) -> dict:
-    """Index all chunks in Qdrant by sidecar_id.
+def _build_qdrant_chunk_index(client: QdrantClient, *collections: str) -> dict:
+    """Index every point of the collections by its ``file_path`` payload.
 
-    Scrolls the collection and groups chunks by sidecar_id.
-    Skips chunks without sidecar_id (pre-999.1 migration boundary).
+    Points without a file_path (nothing to match them by) are skipped, and a
+    collection that does not exist is empty. A failing scroll raises: a partial
+    index would report every file it missed as a mismatch.
 
     Args:
         client: Connected Qdrant client
-        collection_name: Collection to scan
+        collections: Collections to scan
 
     Returns:
-        Dict mapping sidecar_id -> [chunk_records with id, payload]
+        Dict mapping file_path -> [chunk_records with id, payload, collection]
     """
     index = {}
-
-    try:
-        # Scroll through ALL chunks using Qdrant's returned cursor. The previous
-        # code passed offset=len(points) (i.e. the integer 1000), which is invalid
-        # against UUID-keyed point IDs — so any collection with >1000 points was
-        # silently truncated to the first batch, corrupting every downstream
-        # detector on real corpora (audit CA-17). Mirror integrity._scroll_all.
+    for coll in collections:
+        if not client.collection_exists(coll):
+            continue
+        # Page with Qdrant's returned cursor, never a point count: IDs are
+        # UUIDs, so an integer offset truncates at the first batch (CA-17).
         offset = None
         while True:
             points, offset = client.scroll(
-                collection_name=collection_name,
-                limit=1000,  # Qdrant scroll batch size
-                offset=offset,
-            )
+                collection_name=coll, limit=1000, offset=offset, with_vectors=False)
             for point in points:
-                sidecar_id = point.payload.get("sidecar_id")
-                if not sidecar_id:
-                    continue  # Skip pre-999.1 chunks
-                index.setdefault(sidecar_id, []).append({
+                payload = point.payload or {}
+                rel = payload.get("file_path")
+                if not rel:
+                    continue
+                index.setdefault(rel, []).append({
                     "id": point.id,
-                    "payload": point.payload,
-                    "chunk_index": point.payload.get("chunk_index"),
+                    "payload": payload,
+                    "chunk_index": payload.get("chunk_index"),
+                    "collection": coll,
                 })
             if offset is None:
                 break
-    except Exception:
-        # Collection doesn't exist or is unreachable; return empty index
-        pass
-
     return index
+
+
+def _has_sidecar(repo_root: Path, rel: str) -> bool:
+    """Whether a sidecar file exists for ``rel``, including ones the registry leaves
+    out (excluded source, unreadable YAML)."""
+    try:
+        return sidecar_path_for(repo_root / rel, repo_root).exists()
+    except ValueError:  # a path outside the repo has no sidecar here
+        return False
 
 
 def detect_orphaned_chunks(client: QdrantClient, cfg: dict, sidecar_registry: dict, qdrant_index: dict, repo_root: Path) -> list[dict]:
@@ -125,14 +131,13 @@ def detect_orphaned_chunks(client: QdrantClient, cfg: dict, sidecar_registry: di
     """
     issues = []
 
-    for sidecar_id, chunks in qdrant_index.items():
-        if sidecar_id in sidecar_registry:
+    for rel, chunks in qdrant_index.items():
+        if rel in sidecar_registry or _has_sidecar(repo_root, rel):
             continue
         # A missing sidecar whose SOURCE still exists on disk is recoverable by
         # re-embedding — detect_missing_sidecars owns that case. "Orphaned" is
         # reserved for chunks with no live source file (deleted source; purge).
-        src = chunks[0].get("payload", {}).get("file_path") if chunks else None
-        if src and (repo_root / src).exists():
+        if (repo_root / rel).exists():
             continue
 
         # Orphaned: chunks exist but no sidecar and no live source file
@@ -142,16 +147,16 @@ def detect_orphaned_chunks(client: QdrantClient, cfg: dict, sidecar_registry: di
             first_text = chunks[0]["payload"]["text"][:100]
 
         issues.append({
-            "id": f"orphaned_{sidecar_id[:8]}",
+            "id": _issue_id("orphaned", rel),
             "category": "orphaned_chunks",
             "severity": "warning",
-            "sidecar_id": sidecar_id,
+            "file_path": rel,
             "chunk_ids": chunk_ids,
             "chunk_count": len(chunks),
             "first_chunk_text": first_text,
             "metadata": {
                 "doc_type": chunks[0].get("payload", {}).get("doc_type", "unknown") if chunks else "unknown",
-                "collection": f"{cfg.get('project_name', 'unknown')}_doc"
+                "collection": chunks[0].get("collection") if chunks else None,
             }
         })
 
@@ -174,23 +179,18 @@ def detect_missing_sidecars(repo_root: Path, cfg: dict, sidecar_registry: dict, 
     """
     issues = []
 
-    for sidecar_id, chunks in qdrant_index.items():
-        if sidecar_id in sidecar_registry or not chunks:
+    for file_path, chunks in qdrant_index.items():
+        if file_path in sidecar_registry or _has_sidecar(repo_root, file_path):
             continue
-        # Find file_path from chunk payload if available
-        file_path = None
-        if chunks and chunks[0].get("payload", {}).get("file_path"):
-            file_path = chunks[0]["payload"]["file_path"]
         # Only a "missing sidecar" if the SOURCE still exists (re-embeddable).
         # Chunks with no live source are orphaned — detect_orphaned_chunks owns them.
-        if not file_path or not (repo_root / file_path).exists():
+        if not (repo_root / file_path).exists():
             continue
 
         issues.append({
-            "id": f"missing_sidecar_{sidecar_id[:8]}",
+            "id": _issue_id("missing_sidecar", file_path),
             "category": "missing_sidecars",
             "severity": "warning",
-            "sidecar_id": sidecar_id,
             "file_path": file_path,
             "chunk_count": len(chunks),
             "expected_sidecar_path": f".carta/sidecars/{file_path}.embed-meta.yaml",
@@ -202,7 +202,9 @@ def detect_missing_sidecars(repo_root: Path, cfg: dict, sidecar_registry: dict, 
 def detect_stale_sidecars(repo_root: Path, cfg: dict, sidecar_registry: dict) -> list[dict]:
     """Detect sidecars where file mtime is newer than recorded mtime.
 
-    Indicates file changed after embedding.
+    Indicates file changed after embedding. A file whose content still has the
+    recorded hash was only touched (a git checkout does that to every file), so
+    it is not reported.
 
     Args:
         repo_root: Repository root
@@ -214,14 +216,14 @@ def detect_stale_sidecars(repo_root: Path, cfg: dict, sidecar_registry: dict) ->
     """
     issues = []
 
-    for sidecar_id, sidecar_info in sidecar_registry.items():
+    for rel, sidecar_info in sidecar_registry.items():
         file_path = sidecar_info.get("file_path")
         if not file_path or not file_path.exists():
             continue
 
         sidecar_data = sidecar_info["data"]
         recorded_mtime = sidecar_data.get("file_mtime")
-        last_embedded = sidecar_data.get("last_embedded")
+        last_embedded = sidecar_data.get("last_embedded") or sidecar_data.get("indexed_at")
 
         if recorded_mtime is None:
             continue
@@ -229,18 +231,21 @@ def detect_stale_sidecars(repo_root: Path, cfg: dict, sidecar_registry: dict) ->
         actual_mtime = os.path.getmtime(file_path)
 
         if actual_mtime > recorded_mtime:
-            # Compute how many days stale
-            now = datetime.now()
-            embedded_dt = datetime.fromisoformat(last_embedded) if last_embedded else datetime.fromtimestamp(recorded_mtime)
-            days_stale = (now - embedded_dt).days
+            recorded_hash = sidecar_data.get("file_hash")
+            if recorded_hash and compute_file_hash(file_path) == recorded_hash:
+                continue
+            # Compute how many days stale (indexed_at carries a timezone)
+            embedded_dt = (datetime.fromisoformat(str(last_embedded)) if last_embedded
+                           else datetime.fromtimestamp(recorded_mtime))
+            days_stale = (datetime.now(embedded_dt.tzinfo) - embedded_dt).days
 
             issue = {
-                "id": f"stale_{sidecar_id[:8]}",
+                "id": _issue_id("stale", rel),
                 "category": "stale_sidecars",
                 "severity": "info",
                 "file_path": str(file_path.relative_to(repo_root)),
                 "sidecar_path": str(sidecar_info["path"].relative_to(repo_root)),
-                "last_embedded": last_embedded,
+                "last_embedded": str(last_embedded) if last_embedded else None,
                 "file_mtime": datetime.fromtimestamp(actual_mtime).isoformat(),
                 "days_stale": max(0, days_stale)
             }
@@ -264,7 +269,7 @@ def detect_hash_mismatches(repo_root: Path, cfg: dict, sidecar_registry: dict) -
     """
     issues = []
 
-    for sidecar_id, sidecar_info in sidecar_registry.items():
+    for rel, sidecar_info in sidecar_registry.items():
         file_path = sidecar_info.get("file_path")
         if not file_path or not file_path.exists():
             continue
@@ -279,7 +284,7 @@ def detect_hash_mismatches(repo_root: Path, cfg: dict, sidecar_registry: dict) -
 
         if actual_hash != recorded_hash:
             issue = {
-                "id": f"hash_mismatch_{sidecar_id[:8]}",
+                "id": _issue_id("hash_mismatch", rel),
                 "category": "hash_mismatches",
                 "severity": "warning",
                 "file_path": str(file_path.relative_to(repo_root)),
@@ -309,7 +314,6 @@ def detect_disconnected_files(repo_root: Path, cfg: dict, sidecar_registry: dict
     issues = []
 
     docs_root = repo_root / cfg.get("docs_root", "docs")
-    excluded = cfg.get("excluded_paths", [])
 
     if not docs_root.exists():
         return issues
@@ -331,25 +335,16 @@ def detect_disconnected_files(repo_root: Path, cfg: dict, sidecar_registry: dict
                 # double-reported as disconnected "no sidecar, no chunks").
                 covered_files.add(repo_root / file_path_str)
 
-    # Scan for every embeddable source type (single-sourced, #97), case-insensitively
-    discoverable_files = set()
-    for file_path in docs_root.rglob("*"):
-        if file_path.is_file() and file_path.suffix.lower() in EMBEDDABLE_SUFFIXES:
-            discoverable_files.add(file_path)
-
-    # Check if excluded
-    for file_path in list(discoverable_files):
-        rel_path = file_path.relative_to(repo_root)
-        rel_path_str = str(rel_path).replace("\\", "/")
-        if any(fnmatch.fnmatch(rel_path_str, pattern) or fnmatch.fnmatch(rel_path_str, f"*/{pattern}*") for pattern in excluded):
-            discoverable_files.discard(file_path)
+    # The files auto-induction would pick up: same suffixes (#97), same exclusions.
+    discoverable_files = _iter_inductable_files(
+        docs_root, repo_root=repo_root, excluded_paths=cfg.get("excluded_paths", []))
 
     # Find disconnected files
     for file_path in discoverable_files:
         if file_path not in covered_files:
             rel_path = file_path.relative_to(repo_root)
             issue = {
-                "id": f"disconnected_{file_path.stem[:8]}",
+                "id": _issue_id("disconnected", rel_path.as_posix()),
                 "category": "disconnected_files",
                 "severity": "info",
                 "file_path": str(rel_path),
@@ -363,7 +358,10 @@ def detect_disconnected_files(repo_root: Path, cfg: dict, sidecar_registry: dict
 def detect_qdrant_sidecar_mismatches(client: QdrantClient, cfg: dict, sidecar_registry: dict, qdrant_index: dict) -> list[dict]:
     """Detect chunks in Qdrant that don't match sidecar metadata.
 
-    Checks chunk_count and chunk_index alignment.
+    Compares the points in the collection the sidecar's doc_type routes to with
+    ``chunk_count``, plus the visual drain's OCR points with ``visual_text_chunks``
+    — left out for a sidecar written before that map existed (#147). Only finished
+    sidecars are compared; a pending or failed file is expected to be out of step.
 
     Args:
         client: Qdrant client
@@ -376,19 +374,26 @@ def detect_qdrant_sidecar_mismatches(client: QdrantClient, cfg: dict, sidecar_re
     """
     issues = []
 
-    for sidecar_id, sidecar_info in sidecar_registry.items():
+    for rel, sidecar_info in sidecar_registry.items():
         sidecar_data = sidecar_info["data"]
+        if sidecar_data.get("status", "embedded") != "embedded":
+            continue
         recorded_count = sidecar_data.get("chunk_count")
-
-        chunks = qdrant_index.get(sidecar_id, [])
+        coll = collection_for_doc_type(cfg, sidecar_data.get("doc_type", "unknown"))
+        chunks = [c for c in qdrant_index.get(rel, []) if c["collection"] == coll]
+        drain_map = sidecar_data.get(VISUAL_TEXT_CHUNKS_KEY)
+        if not isinstance(drain_map, dict):
+            chunks = [c for c in chunks if c["payload"].get("source") != _DRAIN_SOURCE]
+        elif recorded_count is not None:
+            recorded_count += sum(int(v or 0) for v in drain_map.values())
         actual_count = len(chunks)
 
         if recorded_count is not None and actual_count != recorded_count:
             issue = {
-                "id": f"mismatch_{sidecar_id[:8]}",
+                "id": _issue_id("mismatch", rel),
                 "category": "qdrant_sidecar_mismatches",
                 "severity": "error",
-                "sidecar_id": sidecar_id,
+                "file_path": rel,
                 "recorded_chunk_count": recorded_count,
                 "actual_chunk_count": actual_count,
                 "chunk_ids": [c["id"] for c in chunks],
@@ -428,7 +433,7 @@ def detect_missing_source_sidecars(repo_root: Path, cfg: dict, sidecar_registry:
             continue
         if not (repo_root / current_path).exists():
             issues.append({
-                "id": f"missing_source_{sc_path.with_suffix('').stem[:8]}",
+                "id": _issue_id("missing_source", current_path),
                 "category": "missing_source_sidecars",
                 "severity": "warning",
                 "sidecar_path": str(sc_path.relative_to(repo_root)),
@@ -476,8 +481,20 @@ def run_audit(cfg: dict, repo_root: Path, verbose: bool = False) -> dict:
     if verbose:
         print("Audit: building qdrant chunk index...", flush=True)
 
-    collection_name = f"{cfg.get('project_name', 'unknown')}_doc"
-    qdrant_index = _build_qdrant_chunk_index(client, collection_name)
+    # Curated notes route to {project}_notes; everything else to {project}_doc.
+    collections = [collection_name(cfg, "doc"), collection_name(cfg, "notes")]
+    try:
+        qdrant_index = _build_qdrant_chunk_index(client, *collections)
+    except Exception as e:
+        return {
+            "summary": {
+                "total_issues": -1,
+                "error": f"Qdrant scan failed: {e}",
+                "scanned_at": start_time.isoformat(),
+                "repo_root": str(repo_root)
+            },
+            "issues": []
+        }
 
     if verbose:
         print(f"Audit: scanning for issues...", flush=True)
@@ -505,7 +522,8 @@ def run_audit(cfg: dict, repo_root: Path, verbose: bool = False) -> dict:
             "scanned_at": start_time.isoformat(),
             "repo_root": str(repo_root),
             "project_name": cfg.get("project_name", "unknown"),
-            "collection_scanned": collection_name
+            "collection_scanned": collections[0],
+            "collections_scanned": collections,
         },
         "issues": all_issues
     }

@@ -298,8 +298,8 @@ class TestRunEmbedFileMinimalPath:
                                     # Most recent entries should be kept
                                     assert updated["version_history"][-1]["generation"] == 2
 
-    def test_sidecar_id_guard_prevents_mark_stale_on_missing_id(self, temp_repo, mock_qdrant):
-        """sidecar with no sidecar_id -> mark_sidecar_stale NOT called (migration boundary)."""
+    def test_previous_generation_is_flagged_by_source_path(self, temp_repo, mock_qdrant):
+        """The pipeline writes no sidecar_id: the flag matches current_path (#219)."""
         repo_root, cfg = temp_repo
 
         # Create test file
@@ -308,7 +308,7 @@ class TestRunEmbedFileMinimalPath:
         test_file = docs_dir / "test.md"
         test_file.write_text("# Updated Content\n\nThis is different.")
 
-        # Create sidecar WITHOUT sidecar_id (pre-999.1) in .carta/sidecars/
+        # Create sidecar as the pipeline writes it (no sidecar_id)
         from carta.embed.induct import sidecar_path as get_sidecar_path
         sc_path = get_sidecar_path(test_file, repo_root)
         sc_path.parent.mkdir(parents=True, exist_ok=True)
@@ -328,7 +328,6 @@ class TestRunEmbedFileMinimalPath:
             "generation": 0,
             "last_hash_check_at": datetime.now(timezone.utc).isoformat(),
             "version_history": [],
-            # NOTE: no sidecar_id field
         }
         with open(sc_path, "w") as f:
             yaml.dump(sidecar, f)
@@ -345,8 +344,8 @@ class TestRunEmbedFileMinimalPath:
 
                                     result = run_embed_file(test_file, cfg, force=False)
 
-                                    # mark_sidecar_stale should NOT be called
-                                    mock_mark_stale.assert_not_called()
+                                    mock_mark_stale.assert_called_once()
+                                    assert mock_mark_stale.call_args.args[2] == "docs/test.md"
 
 
 class TestRunEmbedStaleAlert:
@@ -1072,7 +1071,7 @@ class TestRunEmbedStatusWriter:
         monkeypatch.setattr("carta.embed.orchestrator.discover_pending_files", lambda *a, **k: [])
         monkeypatch.setattr("carta.embed.orchestrator.ensure_collection", lambda *a, **k: None)
         monkeypatch.setattr("carta.embed.orchestrator.collection_name", lambda *a, **k: "t_doc")
-        monkeypatch.setattr("carta.embed.sidecar_updates.collection_name", lambda *a, **k: "t_doc")
+        monkeypatch.setattr("carta.embed.sidecar_updates.collection_for_doc_type", lambda *a, **k: "t_doc")
         monkeypatch.setattr("carta.embed.orchestrator.make_client", _FakeClient)
 
     def test_run_embed_writes_status_done(self, tmp_path, monkeypatch):

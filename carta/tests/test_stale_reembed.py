@@ -143,13 +143,13 @@ def stub_pipeline(monkeypatch):
                    "file_mtime": os.path.getmtime(file_path),
                    "indexed_at": datetime.now(timezone.utc).isoformat()}
 
-    def fake_mark_stale(client, coll, sidecar_id, now, exclude_generation=None):
-        calls["stale_flagged"].append((sidecar_id, exclude_generation))
+    def fake_mark_stale(client, coll, rel_path, now, exclude_generation=None):
+        calls["stale_flagged"].append((rel_path, exclude_generation))
 
     monkeypatch.setattr("carta.embed.orchestrator.make_client", _FakeClient)
     monkeypatch.setattr("carta.embed.orchestrator.ensure_collection", lambda *a, **k: None)
     monkeypatch.setattr("carta.embed.orchestrator.collection_name", lambda *a, **k: "t_doc")
-    monkeypatch.setattr("carta.embed.sidecar_updates.collection_name", lambda *a, **k: "t_doc")
+    monkeypatch.setattr("carta.embed.sidecar_updates.collection_for_doc_type", lambda *a, **k: "t_doc")
     monkeypatch.setattr("carta.embed.orchestrator._embed_one_file", fake_embed_one_file)
     monkeypatch.setattr("carta.embed.sidecar_updates.mark_sidecar_stale", fake_mark_stale)
     return calls
@@ -164,12 +164,12 @@ class TestRunEmbedReembedsChanged:
         import carta.embed.orchestrator
         f = _src(tmp_path, "docs/a.md", "# v2\n")
         sc = _write_sidecar(tmp_path, "docs/a.md", file_hash="0" * 64, generation=1,
-                            sidecar_id="sid-a", file_mtime=0.0)
+                            file_mtime=0.0)
 
         summary = carta.embed.orchestrator.run_embed(tmp_path, dict(CFG))
 
         assert stub_pipeline["embedded"] == [("a.md", 2)]
-        assert stub_pipeline["stale_flagged"] == [("sid-a", 2)]
+        assert stub_pipeline["stale_flagged"] == [("docs/a.md", 2)]
         data = _read(sc)
         assert data["file_hash"] == compute_file_hash(f)
         assert data["generation"] == 2

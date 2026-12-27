@@ -46,7 +46,6 @@ class TestRunEmbedFileFailureWindow:
             "current_path": "docs/a.md",
             "status": status,
             "generation": 1,
-            "sidecar_id": "sc-123",
             "file_hash": "stale-hash-from-an-older-version",
             "file_mtime": os.path.getmtime(str(doc)) - 100,
         })
@@ -193,10 +192,10 @@ def test_mark_sidecar_stale_excludes_generation_in_memory_qdrant():
     client = QdrantClient(":memory:")
     client.create_collection("c", vectors_config=VectorParams(size=2, distance=Distance.COSINE))
     client.upsert("c", points=[
-        PointStruct(id=1, vector=[1.0, 0.0], payload={"sidecar_id": "s", "doc_generation": 1}),
-        PointStruct(id=2, vector=[0.0, 1.0], payload={"sidecar_id": "s", "doc_generation": 2}),
+        PointStruct(id=1, vector=[1.0, 0.0], payload={"file_path": "docs/a.md", "doc_generation": 1}),
+        PointStruct(id=2, vector=[0.0, 1.0], payload={"file_path": "docs/a.md", "doc_generation": 2}),
     ])
-    mark_sidecar_stale(client, "c", "s", datetime.now(timezone.utc), exclude_generation=2)
+    mark_sidecar_stale(client, "c", "docs/a.md", datetime.now(timezone.utc), exclude_generation=2)
     pts = {p.id: p.payload for p in client.retrieve("c", ids=[1, 2], with_payload=True)}
     assert pts[1].get("status") == "stale"
     assert pts[2].get("status") != "stale"
