@@ -176,10 +176,11 @@ def _names_ok(data: dict) -> bool:
 def _load() -> tuple[dict, str | None]:
     """``(store, problem)``. Before the store exists, the servers approved with
     ``carta sessions approve`` count: a person agreed to send transcripts there."""
-    from carta.registry import deleted
+    from carta.registry import deleted, mark_seen
     path = store_path()
     data, problem = _read_json(path, private=True)
     if data is not None:
+        mark_seen(path)
         if not problem and not _names_ok(data):
             problem = (f"{path} ignored: its list of project names is damaged (fix: correct "
                        "it, or delete the file and answer again)")
@@ -299,10 +300,14 @@ def project_key(root: str) -> str:
 _WORKTREE_DIRS = (".claude/worktrees/", ".worktrees/", "worktrees/")
 
 
-def _registry_names() -> tuple[dict, str | None]:
+_DELETED = "its record of project names was deleted"
+
+
+def _registry_names(unknown: bool) -> tuple[dict, str | None]:
     """``(names, problem)``: the first entries, from the projects registered before Carta
     kept them. A name that several projects had, or that a folder now gone had, is left
-    without an owner, so each of them is asked about."""
+    without an owner, so each of them is asked about. So is every name when the store was
+    deleted (``unknown``): by then the registry lists refused projects too."""
     from carta.registry import _read, mark_seen, registry_path
     data, problem = _read()
     if problem:
@@ -324,7 +329,7 @@ def _registry_names() -> tuple[dict, str | None]:
                             for d in _WORKTREE_DIRS)}
         claimants = sorted(live | gone)
         out[fold] = {"name": shown[fold], "since": _now(),
-                     "owner": claimants[0] if len(claimants) == 1 else None,
+                     "owner": claimants[0] if len(claimants) == 1 and not unknown else None,
                      "claimants": claimants}
     return out, None
 
@@ -342,7 +347,7 @@ def _in_place(path: str) -> bool:
 def _seed(data: dict) -> None:
     from carta.registry import deleted, registry_path
     if data.get("names_seeded") is not True:
-        names, problem = _registry_names()
+        names, problem = _registry_names(data.get("names_unknown") is True)
         if problem is None:
             for fold, rec in names.items():
                 data["names"].setdefault(fold, rec)
@@ -372,13 +377,13 @@ def _name_record(name: str) -> tuple[dict, str | None]:
     problem = None
     if data.get("names_seeded") is not True:
         from carta.registry import deleted, registry_path
-        names, problem = _registry_names()
+        names, problem = _registry_names(data.get("names_unknown") is True)
         rec = rec or names.get(fold, {})
         data = {**data, "names_unknown": data.get("names_unknown") or deleted(registry_path())}
     if rec:
         return rec, None
     if data.get("names_unknown") and not problem:
-        problem = "its record of project names was deleted"
+        problem = _DELETED
     return {}, problem
 
 
@@ -400,8 +405,10 @@ def _name_reason(name: str, key: str) -> str | None:
                 "if you moved that project here, or no longer need it")
     others = [safe_text(p) + ("" if _in_place(p) else " (not there now)")
               for p in map(str, rec.get("claimants") or []) if p != key]
-    if not others:
+    if not others and rec.get("withdrawn"):
         return f"your approval of {shown} here was withdrawn"
+    if not others:
+        return f"Carta cannot tell which project {shown[4:]} belongs to: {_DELETED}"
     return f"{shown} has also been used by {', '.join(others)}"
 
 
@@ -918,7 +925,7 @@ def _revoke(urls: list[str]) -> None:
         # The name goes too: it is asked about until some project is allowed to have it.
         owned = _section(data["names"], fold).get("owner") == key
         if owned:
-            data["names"][fold].update(owner=None, claimants=[key])
+            data["names"][fold].update(owner=None, claimants=[key], withdrawn=True)
         had = _section(data["projects"].get(key) or {}, "configs")
         if had:
             del data["projects"][key]["configs"]
