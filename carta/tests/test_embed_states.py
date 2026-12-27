@@ -159,3 +159,96 @@ def test_partial_reembed_flags_the_previous_generation_stale(corpus, monkeypatch
             assert p.payload.get("status") != "stale"
     assert len(by_gen) == 2
     assert by_gen[min(by_gen)] == {"stale"} and "stale" not in by_gen[max(by_gen)]
+
+
+# ---------------------------------------------------------------------------
+# #220: a companion note's sidecar is not nested junk
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def with_companion(corpus):
+    """A spreadsheet plus an enrichment note for it under .carta/companions/."""
+    _write(corpus.repo / "docs/panel.csv", "part,note\nfuse,spare in the drawer\n")
+    corpus.embed()
+    _write(corpus.repo / COMPANION, "# Panel\n\nThe panel feeds two pumps.\n")
+    corpus.embed_file(COMPANION)
+    assert corpus.sidecar(COMPANION).is_file()
+    return corpus
+
+
+def _nested_copy(corpus, *parts) -> Path:
+    """A worktree's sidecar tree swept in under this one, companion sidecar included."""
+    sc = corpus.repo.joinpath(".carta", "sidecars", *parts, ".carta", "sidecars",
+                              COMPANION + ".embed-meta.yaml")
+    return _write(sc, corpus.sidecar(COMPANION).read_text())
+
+
+class TestCompanionSidecars:
+    def test_walk_keeps_it_and_drops_nested_copies(self, with_companion):
+        from carta.embed.induct import iter_canonical_sidecars
+        from carta.embed.sidecar_walk import find_junk_sidecars, iter_sidecar_files
+        c = with_companion
+        nested = {
+            _nested_copy(c, ".worktrees", "feature-x"),
+            _nested_copy(c),
+            _nested_copy(c, ".carta", "companions", "docs"),
+            _write(c.repo / ".carta/sidecars/.carta/notes/x.md.embed-meta.yaml", "slug: x\n"),
+        }
+        own = c.sidecar(COMPANION)
+        walked = list(iter_sidecar_files(c.repo))
+        assert own in walked and not nested & set(walked)
+        assert [p for p, d in iter_canonical_sidecars(c.repo)
+                if d["current_path"] == COMPANION] == [own]
+        assert set(find_junk_sidecars(c.repo)["nested"]) == nested
+
+    def test_doctor_fix_leaves_it_in_place(self, with_companion):
+        from carta.cli import _doctor_sidecar_hygiene
+        c = with_companion
+        nested = _nested_copy(c, ".worktrees", "feature-x")
+        out = _doctor_sidecar_hygiene(c.repo, fix=True, quiet=True)
+        assert (out["nested_junk"], out["orphaned"]) == (1, 0)
+        assert not nested.exists() and c.sidecar(COMPANION).is_file()
+
+    def test_edited_companion_is_reembedded_and_none_is_inducted(self, with_companion):
+        c = with_companion
+        # The spreadsheet's own transparency note has no sidecar and must not gain one.
+        plain = ".carta/companions/docs/panel.csv.md"
+        assert (c.repo / plain).is_file()
+        _write(c.repo / COMPANION, "# Panel\n\nThe panel feeds three pumps.\n")
+        c.cfg["docs_root"] = "."
+        assert c.embed()["reembedded"] == 1
+        assert c.data(COMPANION)["generation"] == 2
+        assert not c.sidecar(plain).exists() and c.points(plain) == 0
+
+    def test_audit_integrity_and_status_accept_it(self, with_companion):
+        from carta.embed.integrity import scan_corpus_integrity
+        from carta.status import _gather_corpus
+        c = with_companion
+        assert c.audit()["issues"] == []
+        report = scan_corpus_integrity(c.cfg, c.repo, client=c.client)
+        assert report["affected_files"] == []
+        assert _gather_corpus(c.repo)["done"] == 5
+
+    def test_legacy_named_companion_sidecar_is_renamed(self, with_companion):
+        from carta.embed.induct import legacy_sidecar_rel
+        from carta.embed.sidecar_names import migrate_sidecar_names
+        c = with_companion
+        new = c.sidecar(COMPANION)
+        old = c.repo / ".carta/sidecars" / legacy_sidecar_rel(Path(COMPANION))
+        new.rename(old)
+        assert migrate_sidecar_names(c.repo)["renamed"] == [(old, new)]
+
+    def test_export_and_import_carry_it_but_not_nested_copies(self, with_companion, tmp_path):
+        import shutil
+        from carta.share import _copy_sidecars_non_destructive, _ignore_junk_sidecars
+        c = with_companion
+        _nested_copy(c, ".worktrees", "feature-x")
+        _nested_copy(c)
+        root = c.repo / ".carta" / "sidecars"
+        own = c.sidecar(COMPANION).relative_to(root)
+        shutil.copytree(root, tmp_path / "staged", ignore=_ignore_junk_sidecars(root))
+        _copy_sidecars_non_destructive(root, tmp_path / "imported", rename_legacy=True)
+        for dest in ("staged", "imported"):
+            found = [p.relative_to(tmp_path / dest) for p in (tmp_path / dest).rglob("*.yaml")
+                     if ".carta" in p.parts[len(tmp_path.parts):]]
+            assert found == [own]

@@ -317,7 +317,8 @@ bundled sidecars under the new name. Spreadsheets (`.csv`/`.xlsx`) never had a s
 
 Walk sidecars only through `carta/embed/sidecar_walk.py::iter_sidecar_files` — never
 `rglob` `.carta/sidecars/`. It skips **nested junk** (any `.carta` segment below
-`sidecars/`, e.g. a git worktree's tracked sidecar tree swept in by the old unfenced
+`sidecars/` except a root-level `.carta/companions/`, which holds the sidecars of Carta's own
+companion notes (#220); e.g. a git worktree's tracked sidecar tree swept in by the old unfenced
 legacy migration) and **junk-name** sidecars (`~$*`, `.~lock*`, `._*`, `.DS_Store`,
 `Thumbs.db`). The legacy co-located migration (`migrate_sidecars`) is fenced: it never
 enters `.carta`/`.claude`/`.worktrees`/`.git`/`node_modules`, nested repos or
