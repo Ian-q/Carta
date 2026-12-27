@@ -97,3 +97,14 @@ def load_registry() -> list[dict]:
             "last_seen": entry.get("last_seen") or 0,
         })
     return out
+
+
+def unavailable_projects(name: str) -> list[str]:
+    """Paths registered under ``name`` whose config cannot be seen now, sorted.
+
+    Usually a deleted clone or worktree, but possibly one on an unmounted volume —
+    the entries :func:`load_registry` leaves out. Never raises.
+    """
+    return sorted(path for path, entry in _read_raw()["projects"].items()
+                  if isinstance(entry, dict) and entry.get("name") == name
+                  and not _config_exists(path))

@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from carta.config import collection_name
+from carta.config import collection_for_doc_type
 from carta.embed.discovery import _SUPPORTED_EXTENSIONS
 from carta.embed.filetypes import EMBEDDABLE_SUFFIXES
 from carta.embed.induct import read_sidecar, sidecar_path, legacy_candidates, SPREADSHEET_SUFFIXES
@@ -74,12 +74,14 @@ def _flag_previous_generation(client, cfg: dict, sidecar_data: dict, count: int,
     """After a re-embed wrote replacement points, flag whatever older generation
     survives as stale — never the generation just written (#96). Best-effort:
     the new points already exist, so a failure here must not fail the embed.
-    Pre-999.1 sidecars carry no sidecar_id and are skipped."""
-    if count <= 0 or not sidecar_data.get("sidecar_id"):
+    Matched by source path (#219); a sidecar without current_path is skipped."""
+    rel = sidecar_data.get("current_path")
+    if count <= 0 or not rel:
         return
     try:
         mark_sidecar_stale(
-            client, collection_name(cfg, "doc"), sidecar_data.get("sidecar_id"), now,
+            client, collection_for_doc_type(cfg, sidecar_data.get("doc_type", "unknown")),
+            rel, now,
             exclude_generation=new_generation,
         )
     except Exception as exc:
