@@ -152,6 +152,8 @@ class TestScanCorpusIntegrity:
         assert report["affected_files"] == []
 
     def test_detects_empty_text_files(self, tmp_path):
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "docs" / "partial.pdf").write_bytes(b"%PDF")
         pts = [
             _point("docs/scan.pdf", "scan", 0, ""),
             _point("docs/scan.pdf", "scan", 1, ""),
@@ -239,6 +241,7 @@ class TestScanCorpusIntegrity:
         src_mm = tmp_path / "docs" / "mismatch.md"
         src_mm.parent.mkdir(parents=True, exist_ok=True)
         src_mm.write_text("mismatch content")
+        (src_mm.parent / "partial.pdf").write_bytes(b"%PDF")
         mm_hash = compute_file_hash(src_mm)
         _write_sidecar(tmp_path, "docs/mismatch.md", 5, "embedded", mm_hash)
 

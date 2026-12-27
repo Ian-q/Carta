@@ -1139,6 +1139,11 @@ data-quality issues — no Ollama calls required:
 - **Visual drift** — a `_visual` collection that disagrees with the sidecar, reconciled per page:
   a page marked done with no point, a point for a page neither done nor queued, or duplicate
   points. A queued page that still has its old point is not drift (the re-drain overwrites it).
+- **Deleted files still searchable** — text points with neither a source file nor a sidecar.
+  `carta embed --purge-orphans` lists them, asks, and deletes them (`--yes` skips the question);
+  `carta embed`, `--repair` and `doctor --fix` leave them. A file that another git worktree, or another registered project of
+  the same name, still has is left alone. A checkout on another machine that shares the Qdrant
+  server cannot be seen, so read the list first.
 
 Findings are included in `carta doctor`'s JSON output alongside the existing environment checks.
 
@@ -1149,7 +1154,8 @@ carta embed --repair
 ```
 
 Purges and force re-embeds all files flagged by the integrity checks, and fixes stuck-stale sidecars
-in place. Sidecars written before the drain recorded its per-page OCR chunk counts get those counts
+in place. For a flagged file that no longer exists, the points are purged and its sidecar goes back to
+`pending`, so the file is embedded again if it returns. Sidecars written before the drain recorded its per-page OCR chunk counts get those counts
 filled in from Qdrant: a sidecar write, with no re-embed and no model calls. The summary reports: repaired / purged / flagged `extraction_failed` / queued-for-visual /
 failed.
 

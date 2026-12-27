@@ -252,3 +252,286 @@ class TestCompanionSidecars:
             found = [p.relative_to(tmp_path / dest) for p in (tmp_path / dest).rglob("*.yaml")
                      if ".carta" in p.parts[len(tmp_path.parts):]]
             assert found == [own]
+
+
+# ---------------------------------------------------------------------------
+# #221: states no command could clear
+# ---------------------------------------------------------------------------
+
+def _scan(c) -> dict:
+    from carta.embed.integrity import scan_corpus_integrity
+    return scan_corpus_integrity(c.cfg, c.repo, client=c.client)
+
+
+def _repair(c) -> dict:
+    from carta.embed.repair import run_repair
+    return run_repair(c.repo, c.cfg, verbose=False)
+
+
+def _purge(c, confirm=lambda n_files, n_points: True) -> dict:
+    from carta.embed.repair import purge_orphaned_points
+    return purge_orphaned_points(c.repo, c.cfg, confirm=confirm)
+
+
+def _forget(c, rel: str) -> None:
+    """Delete a doc and its sidecar; its points stay behind."""
+    c.sidecar(rel).unlink()
+    (c.repo / rel).unlink()
+
+
+class TestPendingEmbed:
+    def test_status_counts_it_and_embed_clears_it(self, corpus):
+        from carta.scanner.scanner import check_embed_induction_needed
+        from carta.status import _gather_corpus
+        _write(corpus.repo / "docs/reference/motor.md", "# Motor\n\nThree phase.\n")
+        corpus.embed()
+        corpus.edit("docs/valve.md", status="pending_embed")
+        counts = _gather_corpus(corpus.repo)
+        assert (counts["pending"], counts["other"]) == (1, 0)
+        assert corpus.embed()["embedded"] == 1
+        assert corpus.data("docs/valve.md")["status"] == "embedded"
+        assert check_embed_induction_needed(corpus.repo, corpus.cfg) == []
+
+    @pytest.mark.parametrize("status", ["embed_failed", "partial"])
+    def test_unfinished_files_count_as_pending(self, corpus, status):
+        from carta.status import _gather_corpus
+        corpus.edit("docs/valve.md", status=status)
+        assert _gather_corpus(corpus.repo)["pending"] == 1
+
+    def test_unknown_status_is_not_all_done(self, corpus):
+        from carta.status import format_other, gather_project_status
+        corpus.edit("docs/valve.md", status="dropped")
+        snap = gather_project_status(corpus.repo, name="acme", qdrant_url="http://unused")
+        line = format_other(snap, color=False)
+        assert "1 other" in line and "all done" not in line
+
+
+class TestRepairClearsMismatches:
+    def test_missing_source(self, corpus):
+        """The purge left the sidecar's chunk_count, so the mismatch never cleared."""
+        text = (corpus.repo / "docs/pump.md").read_text()
+        (corpus.repo / "docs/pump.md").unlink()
+        corpus.edit("docs/pump.md", chunk_count=99)
+        assert "docs/pump.md" in _scan(corpus)["count_mismatches"]
+        assert _repair(corpus)["purged_only"] == 1
+        assert _scan(corpus)["count_mismatches"] == {}
+        assert corpus.points("docs/pump.md") == 0
+        # The file comes back (another branch): plain embed indexes it again.
+        _write(corpus.repo / "docs/pump.md", text)
+        corpus.embed()
+        assert corpus.points("docs/pump.md") == corpus.data("docs/pump.md")["chunk_count"] > 0
+
+    def test_missing_note_is_purged_from_the_notes_collection(self, corpus):
+        rel = "docs/quirks/gauge.md"
+        (corpus.repo / rel).unlink()
+        corpus.edit(rel, chunk_count=99)
+        _repair(corpus)
+        assert corpus.points(rel, "notes") == 0 and _scan(corpus)["count_mismatches"] == {}
+
+    @pytest.fixture
+    def drawing(self, corpus):
+        import fitz
+        from qdrant_client.models import Distance, VectorParams
+        pdf = corpus.repo / "docs/drawing.pdf"
+        doc = fitz.open()
+        for i in range(3):
+            doc.new_page().insert_text((72, 72), f"Sheet {i}: the pump runs at rated flow. " * 3)
+        doc.save(str(pdf))
+        doc.close()
+        corpus.embed()
+        corpus.edit("docs/drawing.pdf", visual_pending=[], visual_done=[])  # record lost
+        corpus.client.create_collection(
+            "acme_visual", vectors_config=VectorParams(size=2, distance=Distance.COSINE))
+
+        def plant(*pages):
+            from qdrant_client.models import PointStruct
+            corpus.client.upsert("acme_visual", points=[
+                PointStruct(id=i + 1, vector=[1.0, 0.0], payload={
+                    "file_path": "docs/drawing.pdf", **({"page_num": p} if p else {})})
+                for i, p in enumerate(pages)])
+            assert "docs/drawing.pdf" in _scan(corpus)["visual_count_mismatches"]
+        return plant
+
+    def test_visual_points_with_no_recorded_pages_are_requeued(self, corpus, drawing):
+        drawing(2, 7)   # page 7 no longer exists: draining it could only fail
+        assert _repair(corpus)["visual_requeued"] == 1
+        assert corpus.data("docs/drawing.pdf")["visual_pending"] == [2]
+        assert corpus.points("docs/drawing.pdf", "visual") == 2   # the drain sweeps, not this
+
+    def test_visual_points_without_page_numbers_requeue_every_page(self, corpus, drawing):
+        drawing(None)
+        assert _repair(corpus)["visual_requeued"] == 1
+        assert corpus.data("docs/drawing.pdf")["visual_pending"] == [1, 2, 3]
+
+    def test_visual_points_only_for_pages_past_the_end_are_removed(self, corpus, drawing):
+        drawing(7)
+        assert _repair(corpus)["visual_purged"] == 1
+        assert _scan(corpus)["visual_count_mismatches"] == {}
+
+    def test_unreadable_source_is_reported_not_guessed(self, corpus, drawing, capsys):
+        drawing(None)
+        (corpus.repo / "docs/drawing.pdf").write_text("not a pdf")
+        _repair(corpus)
+        assert "docs/drawing.pdf" in capsys.readouterr().out
+        assert corpus.points("docs/drawing.pdf", "visual") == 1
+
+
+class TestOrphanedTextPoints:
+    def test_only_the_explicit_purge_removes_them(self, corpus):
+        from carta.cli import _doctor_sidecar_hygiene
+        n = corpus.points("docs/pump.md")
+        for rel in ("docs/pump.md", "docs/quirks/gauge.md"):
+            _forget(corpus, rel)
+        expected = {"docs/pump.md": {"acme_doc": n}, "docs/quirks/gauge.md": {"acme_notes": 1}}
+        corpus.embed()
+        _doctor_sidecar_hygiene(corpus.repo, fix=True, quiet=True)
+        _repair(corpus)
+        assert _scan(corpus)["orphaned_text_files"] == expected
+        assert corpus.categories() == {"orphaned_chunks": 2}
+
+        asked = []
+        assert _purge(corpus, lambda f, p: asked.append((f, p)))["points"] == 0
+        assert asked == [(2, n + 1)] and corpus.points("docs/pump.md") == n
+
+        assert _purge(corpus) == {"files": 2, "points": n + 1, "failed": 0}
+        assert _scan(corpus)["orphaned_text_files"] == {} and corpus.audit()["issues"] == []
+        assert corpus.points("docs/valve.md") == 1
+
+    def test_repair_leaves_one_that_also_has_an_empty_chunk(self, corpus):
+        pts, _ = corpus.client.scroll("acme_doc", limit=1000)
+        pid = next(p.id for p in pts if p.payload["file_path"] == "docs/pump.md")
+        corpus.client.set_payload("acme_doc", {"text": ""}, points=[pid])
+        n = corpus.points("docs/pump.md")
+        assert "docs/pump.md" in _scan(corpus)["partial_empty_files"]
+        _forget(corpus, "docs/pump.md")
+        _repair(corpus)
+        assert corpus.points("docs/pump.md") == n
+
+    def test_a_sidecar_or_a_source_is_enough_to_keep_them(self, corpus):
+        corpus.sidecar("docs/pump.md").unlink()
+        (corpus.repo / "docs/valve.md").unlink()
+        corpus.sidecar("docs/quirks/gauge.md").write_text("a: [unclosed")
+        (corpus.repo / "docs/quirks/gauge.md").unlink()
+        assert _scan(corpus)["orphaned_text_files"] == {}
+        assert _purge(corpus)["points"] == 0
+
+    def test_companion_points_are_not_orphans(self, with_companion):
+        c = with_companion
+        c.sidecar(COMPANION).unlink()     # what doctor --fix used to do
+        assert c.points(COMPANION) == 1
+        assert _scan(c)["orphaned_text_files"] == {}
+
+    def _assert_left_alone(self, c, rel):
+        n = c.points(rel)
+        report = _scan(c)
+        assert report["orphaned_text_files"] == {} and report["affected_files"] == []
+        assert report["other_checkout_files"] == {rel: {"acme_doc": n}}
+        _repair(c)
+        assert _purge(c)["points"] == 0 and c.points(rel) == n > 0
+        audit = c.audit()
+        assert audit["issues"] == [] and audit["summary"]["other_checkout_files"] == 1
+
+    def test_doc_of_another_worktree_is_left_alone(self, corpus, tmp_path):
+        """Worktrees share the collection: a doc that exists only on another branch
+        has points here but neither source nor sidecar."""
+        import subprocess
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(corpus.repo), *args], check=True,
+                           capture_output=True)
+        git("init", "-q")
+        git("add", "docs")
+        git("commit", "-qm", "docs")
+        git("worktree", "add", "-q", str(tmp_path / "wt"), "-b", "feature-x")
+        _forget(corpus, "docs/pump.md")
+        self._assert_left_alone(corpus, "docs/pump.md")
+
+    def test_doc_of_a_registered_clone_is_left_alone(self, corpus, tmp_path):
+        from carta.registry import register_project
+        clone = tmp_path / "clone"
+        _write(clone / ".carta/config.yaml", "project_name: acme\n")
+        _write(clone / "docs/pump.md", "# Pump\n")
+        register_project(clone, "acme", "http://unused")
+        _forget(corpus, "docs/pump.md")
+        self._assert_left_alone(corpus, "docs/pump.md")
+
+    def test_unlistable_worktrees_mean_no_purge(self, corpus):
+        """A git checkout whose worktrees cannot be listed: unsure, so leave them."""
+        _write(corpus.repo / ".git", "gitdir: /nonexistent\n")
+        _forget(corpus, "docs/pump.md")
+        self._assert_left_alone(corpus, "docs/pump.md")
+
+    def test_visual_points_of_another_checkout_survive_repair(self, corpus, tmp_path):
+        from qdrant_client.models import Distance, PointStruct, VectorParams
+        from carta.registry import register_project
+        clone = tmp_path / "clone"
+        _write(clone / ".carta/config.yaml", "project_name: acme\n")
+        _write(clone / "docs/b.pdf", "%PDF")
+        register_project(clone, "acme", "http://unused")
+        corpus.client.create_collection(
+            "acme_visual", vectors_config=VectorParams(size=2, distance=Distance.COSINE))
+        corpus.client.upsert("acme_visual", points=[
+            PointStruct(id=1, vector=[1.0, 0.0], payload={"file_path": rel, "page_num": 1})
+            if i == 0 else
+            PointStruct(id=2, vector=[1.0, 0.0], payload={"file_path": rel, "page_num": 1})
+            for i, rel in enumerate(["docs/b.pdf", "docs/gone.pdf"])])
+        assert _scan(corpus)["orphaned_visual_files"] == ["docs/gone.pdf"]
+        _repair(corpus)
+        assert corpus.points("docs/b.pdf", "visual") == 1
+        assert corpus.points("docs/gone.pdf", "visual") == 0
+
+
+def test_doctor_reports_orphans_with_the_command_that_clears_them(
+        corpus, monkeypatch, capsys):
+    import carta.cli as cli
+    from unittest.mock import MagicMock
+    from carta.config import DEFAULTS, _deep_merge
+    n = corpus.points("docs/pump.md")
+    _forget(corpus, "docs/pump.md")
+    checker = MagicMock()
+    checker.return_value.run.return_value = MagicMock(
+        fixable_failures=[], can_proceed=lambda: True)
+    monkeypatch.setattr("carta.install.preflight.PreflightChecker", checker)
+    monkeypatch.setattr(cli, "find_config", lambda *a: corpus.repo / ".carta/config.yaml")
+    monkeypatch.setattr("carta.config.load_config",
+                        lambda p: _deep_merge(DEFAULTS, corpus.cfg))
+    monkeypatch.setattr("carta.embed.integrity.make_client", lambda **kw: corpus.client)
+    with pytest.raises(SystemExit):
+        cli.cmd_doctor(cli.build_parser().parse_args(["doctor", "--fix", "--yes", "--no-probe"]))
+    out = capsys.readouterr().out
+    assert f"1 deleted file(s) still searchable ({n} text point(s)" in out
+    assert "docs/pump.md" in out and "carta embed --purge-orphans" in out
+    assert corpus.points("docs/pump.md") == n
+
+
+class TestPurgeOrphansCommand:
+    @pytest.fixture
+    def run(self, corpus, monkeypatch, capsys):
+        import carta.cli as cli
+        from carta.config import DEFAULTS, _deep_merge
+        monkeypatch.setattr(cli, "find_config", lambda *a: corpus.repo / ".carta/config.yaml")
+        monkeypatch.setattr("carta.config.load_config",
+                            lambda p: _deep_merge(DEFAULTS, corpus.cfg))
+        monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
+        monkeypatch.setattr("signal.signal", lambda *a: None)
+
+        def _run(*argv):
+            args = cli.build_parser().parse_args(["embed", *argv])
+            with pytest.raises(SystemExit) as e:
+                cli.cmd_embed(args)
+            (corpus.repo / ".carta/embed.lock").unlink(missing_ok=True)
+            return e.value.code, capsys.readouterr().out
+        return _run
+
+    def test_lists_and_refuses_without_a_terminal_or_yes(self, corpus, run):
+        _forget(corpus, "docs/pump.md")
+        code, out = run("--purge-orphans")
+        assert code == 1 and "docs/pump.md" in out and "--yes" in out
+        assert corpus.points("docs/pump.md") > 0
+
+    def test_yes_purges(self, corpus, run):
+        _forget(corpus, "docs/pump.md")
+        code, out = run("--purge-orphans", "--yes")
+        assert code == 0 and "docs/pump.md" in out
+        assert corpus.points("docs/pump.md") == 0
+        assert run("--purge-orphans", "--yes")[0] == 0

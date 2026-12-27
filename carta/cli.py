@@ -183,6 +183,27 @@ def cmd_embed(args):
         _notify_if_update(cfg_path, cfg)
         sys.exit(1 if summary["failed"] else 0)
 
+    # --purge-orphans: delete the points of deleted documents (#221), after asking.
+    if getattr(args, "purge_orphans", False) is True:
+        from carta.embed.repair import purge_orphaned_points
+
+        def _confirm_purge(n_files: int, n_points: int) -> bool:
+            if args.yes:
+                return True
+            if not sys.stdin.isatty():
+                print("Nothing deleted: re-run with --yes to purge them.")
+                return False
+            print("A checkout on another machine that shares this Qdrant may still have them.")
+            return input(f"Delete {n_points} point(s) of {n_files} file(s)? [y/N] "
+                         ).strip().lower() in ("y", "yes")
+
+        asked = []
+        summary = purge_orphaned_points(
+            cfg_path.parent.parent, cfg,
+            confirm=lambda f, p: asked.append(_confirm_purge(f, p)) or asked[-1])
+        _notify_if_update(cfg_path, cfg)
+        sys.exit(1 if summary["failed"] or asked == [False] else 0)
+
     # --visual: slow pass-2 drainer — OCR text + ColPali per pending page, then exit.
     # `is True` (not `if args.visual`) — rejects truthy MagicMocks in tests.
     if getattr(args, "visual", False) is True:
@@ -638,7 +659,7 @@ def _doctor_sidecar_hygiene(repo_root: Path, fix: bool, quiet: bool) -> dict:
     branch); the visual drain skips them. Dry unless ``fix``: then all of them
     are MOVED to ``.carta/quarantine/<timestamp>/`` keeping their paths, never
     deleted. Qdrant points are not touched (`carta embed --repair` purges
-    orphaned ``_visual`` points). Returns the ``sidecar_hygiene`` JSON field.
+    orphaned ``_visual`` points, `carta embed --purge-orphans` text ones). Returns the ``sidecar_hygiene`` JSON field.
     """
     from carta.embed.induct import iter_canonical_sidecars
     from carta.embed.sidecar_walk import find_junk_sidecars, quarantine_sidecars
@@ -679,7 +700,8 @@ def _doctor_sidecar_hygiene(repo_root: Path, fix: bool, quiet: bool) -> dict:
                 print("  ✅ no orphan sidecars")
             else:
                 print(f"  ⚠️  {len(orphans)} orphan sidecar(s) — the source file is missing "
-                      f"(the visual drain skips them; their Qdrant points are left in place)")
+                      f"(the visual drain skips them; their Qdrant points are left in place "
+                      f"— once quarantined, `carta embed --purge-orphans` deletes them)")
                 for o in out["orphan_samples"]:
                     print(f"       {o['source']}  ({o['sidecar']})")
                 if len(orphans) > len(out["orphan_samples"]):
@@ -917,9 +939,10 @@ def cmd_doctor(args):
                 stale_enr = report.get("stale_enrichments", [])
                 orphan_enr = report.get("orphaned_enrichments", [])
                 changed = report.get("changed_since_embed", [])
+                orphan_text = report.get("orphaned_text_files", {})
                 if (not report["affected_files"] and not report["stuck_stale"]
                         and not visual_mm and not orphan_vis and not stale_enr
-                        and not orphan_enr and not changed):
+                        and not orphan_enr and not changed and not orphan_text):
                     print("  ✅ no issues found")
                 else:
                     for slug, files in report["slug_collisions"].items():
@@ -968,6 +991,15 @@ def cmd_doctor(args):
                             "  → source is missing/renamed — relocate the source "
                             "or re-point the enrichment doc (not `--repair`)"
                         )
+                    if orphan_text:
+                        n_pts = sum(sum(c.values()) for c in orphan_text.values())
+                        print(f"  ⚠️  {len(orphan_text)} deleted file(s) still searchable "
+                              f"({n_pts} text point(s), no source and no sidecar):")
+                        for fp in list(orphan_text)[:10]:
+                            print(f"       {fp}")
+                        if len(orphan_text) > 10:
+                            print(f"       … and {len(orphan_text) - 10} more")
+                        print("  → run `carta embed --purge-orphans` to review and delete them")
                     if changed:
                         print(f"  ⚠️  {len(changed)} file(s) changed since they were "
                               f"embedded — the index holds an older version:")
@@ -977,6 +1009,11 @@ def cmd_doctor(args):
                             print(f"       … and {len(changed) - 10} more")
                         print("  → run `carta embed` to re-embed them")
                 # Informational, not failures: printed whatever the verdict above.
+                elsewhere = report.get("other_checkout_files", {})
+                if elsewhere:
+                    print(f"  ℹ️  {len(elsewhere)} file(s) with points are missing here but present "
+                          f"in another checkout of this project (or its worktrees could not "
+                          f"be listed); left alone")
                 unhashed = report.get("unhashed_sidecars", [])
                 if unhashed:
                     print(
@@ -1051,6 +1088,8 @@ def cmd_audit(args):
 
         # Print summary
         summary = result["summary"]
+        if summary.get("error"):
+            print(f"Error: {summary['error']}", file=sys.stderr)
         print(f"\nAudit complete: {summary['total_issues']} issues found")
         if summary["total_issues"] > 0:
             for cat, count in summary["by_category"].items():
@@ -1966,6 +2005,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Detect and repair corpus-integrity issues (point-ID collisions, "
              "empty chunks, count mismatches), then exit.",
     )
+    embed_p.add_argument(
+        "--purge-orphans",
+        action="store_true",
+        help="List the text points of deleted documents (no source and no sidecar, "
+             "here or in another checkout on this machine), ask, delete them, then exit.",
+    )
+    embed_p.add_argument("--yes", "-y", action="store_true",
+                         help="With --purge-orphans: delete without asking.")
 
     audit_p = sub.add_parser(
         "audit",

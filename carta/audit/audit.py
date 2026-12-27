@@ -25,9 +25,10 @@ import yaml
 
 from carta.config import collection_for_doc_type, collection_name
 from carta.embed.discovery import _iter_inductable_files
-from carta.embed.induct import iter_canonical_sidecars, sidecar_path as sidecar_path_for
+from carta.embed.induct import iter_canonical_sidecars
 from carta.embed.lifecycle import compute_file_hash
 from carta.scanner.scanner import is_excluded
+from carta.embed.orphans import has_sidecar, split_missing
 from carta.embed.sidecar_walk import iter_sidecar_files
 from carta.embed.visual_queue import VISUAL_TEXT_CHUNKS_KEY
 from carta.qdrant import make_client
@@ -108,17 +109,18 @@ def _build_qdrant_chunk_index(client: QdrantClient, *collections: str) -> dict:
     return index
 
 
-def _has_sidecar(repo_root: Path, rel: str) -> bool:
-    """Whether a sidecar file exists for ``rel``, including ones the registry leaves
-    out (excluded source, unreadable YAML)."""
-    try:
-        return sidecar_path_for(repo_root / rel, repo_root).exists()
-    except ValueError:  # a path outside the repo has no sidecar here
-        return False
+def _without_sidecar(repo_root: Path, sidecar_registry: dict, qdrant_index: dict) -> list[str]:
+    """Indexed files with no sidecar — counting the ones the registry leaves out
+    (excluded source, unreadable YAML) as having one."""
+    return [rel for rel in qdrant_index
+            if rel not in sidecar_registry and not has_sidecar(repo_root, rel)]
 
 
 def detect_orphaned_chunks(client: QdrantClient, cfg: dict, sidecar_registry: dict, qdrant_index: dict, repo_root: Path) -> list[dict]:
-    """Detect chunks in Qdrant with no matching sidecar on disk.
+    """Detect chunks in Qdrant with neither a sidecar nor a source on disk.
+
+    Files another checkout of this project has are not orphans (#221); run_audit
+    counts them in ``summary.other_checkout_files``.
 
     Args:
         client: Qdrant client (for fetching chunk text if needed)
@@ -131,14 +133,13 @@ def detect_orphaned_chunks(client: QdrantClient, cfg: dict, sidecar_registry: di
     """
     issues = []
 
-    for rel, chunks in qdrant_index.items():
-        if rel in sidecar_registry or _has_sidecar(repo_root, rel):
-            continue
-        # A missing sidecar whose SOURCE still exists on disk is recoverable by
-        # re-embedding — detect_missing_sidecars owns that case. "Orphaned" is
-        # reserved for chunks with no live source file (deleted source; purge).
-        if (repo_root / rel).exists():
-            continue
+    # A missing sidecar whose SOURCE still exists on disk is recoverable by
+    # re-embedding — detect_missing_sidecars owns that case. "Orphaned" is
+    # reserved for chunks with no live source file (deleted source; purge).
+    gone, _elsewhere = split_missing(
+        repo_root, cfg, _without_sidecar(repo_root, sidecar_registry, qdrant_index))
+    for rel in sorted(gone):
+        chunks = qdrant_index[rel]
 
         # Orphaned: chunks exist but no sidecar and no live source file
         chunk_ids = [c["id"] for c in chunks]
@@ -154,6 +155,7 @@ def detect_orphaned_chunks(client: QdrantClient, cfg: dict, sidecar_registry: di
             "chunk_ids": chunk_ids,
             "chunk_count": len(chunks),
             "first_chunk_text": first_text,
+            "fix": "carta embed --purge-orphans",
             "metadata": {
                 "doc_type": chunks[0].get("payload", {}).get("doc_type", "unknown") if chunks else "unknown",
                 "collection": chunks[0].get("collection") if chunks else None,
@@ -180,7 +182,7 @@ def detect_missing_sidecars(repo_root: Path, cfg: dict, sidecar_registry: dict, 
     issues = []
 
     for file_path, chunks in qdrant_index.items():
-        if file_path in sidecar_registry or _has_sidecar(repo_root, file_path):
+        if file_path in sidecar_registry or has_sidecar(repo_root, file_path):
             continue
         # Only a "missing sidecar" if the SOURCE still exists (re-embeddable).
         # Chunks with no live source are orphaned — detect_orphaned_chunks owns them.
@@ -509,6 +511,9 @@ def run_audit(cfg: dict, repo_root: Path, verbose: bool = False) -> dict:
     all_issues.extend(detect_qdrant_sidecar_mismatches(client, cfg, sidecar_registry, qdrant_index))
     all_issues.extend(detect_missing_source_sidecars(repo_root, cfg, sidecar_registry))
 
+    _gone, elsewhere = split_missing(
+        repo_root, cfg, _without_sidecar(repo_root, sidecar_registry, qdrant_index))
+
     # Tally by category
     by_category = {}
     for issue in all_issues:
@@ -524,6 +529,7 @@ def run_audit(cfg: dict, repo_root: Path, verbose: bool = False) -> dict:
             "project_name": cfg.get("project_name", "unknown"),
             "collection_scanned": collections[0],
             "collections_scanned": collections,
+            "other_checkout_files": len(elsewhere),
         },
         "issues": all_issues
     }

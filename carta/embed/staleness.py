@@ -20,8 +20,7 @@ Kinds:
     can be backfilled without re-embedding.
 
 Only sidecars whose status says the file is in the index are classified
-(``INDEXED_STATUSES``). Re-pickable ones (``pending`` / ``embed_failed`` /
-``partial``) are left to pending discovery, which already re-embeds them; any
+(``INDEXED_STATUSES``). Re-pickable ones (``REPICKABLE_STATUSES``) are left to pending discovery, which already re-embeds them; any
 other status (a hand-set ``dropped``, say) is not ours to resurrect.
 
 Stdlib + PyYAML only (via induct/lifecycle): `carta status` imports this, and
@@ -39,8 +38,10 @@ from carta.embed.induct import iter_canonical_sidecars
 from carta.embed.lifecycle import compute_file_hash
 
 # Sidecar statuses that mean "not finished — retry me". Shared by batch
-# discovery and the single-file fast-path guard so the two surfaces agree.
-REPICKABLE_STATUSES = frozenset({"pending", "embed_failed", "partial"})
+# discovery, the single-file fast-path guard, `carta status` and the scanner so
+# they agree. Carta never writes "pending_embed", but sidecars carrying it exist
+# (written by hand or by a script) and nothing else would ever clear it (#221).
+REPICKABLE_STATUSES = frozenset({"pending", "pending_embed", "embed_failed", "partial"})
 
 # Statuses meaning "this file's content is (meant to be) in the index".
 # "stale" and "done" are legacy values still found in older sidecars.
