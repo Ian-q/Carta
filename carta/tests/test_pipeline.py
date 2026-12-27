@@ -1424,8 +1424,8 @@ class TestRenderPageImages:
         pdf = tmp_path / "imu.pdf"; pdf.write_bytes(b"%PDF-1.4 fake")
         cache = tmp_path / ".carta" / "visual_cache" / "imu"
         cache.mkdir(parents=True)
-        (cache / "page_0007.png").write_bytes(b"CACHEDPNG")
-        assert render_page_png(pdf, 7, tmp_path) == b"CACHEDPNG"
+        (cache / "page_0007.png").write_bytes(b"\x89PNG\r\n\x1a\nCACHED")
+        assert render_page_png(pdf, 7, tmp_path) == b"\x89PNG\r\n\x1a\nCACHED"
 
     def test_real_render_and_out_of_range(self, tmp_path):
         import fitz

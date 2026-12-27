@@ -467,3 +467,128 @@ def test_transcripts_are_listed_only_inside(repo):
     assert len(check_embed_transcript_unprocessed(repo, dict(CFG))) == 1
     cfg = {**CFG, "embed": {"audio_path": "../outside"}}
     assert check_embed_transcript_unprocessed(repo, cfg) == []
+
+
+# --- every reader, on a repository full of links -------------------------------------
+
+_opened: list | None = None
+
+
+def _audit(event, args):
+    if (_opened is not None and event == "open" and isinstance(args[0], (str, bytes))
+            and args[2] & os.O_ACCMODE == os.O_RDONLY):
+        _opened.append(os.path.realpath(os.fsdecode(args[0])))
+
+
+sys.addaudithook(_audit)
+
+
+@pytest.fixture
+def linked_repo(repo, monkeypatch):
+    """Links to outside files wherever Carta looks for documents, and a sidecar naming one."""
+    global _opened
+    out = repo.parent / "outside"
+    text = f"---\nid: x\nlast_reviewed: 2020-01-01\n---\n# X\n\n{SECRET}\n"
+    for folder in ("docs", "docs/reference", "docs/audio/inputs", "docs/audio/transcripts", "."):
+        (repo / folder).mkdir(parents=True, exist_ok=True)
+        for ext in ("md", "pdf", "csv", "xlsx", "txt", "mp3"):
+            (out / f"f.{ext}").write_text(text)
+            (repo / folder / f"link.{ext}").symlink_to(out / f"f.{ext}")
+    (repo / "docs" / "dir").symlink_to(out)
+    side = repo / ".carta" / "sidecars" / "docs"
+    side.mkdir(parents=True)
+    for name in ("link.md", "link.pdf"):
+        (side / f"{name}.embed-meta.yaml").write_text(yaml.safe_dump({
+            "slug": "link", "status": "embedded", "current_path": f"docs/{name}",
+            "file_mtime": 1.0, "file_hash": "0", "chunk_count": 1, "visual_pending": [1]}))
+    _opened = []
+    yield repo
+    _opened = None
+
+
+def _outside_reads(repo):
+    out = os.path.realpath(repo.parent / "outside")
+    return [p for p in _opened if p.startswith(out + os.sep)]
+
+
+def test_scan_neither_reads_nor_sends_linked_files(linked_repo, monkeypatch):
+    from carta.scanner import scanner
+    sent = []
+    monkeypatch.setattr(scanner, "QdrantClient", lambda **k: MagicMock())
+    monkeypatch.setattr(scanner, "get_embedding", lambda text, **k: sent.append(text) or [0.0])
+    result = scanner.run_scan(linked_repo, dict(CFG))
+    assert result["stats"]["docs_scanned"] == 1
+    assert "inside-text" in "".join(sent) and SECRET not in "".join(sent)
+    assert _outside_reads(linked_repo) == []
+
+
+def test_graph_audit_and_embed_do_not_read_linked_files(linked_repo, no_index):
+    from carta.audit import audit
+    from carta.embed.orchestrator import run_embed
+    from carta.search.graph import build_doc_index, build_related_graph
+    root = linked_repo
+    assert "x" not in build_doc_index(root)
+    assert "docs/link.md" not in build_related_graph(root, use_cache=False)
+    registry = audit._build_sidecar_registry(root, dict(CFG))
+    audit.detect_stale_sidecars(root, dict(CFG), registry)
+    audit.detect_disconnected_files(root, dict(CFG), registry, {})
+    run_embed(root, dict(CFG))
+    assert _outside_reads(root) == []
+    assert SECRET not in "".join(no_index)
+
+
+def test_the_graph_keeps_excluded_docs_and_in_repo_links(repo):
+    from carta.search.graph import build_doc_index
+    _config(repo, excluded_paths=["docs/old/"])
+    (repo / "docs" / "old").mkdir()
+    (repo / "docs" / "old" / "past.md").write_text("# Past\n")
+    (repo / "docs" / "alias.md").symlink_to("ok.md")
+    index = build_doc_index(repo)
+    assert index["past"] == "docs/old/past.md" and index["alias"] == "docs/alias.md"
+
+
+def test_related_entries_resolve_only_inside(repo):
+    from carta.search.graph import resolve_entry
+    assert resolve_entry("docs/ok.md", {}, repo) == "docs/ok.md"
+    assert resolve_entry(str(repo.parent / "outside" / "x.md"), {}, repo) is None
+
+
+@pytest.mark.parametrize("source", ["docs/link.pdf", "../outside/f.pdf", "ABS", "docs/dir/f.pdf"])
+def test_focus_gives_no_image_for_a_refused_source(repo, monkeypatch, source):
+    from carta.mcp import server
+    from carta.search import focus
+    fitz = pytest.importorskip("fitz")
+    doc = fitz.open()
+    doc.new_page()
+    out = repo.parent / "outside"
+    doc.save(str(out / "f.pdf"))
+    doc.save(str(repo / "docs" / "good.pdf"))
+    (repo / "docs" / "link.pdf").symlink_to(out / "f.pdf")
+    (repo / "docs" / "dir").symlink_to(out)
+    monkeypatch.setattr(focus, "make_client", lambda **k: MagicMock())
+    monkeypatch.setattr(focus, "_embed_query_or_raise", lambda *a: [0.0])
+    monkeypatch.setattr(focus, "collection_is_hybrid", lambda *a: False)
+    monkeypatch.setattr(focus, "_rrf_merge_collections", lambda *a, **k: [
+        {"type": "visual", "page": 1, "score": 1.0, "source": "s", "excerpt": "",
+         "section_heading": ""}])
+    monkeypatch.setattr(server, "_load_cfg", lambda: dict(CFG))
+    rendered = []
+    real = fitz.open
+    monkeypatch.setattr(fitz, "open", lambda *a, **k: rendered.append(a) or real(*a, **k))
+    source = str(out / "f.pdf") if source == "ABS" else source
+    assert "image_b64" not in focus.run_focus(source, dict(CFG), query="q")[0]
+    assert "image_b64" not in server.carta_focus(source, "q")[0]
+    assert rendered == []
+    assert server.carta_focus("docs/good.pdf", "q")[0]["image_b64"]
+
+
+def test_export_leaves_links_behind(repo):
+    from carta.share import _copy_state_tree
+    side = repo / ".carta" / "sidecars"
+    side.mkdir()
+    (side / "a.md.embed-meta.yaml").write_text("slug: a\n")
+    (side / "b.md.embed-meta.yaml").symlink_to(repo.parent / "outside" / "x.md")
+    (side / "c").symlink_to(repo.parent / "outside")
+    dest = repo.parent / "staging"
+    _copy_state_tree(side, dest)
+    assert [p.name for p in dest.rglob("*")] == ["a.md.embed-meta.yaml"]

@@ -301,13 +301,13 @@ def run_export(cfg: dict, carta_dir: Path, *, output_path=None,
         sidecars_src = carta_dir / "sidecars"
         if sidecars_src.exists():
             # Nested worktree copies and junk-name sidecars stay behind.
-            shutil.copytree(sidecars_src, staging / "sidecars",
-                            ignore=_ignore_junk_sidecars(sidecars_src))
+            _copy_state_tree(sidecars_src, staging / "sidecars",
+                             _ignore_junk_sidecars(sidecars_src))
         # Spreadsheet companion notes: chunk payloads carry a companion_path into
         # .carta/companions/, so ship them too or the receiver's paths dangle (#99).
         companions_src = carta_dir / "companions"
         if companions_src.exists():
-            shutil.copytree(companions_src, staging / "companions")
+            _copy_state_tree(companions_src, staging / "companions")
 
         manifest = _build_manifest(
             project_name=project_name,
@@ -558,6 +558,15 @@ def _check_destination(carta_dir: Path) -> None:
     config = carta_dir / "config.yaml"
     if config.is_symlink() and not config.exists():
         raise RuntimeError(f"{config} is a broken symlink. Remove it before importing.")
+
+
+def _copy_state_tree(src: Path, dest: Path, ignore=None) -> None:
+    """Copy a folder of ``.carta`` into a bundle without the symlinks in it: a bundle is
+    shared, and a link could bring in any file of this machine."""
+    def skip(directory, names):
+        links = {n for n in names if (Path(directory) / n).is_symlink()}
+        return links | (ignore(directory, names) if ignore else set())
+    shutil.copytree(src, dest, ignore=skip)
 
 
 def _ignore_junk_sidecars(root: Path):

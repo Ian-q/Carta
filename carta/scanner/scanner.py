@@ -805,6 +805,7 @@ def check_embed_lfs_not_pulled(repo_root: Path, cfg: dict = None) -> list:
     """Flag embeddable files that are Git LFS pointers (content not pulled)."""
     issues = []
     scan_dirs = _get_embed_scan_dirs(cfg or {})
+    guard = SourceGuard(repo_root, cfg)
     for scan_dir in scan_dirs:
         dir_path = repo_root / scan_dir
         if not dir_path.exists():
@@ -813,6 +814,8 @@ def check_embed_lfs_not_pulled(repo_root: Path, cfg: dict = None) -> list:
             if f.suffix.lower() not in _EMBED_EXTENSIONS:
                 continue
             if f.name.startswith("."):
+                continue
+            if guard.problem(f) is not None:
                 continue
             try:
                 head = f.read_bytes()[:128]
@@ -959,8 +962,11 @@ def run_scan(
         print(f"Warning: docs not scanned: {docs_problem}. Fix docs_root in "
               f".carta/config.yaml.", file=sys.stderr, flush=True)
     elif docs_root.exists():
+        # Their text is sent to the embedding server (_query_related), so each file is
+        # checked: a link may lead outside the repository.
+        guard = SourceGuard(repo_root, cfg)
         for p in docs_root.rglob("*.md"):
-            if not is_excluded(p, cfg, repo_root):
+            if not is_excluded(p, cfg, repo_root) and guard.problem(p) is None:
                 tracked_docs.append(p)
 
     # Parse frontmatter for all tracked docs
