@@ -581,3 +581,143 @@ def test_docs_root_may_be_the_repo_or_a_folder_in_home(repo, monkeypatch):
     assert containment.docs_root_problem(repo, "manual") is None
     monkeypatch.setenv("HOME", str(repo))  # a repository that is the home directory
     assert containment.docs_root_problem(repo, ".") is None
+
+
+# --- exclusions apply to the path itself --------------------------------------
+
+@pytest.mark.parametrize("status", ["pending", "embedded"])
+def test_a_sidecar_cannot_name_an_excluded_file(repo, uploads, opened, capsys, status):
+    (repo / "private").mkdir()
+    (repo / "private" / "x.md").write_text(SECRET)
+    _sidecar(repo, "private/x.md", current_path="private/x.md", status=status,
+             file_hash="0" * 64)
+    assert orchestrator.run_embed(repo, dict(LINK_CFG))["embedded"] == 1
+    assert os.path.realpath(repo / "private" / "x.md") not in opened()
+    assert not [t for t in uploads if SECRET in t]
+    assert "excluded" in capsys.readouterr().err
+
+
+def test_only_the_command_line_may_embed_an_excluded_file(in_repo, uploads, monkeypatch, capsys):
+    from carta import cli
+    from carta.mcp import server
+    (in_repo / "private").mkdir()
+    (in_repo / "private" / "x.md").write_text("# P\n\nprivate-text\n")
+    config = in_repo / ".carta" / "config.yaml"
+    config.write_text(yaml.safe_dump(LINK_CFG))
+    with pytest.raises(containment.OutsideRepoError, match="excluded"):
+        orchestrator.run_embed_file("private/x.md", dict(LINK_CFG))
+    monkeypatch.setattr(server, "find_config", lambda: config)
+    assert server.carta_embed(scope="file", path="private/x.md")["error"] == "invalid_request"
+    assert uploads == []
+    monkeypatch.chdir(in_repo)
+    monkeypatch.setenv("CARTA_HOME", str(in_repo.parent / "home"))
+    monkeypatch.setattr(sys, "argv", ["carta", "embed", "private/x.md"])
+    try:
+        cli.main()
+    except SystemExit as e:
+        assert not e.code
+    assert any("private-text" in t for t in uploads), capsys.readouterr()
+
+
+def test_typed_does_not_cover_links_or_internal_files(repo, links):
+    guard = SourceGuard(repo, LINK_CFG)
+    assert guard.problem("private/x.md") and guard.problem("private/x.md", typed=True) is None
+    assert guard.problem("docs/settings.env", typed=True) is None
+    for path in [*links, ".git/config", ".carta/config.yaml", "../outside/x.md"]:
+        assert guard.problem(path, typed=True), path
+
+
+def test_a_companion_follows_the_exclusion_of_its_source(repo):
+    guard = SourceGuard(repo, {**CFG, "excluded_paths": [".carta/", "private/"]})
+    assert guard.problem(".carta/companions/docs/a.pdf.extraction.md") is None
+    assert guard.problem(".carta/companions/private/a.pdf.extraction.md")
+
+
+# --- one folder, several paths --------------------------------------------------
+
+def _case_variant(path):
+    """``path`` with its last part in the other letter case, where that is the same file."""
+    other = path.with_name(path.name.swapcase())
+    if not (other.exists() and os.path.samefile(other, path)):
+        pytest.skip("this filesystem tells letter case apart")
+    return other
+
+
+def _data_volume(path):
+    """``path`` below the macOS data volume, where that is the same file."""
+    other = Path("/System/Volumes/Data" + os.path.realpath(path))
+    if not (other.exists() and os.path.samefile(other, path)):
+        pytest.skip("no macOS data volume alias for this path")
+    return other
+
+
+ALIASES = pytest.mark.parametrize("alias", [_case_variant, _data_volume])
+
+
+@ALIASES
+@pytest.mark.parametrize("which", ["home", "above-home", "repo-parent"])
+def test_docs_root_breadth_sees_through_aliases(repo, uploads, opened, monkeypatch, alias, which):
+    home = repo.parent / "users" / "me"
+    home.mkdir(parents=True)
+    (home / "x.md").write_text(SECRET)
+    monkeypatch.setenv("HOME", str(home))
+    target = alias({"home": home, "above-home": home.parent, "repo-parent": repo.parent}[which])
+    (repo / "all").symlink_to(target)
+    cfg = {**CFG, "docs_root": "all"}
+    summary = orchestrator.run_embed(repo, cfg)
+    assert "too broad" in summary["errors"][0] and str(target) in summary["errors"][0]
+    assert uploads == [] and os.path.realpath(home / "x.md") not in opened()
+    # The other way round: the home directory is the one given by its alias.
+    monkeypatch.setenv("HOME", str(alias(home)))
+    (repo / "all").unlink()
+    (repo / "all").symlink_to(home)
+    assert containment.docs_root_problem(repo, "all")
+
+
+@pytest.mark.parametrize("target", ["/System/Volumes/Data", "/System/Volumes",
+                                    "/System/Volumes/Data/Users"])
+def test_docs_root_may_not_be_the_data_volume(repo, monkeypatch, target):
+    import pwd
+    home = pwd.getpwuid(os.getuid()).pw_dir  # the real one: it is below /Users
+    if not Path("/System/Volumes/Data" + home).exists() or not home.startswith("/Users/"):
+        pytest.skip("not macOS, or the home directory is elsewhere")
+    monkeypatch.setenv("HOME", home)
+    (repo / "all").symlink_to(target)
+    assert "too broad" in containment.docs_root_problem(repo, "all")
+
+
+@ALIASES
+def test_an_alias_of_a_repo_folder_is_that_folder(repo, links, alias):
+    # Reached as an outside path, .git is still this repository's .git.
+    (repo / "git").symlink_to(alias(repo / ".git"))
+    (repo / ".git" / "x.md").write_text(SECRET)
+    (repo / "docs" / "p.md").symlink_to(alias(repo / "private") / "x.md")
+    assert "git's" in SourceGuard(repo, {**CFG, "docs_root": "git"}).problem("git/x.md")
+    assert "excluded" in SourceGuard(repo, LINK_CFG).problem("docs/p.md")
+    (repo / "docs" / "same.md").symlink_to(alias(repo) / "docs" / "ok.md")
+    assert SourceGuard(repo, LINK_CFG).problem("docs/same.md") is None
+
+
+def test_an_excluded_folder_in_another_letter_case_is_excluded(repo, links):
+    _case_variant(repo / "private")
+    assert "excluded" in SourceGuard(repo, LINK_CFG).problem("PRIVATE/x.md")
+    # A folder that is really spelled that way is not the excluded one.
+    (repo / "docs" / "Private").mkdir()
+    (repo / "docs" / "Private" / "a.md").write_text("x")
+    assert SourceGuard(repo, LINK_CFG).problem("docs/Private/a.md") is None
+
+
+def test_what_cannot_be_checked_is_refused(repo, monkeypatch):
+    (repo / "manual").symlink_to(repo.parent / "outside")
+    (repo / "gone").symlink_to(repo.parent / "nowhere")
+    assert "does not exist" in containment.docs_root_problem(repo, "gone")
+    real = os.stat
+
+    def stat(path, *a, **k):
+        if "outside" in Path(os.fspath(path)).name:
+            raise PermissionError(13, "no")
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(containment.os, "stat", stat)
+    assert "cannot be checked" in containment.docs_root_problem(repo, "manual")
+    assert SourceGuard(repo, {**CFG, "docs_root": "manual"}).problem("manual/x.md")

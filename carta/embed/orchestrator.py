@@ -47,7 +47,8 @@ from carta.qdrant import make_client
 FILE_TIMEOUT_S = 300
 
 
-def run_embed_file(path: Path, cfg: dict, force: bool = False, verbose: bool = False, progress=None) -> dict:
+def run_embed_file(path: Path, cfg: dict, force: bool = False, verbose: bool = False,
+                   progress=None, *, typed: bool = False) -> dict:
     """Embed a single specified file. Returns status dict.
 
     Args:
@@ -55,6 +56,8 @@ def run_embed_file(path: Path, cfg: dict, force: bool = False, verbose: bool = F
         cfg: carta config dict.
         force: if True, re-embed even if file mtime is unchanged.
         verbose: if True, print progress to stdout.
+        typed: a person named this file on the command line, so it may be in
+            excluded_paths or of another type. Only the CLI sets it.
 
     Returns:
         {"status": "ok", "chunks": int} on success.
@@ -62,8 +65,7 @@ def run_embed_file(path: Path, cfg: dict, force: bool = False, verbose: bool = F
 
     Raises:
         FileNotFoundError: if path does not exist.
-        OutsideRepoError: if path is, or links to, a file outside the repository
-            (a symlinked docs_root folder counts as inside).
+        OutsideRepoError: if path is not a source of this repository (SourceGuard).
         RuntimeError: if Qdrant is unreachable.
     """
     # Resolve repo root from find_config
@@ -80,12 +82,12 @@ def run_embed_file(path: Path, cfg: dict, force: bool = False, verbose: bool = F
         named = repo_root / file_path
         file_path = named.resolve()
         if ".." not in named.relative_to(repo_root).parts:
-            why = guard.problem(named)  # before the link's name is lost
+            why = guard.problem(named, typed=typed)  # before the link's name is lost
         if not why and not file_path.is_relative_to(repo_root) and ".." not in Path(path).parts:
             # Below a symlinked docs folder: keep the name inside the repository.
             file_path = Path(os.path.abspath(named))
 
-    why = why or guard.problem(file_path)
+    why = why or guard.problem(file_path, typed=typed)
     if why:
         raise OutsideRepoError(f"Not embedded: {path}: {why}")
 

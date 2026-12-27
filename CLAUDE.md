@@ -320,8 +320,9 @@ committed, so read them through `carta/embed/induct.py::checked_sidecar` (`iter_
 and `discover_pending_files` already do) or check the path with
 `carta/embed/containment.py::SourceGuard`. A source must resolve inside the repo or inside the folder
 `docs_root` resolves to (a symlinked `docs/` works, unless it leads to the home directory or a folder
-containing it or the repo); a link's target must itself be a source (not in `.git`/`.carta`, not
-excluded, an embeddable type). Anything else is skipped with one warning. A file named after a sidecar
+containing it or the repo); it and a link's target must be sources (not in `.git`/`.carta`, not
+excluded, an embeddable type; only `carta embed <file>` on the command line may name an excluded one).
+Folders are compared by device and inode, never by path text. Anything else is skipped with one warning. A file named after a sidecar
 field or source path is written or deleted only after `inside_carta_dir`.
 
 Walk sidecars only through `carta/embed/sidecar_walk.py::iter_sidecar_files` — never

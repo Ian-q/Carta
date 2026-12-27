@@ -9,9 +9,7 @@ import yaml
 
 from carta.config import collection_name, collection_for_doc_type
 from carta.embed.containment import SourceGuard
-from carta.embed.filetypes import (
-    AUDIO_SUFFIXES, EMBEDDABLE_SUFFIXES, MARKDOWN_SUFFIXES, SPREADSHEET_SUFFIXES,
-)
+from carta.embed.filetypes import MARKDOWN_SUFFIXES, SPREADSHEET_SUFFIXES
 from carta.embed.sidecar_io import write_yaml_atomic
 from carta.embed.sidecar_walk import iter_sidecar_files
 
@@ -320,9 +318,6 @@ def checked_sidecar(guard: SourceGuard, data: dict) -> Optional[tuple[Path, dict
     """
     source = guard.source(data.get("current_path"))
     if source is None:
-        return None
-    if source.suffix.lower() not in EMBEDDABLE_SUFFIXES | AUDIO_SUFFIXES:
-        guard.warn(data["current_path"], "its source is not a file type Carta embeds")
         return None
     rel = source.relative_to(guard.repo_root)
     data = {**data, "current_path": str(rel)}
