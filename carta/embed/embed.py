@@ -6,7 +6,6 @@ import sys
 import time
 import uuid
 
-import requests
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance,
@@ -20,6 +19,7 @@ from qdrant_client.models import (
     VectorParams,
 )
 
+from carta import backend
 from carta.embed.cancel import check_cancel
 from carta.config import (collection_name, collection_for_doc_type, ingest_ollama_url,
                           ollama_keep_alive)
@@ -127,8 +127,8 @@ def get_embedding(
     """
     attempt_text = text
     for attempt in range(_OVERFLOW_MAX_ATTEMPTS):
-        resp = requests.post(
-            f"{ollama_url}/api/embeddings",
+        resp = backend.ollama(
+            "post", ollama_url, "/api/embeddings",
             json={"model": model, "prompt": f"{prefix}{attempt_text}", "keep_alive": ollama_keep_alive()},
             timeout=timeout,
         )

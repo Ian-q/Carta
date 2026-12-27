@@ -244,7 +244,7 @@ def test_read_sidecar_returns_none_on_invalid_yaml(tmp_path):
 # embed.py — get_embedding error path
 # ---------------------------------------------------------------------------
 
-@patch("carta.embed.embed.requests")
+@patch("carta.backend.requests")
 def test_get_embedding_raises_on_non_200(mock_requests):
     mock_resp = MagicMock()
     mock_resp.status_code = 500
@@ -254,7 +254,7 @@ def test_get_embedding_raises_on_non_200(mock_requests):
         get_embedding("test text")
 
 
-@patch("carta.embed.embed.requests")
+@patch("carta.backend.requests")
 def test_get_embedding_sends_keep_alive(mock_requests):
     """Every Ollama embedding request carries keep_alive so the model stays resident
     across idle gaps instead of reloading."""

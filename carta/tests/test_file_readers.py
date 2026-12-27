@@ -171,6 +171,8 @@ STATE = """
 audit/audit.py:detect_missing_source_sidecars:read_text
 config.py:load_config:open
 embed/containment.py:project_config:read_text
+embed/schedule.py:index_age:read_text
+embed/schedule.py:newest_indexed_at:read_text
 embed/induct.py:read_sidecar:open
 embed/lock.py:_read_pid:read_text
 embed/lock.py:acquire:open
@@ -192,7 +194,10 @@ update/checker.py:_read_cache:read_text
 # Named by the person running the command, or kept in their home or temporary folder.
 USER = """
 embed/perf.py:_write_perf_log_entry:open
+auth.py:_read_file:open
+embed/schedule.py:last_run:read_text
 eval/compare.py:load_baseline:read_text
+hook/down_cache.py:_load:read_text
 eval/harness.py:load_asked_on:read_text
 eval/harness.py:load_eval_set:read_text
 eval/harness.py:load_eval_target:read_text
@@ -203,7 +208,9 @@ hook/eval/calibrate.py:_load_queries:read_text
 hook/eval/calibrate.py:dump_chunks:open
 hook/eval/eval_supersession.py:main:read_text
 install/plugin.py:_read_json:read_text
-registry.py:_read_raw:read_text
+registry.py:_read:read_text
+registry.py:locked:open
+registry.py:mark_seen:open
 search/trace.py:append_trace:open
 sessions/consent.py:load_approvals:read_text
 share.py:_upload_snapshot:open
@@ -211,6 +218,9 @@ share.py:run_export:open
 statusline.py:find_statusline_script:read_text
 statusline.py:install_into_script:read_text
 statusline.py:uninstall_from_script:read_text
+trust.py:_read_json:read_text
+trust.py:notice_once:iterdir
+trust.py:notice_once:open
 """
 
 # Runs git, docker, ctags or an installer with fixed arguments.
@@ -226,7 +236,7 @@ install/auto_fix.py:AutoInstaller._is_docker_running:run
 install/auto_fix.py:AutoInstaller._qdrant_container_exists:run
 install/auto_fix.py:AutoInstaller._start_existing_qdrant:run
 install/auto_fix.py:AutoInstaller._start_qdrant_container:run
-install/bootstrap.py:_detect_project_name:run
+install/bootstrap.py:_directory_name:run
 install/preflight.py:PreflightChecker._check_docker_installed:run
 install/preflight.py:PreflightChecker._check_docker_running:run
 install/preflight.py:PreflightChecker._check_ollama_model:run
@@ -273,7 +283,14 @@ sessions/index.py:load_state:read_text
 sessions/transcript.py:iter_lines:open
 """
 
-GROUPS = [CHECKED, HELPERS, LISTS, NO_LINKS, STATE, USER, COMMANDS, INSTALL, SESSIONS]
+# A .git file and the worktree records it names: at most 4 KB of a regular file, compared
+# to decide which project a folder is, never shown or sent.
+GIT_FILES = """
+trust.py:_read_line:open
+"""
+
+GROUPS = [CHECKED, HELPERS, LISTS, NO_LINKS, STATE, USER, COMMANDS, INSTALL, SESSIONS,
+          GIT_FILES]
 
 
 def test_every_reader_is_listed():

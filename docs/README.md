@@ -11,6 +11,7 @@ Map of this documentation tree for humans and coding agents. Start here, then ju
 |------|-------|
 | Install / set up Qdrant + Ollama + models | [install.md](install.md), then `carta doctor` |
 | Run Qdrant/Ollama on another machine (GPU box for ingest, local for queries) | [split-host.md](split-host.md) |
+| Keep an index fresh on a schedule (launchd, systemd, cron) | [scheduled-embed.md](scheduled-embed.md) |
 | Find **structural** doc issues (stale/broken `related:`, homeless/orphaned docs, paths that no longer exist) | `carta scan` (no LLM) or the `/doc-audit` skill → `docs/AUDIT_REPORT.md` |
 | Find the docs that describe files you changed | `carta impact <path>...` / `carta impact --diff` |
 | Find what an earlier session did | `carta recall "<words>"` / `carta_recall` |
@@ -27,7 +28,8 @@ Map of this documentation tree for humans and coding agents. Start here, then ju
 ## Docs map
 
 - **[install.md](install.md)** — setup walkthrough (Qdrant, Ollama, embedding/vision/OCR models; using Carta without the plugin).
-- **[split-host.md](split-host.md)** — remote Qdrant + a GPU host for ingest, local query path; how the recall hook fails open.
+- **[split-host.md](split-host.md)** — remote Qdrant + a GPU host for ingest, local query path, API keys; how the recall hook fails open.
+- **[scheduled-embed.md](scheduled-embed.md)** — `carta embed --if-due` and launchd, systemd and cron recipes.
 - **[HANDOFF.md](HANDOFF.md)** — current state, settled decisions and release mechanics, for whoever picks the work up next.
 - **[ROADMAP.md](ROADMAP.md)** — how the subsystems relate and why approaches were taken or abandoned (no per-issue status).
 - **[field-notes.md](field-notes.md)** — operating notes for agents (unreleased builds, the eval loop, `doctor → embed --repair`).

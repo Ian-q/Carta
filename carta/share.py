@@ -7,7 +7,7 @@ into a single portable `.tar.gz`.
 `.carta/` so `carta search` works immediately, with no re-embedding.
 
 The mechanism is Qdrant's native snapshot API (via `qdrant-client` for
-create/discover and `requests` for the file download/upload the Python client
+create/discover and `carta.backend` for the file download/upload the Python client
 does not wrap). Snapshots round-trip the `_visual` collection's ColPali
 multi-vectors natively, which is why they are preferred over a scroll-and-reupsert
 format. Snapshots are coupled to the Qdrant server version, so export records the
@@ -31,18 +31,18 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import quote
 
-import requests
 import yaml
 
-from carta import __version__
+from carta import __version__, backend
 from carta.embed.induct import legacy_sidecar_rel, sidecar_rel
 from carta.embed.sidecar_walk import (
     SIDECAR_SUFFIX, is_nested, is_nested_dir, iter_sidecar_files, junk_reason,
 )
-from carta.config import DEFAULTS, collection_name, is_loopback_url
+from carta.config import DEFAULTS, collection_name, is_loopback_url, name_problem
 from carta.qdrant import make_client
 from carta.search.scoped import COLLECTION_TYPES, RETIRED_COLLECTION_TYPES
 from carta.sessions.consent import QDRANT, EndpointError, _check_url, safe_text
+from carta.trust import claim_name, name_taken, take_name, typed
 
 VISUAL_SUFFIX = "_visual"
 # Session-memory collections hold text from Claude Code transcripts — whatever was
@@ -57,12 +57,6 @@ DEFAULT_QDRANT_URL = "http://localhost:6333"
 _BUNDLE_FILES = ("manifest.json", "config.yaml")
 _BUNDLE_DIRS = ("snapshots", "sidecars", "companions")
 _MAX_BUNDLE_FILE_BYTES = 16 * 1024 * 1024   # manifest.json / config.yaml
-
-# A project name is a directory name, so spaces, dots and non-ASCII letters are
-# normal. Refused: characters Qdrant does not allow in a collection name, and `#` and
-# percent escapes, which older qdrant-client versions put into the request path as is.
-_NAME_FORBIDDEN_RE = re.compile(r"""[<>"/\\|?*#]|%[0-9A-Fa-f]{2}""")
-_MAX_NAME_LEN = 255                         # Qdrant's limit
 
 # A model name as Ollama and Hugging Face write them: at most one namespace, which
 # cannot be a host name or a path.
@@ -189,7 +183,7 @@ def _rewrite_collection_name(name: str, old_project: str, new_project: str) -> s
 def _qdrant_server_version(qdrant_url: str):
     """Best-effort Qdrant server version from the REST root; None on failure."""
     try:
-        resp = requests.get(qdrant_url.rstrip("/") + "/", timeout=5)
+        resp = backend.qdrant("get", qdrant_url, "/", timeout=5)
         resp.raise_for_status()
         return resp.json().get("version")
     except Exception:
@@ -208,9 +202,10 @@ def _create_and_download_snapshot(client, qdrant_url: str, collection: str, dest
     name = snap.name
     dest = Path(dest_dir) / f"{collection}.snapshot"
     try:
-        url = (f"{qdrant_url.rstrip('/')}/collections/{quote(collection, safe='')}"
-               f"/snapshots/{quote(name, safe='')}")
-        resp = requests.get(url, timeout=600)
+        resp = backend.qdrant(
+            "get", qdrant_url,
+            f"/collections/{quote(collection, safe='')}/snapshots/{quote(name, safe='')}",
+            timeout=600)
         resp.raise_for_status()
         dest.write_bytes(resp.content)
     finally:
@@ -224,10 +219,11 @@ def _create_and_download_snapshot(client, qdrant_url: str, collection: str, dest
 
 def _upload_snapshot(qdrant_url: str, collection: str, snapshot_file: Path) -> None:
     """Restore `collection` on the target Qdrant from a local snapshot file."""
-    url = (f"{qdrant_url.rstrip('/')}/collections/{quote(collection, safe='')}"
-           "/snapshots/upload?priority=snapshot")
+    path = f"/collections/{quote(collection, safe='')}/snapshots/upload?priority=snapshot"
     with open(snapshot_file, "rb") as fh:
-        resp = requests.post(url, files={"snapshot": (Path(snapshot_file).name, fh)}, timeout=1800)
+        resp = backend.qdrant(
+            "post", qdrant_url, path,
+            files={"snapshot": (Path(snapshot_file).name, fh)}, timeout=1800)
     resp.raise_for_status()
 
 
@@ -251,7 +247,7 @@ def run_export(cfg: dict, carta_dir: Path, *, output_path=None,
     Raises:
         RuntimeError: if Qdrant is unreachable or no collections exist.
     """
-    project_name = cfg["project_name"]
+    project_name = _check_name("project", cfg["project_name"])
     qdrant_url = cfg["qdrant_url"]
     carta_dir = Path(carta_dir)
 
@@ -398,11 +394,9 @@ def _unpack_bundle(bundle_path: Path, dest_dir: Path) -> None:
 
 def _check_name(kind: str, name) -> str:
     """``name`` if it can be a Carta project or collection name, else ``ValueError``."""
-    if (not isinstance(name, str) or not name
-            or len(name.encode("utf-8", "replace")) > _MAX_NAME_LEN
-            or name != name.strip() or name in (".", "..") or not name.isprintable()
-            or _NAME_FORBIDDEN_RE.search(name)):
-        raise ValueError(f"Invalid {kind} name: {safe_text(str(name)[:80])}")
+    problem = name_problem(name)
+    if problem:
+        raise ValueError(f"Invalid {kind} name: {safe_text(str(name)[:80])}: {problem}")
     return name
 
 
@@ -483,14 +477,14 @@ def _target_url(qdrant_url, local_cfg: dict | None, bundled_cfg: dict, confirm_u
         return url
     raw = bundled_cfg.get("qdrant_url")
     if raw is None:
-        return DEFAULT_QDRANT_URL
+        return typed(DEFAULT_QDRANT_URL)
     try:
         url = _check_url("the bundle's qdrant_url", raw, QDRANT)
     except EndpointError as e:
         raise RuntimeError(f"{e}. Pass --qdrant-url to choose the server "
                            f"(e.g. {DEFAULT_QDRANT_URL}).") from None
     if is_loopback_url(url) or (confirm_url is not None and confirm_url(url)):
-        return url
+        return typed(url)
     raise RuntimeError(
         f"This bundle's config points at a Qdrant server on another machine: {url}. "
         "Nothing was sent. Pass --qdrant-url with the server to restore into "
@@ -531,10 +525,31 @@ def _portable_config(bundled_cfg: dict, project: str, qdrant_url: str) -> tuple[
     return cfg, dropped
 
 
+def _check_name_is_free(carta_dir: Path, target_project: str, qdrant_url,
+                        replace_project, confirm_name) -> bool:
+    """Before any request: may this directory write under ``target_project``? The name
+    can come from the bundle, or from a cloned repo's config. When it belongs to another
+    checkout on this machine, ``replace_project`` must name it or ``confirm_name(why)``
+    say yes. Returns whether the name is this directory's own."""
+    taken = name_taken(carta_dir.absolute().parent, target_project, QDRANT, qdrant_url)
+    if taken is None:
+        return True
+    if target_project == replace_project:
+        return False
+    if confirm_name is not None and confirm_name(taken):
+        take_name(carta_dir.absolute().parent, target_project)
+        return False
+    raise RuntimeError(
+        f"Cannot restore as '{target_project}': {taken}. "
+        "Nothing was sent. Restore under another name with --project, or, to change that "
+        f"project's data, pass --replace-project '{target_project}'.")
+
+
 def _check_replace(conflicts: list[str], target_project: str, local_project,
                    replace_project, confirm_replace) -> None:
     """Before ``--force`` deletes anything: replacing this project's own collections is
-    what the flag is for; another project's need ``replace_project`` to name it, or a
+    what the flag is for (``local_project`` is ``None`` when the config's name is another
+    checkout's); another project's need ``replace_project`` to name it, or a
     yes from ``confirm_replace(names)``."""
     if not conflicts or target_project in (local_project, replace_project):
         return
@@ -669,7 +684,7 @@ def _copy_sidecars_non_destructive(src_dir: Path, dst_dir: Path,
 
 def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
                force: bool = False, verbose: bool = True, confirm_url=None,
-               replace_project=None, confirm_replace=None) -> dict:
+               replace_project=None, confirm_replace=None, confirm_name=None) -> dict:
     """Restore a bundle into the local Qdrant and wire up `.carta/`.
 
     Args:
@@ -687,6 +702,10 @@ def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
         confirm_replace: called with the names of such collections when
             ``replace_project`` does not cover them; returns whether to replace them.
             ``None`` refuses.
+        confirm_name: called with the reason (``trust.name_taken``) when the target
+            project name is not this directory's to use and
+            ``replace_project`` does not name it; returns whether to go on. ``None``
+            refuses.
 
     Returns:
         Summary dict: {"project", "restored": [{"name","points"}], "sidecars_written",
@@ -725,6 +744,8 @@ def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
                 f"is {safe_text(local_project)}. Nothing was replaced. Pass --project with the "
                 "name to restore under.")
         effective_url = _target_url(qdrant_url, local_cfg, bundled_cfg, confirm_url)
+        own_name = _check_name_is_free(carta_dir, target_project, effective_url,
+                                       replace_project, confirm_name)
 
         try:
             client = make_client(url=effective_url, timeout=30)
@@ -750,7 +771,7 @@ def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
                 ". Re-run with --force to overwrite them."
             )
         if conflicts and force:
-            _check_replace(sorted(conflicts), target_project, local_project,
+            _check_replace(sorted(conflicts), target_project, local_project if own_name else None,
                            replace_project, confirm_replace)
             for name in conflicts:
                 client.delete_collection(collection_name=name)
@@ -771,6 +792,9 @@ def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
                     file=sys.stderr,
                 )
             raise
+
+        if own_name:
+            claim_name(carta_dir.absolute().parent, target_project)
 
         # Wire up .carta/: config + sidecars.
         carta_dir.mkdir(parents=True, exist_ok=True)

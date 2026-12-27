@@ -12,9 +12,10 @@ carta/embed/tests/test_import_cost.py.
 import time
 from pathlib import Path
 
-from carta.config import collection_name, find_config, query_ollama_url
+from carta.config import collection_name, find_config, query_ollama_url, rerank_ollama_url
 from carta.embed.embed import collection_is_hybrid, DENSE_VECTOR_NAME
 from carta.embed.sparse import bm25_model_for
+from carta.hook import down_cache
 from carta.qdrant import make_client
 from carta.search.hybrid import (
     QueryEmbeddingError, _embed_query_or_raise, _hybrid_query_collection, _text_hit,
@@ -474,6 +475,8 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
                         coll_results.append(_text_hit(payload, r.score, None))
 
             per_collection.append(coll_results)
+            if not queried_collections:
+                down_cache.clear(down_cache.QDRANT, cfg["qdrant_url"])  # it answered
             queried_collections.append(coll_name)
         except Exception as e:
             err_str = str(e).lower()
@@ -563,7 +566,7 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
             query,
             pool,
             rr_cfg=rr_cfg,
-            ollama_url=query_ollama_url(cfg),
+            ollama_url=rerank_ollama_url(cfg),
             # Rerank-first keeps the whole scored pool: dedup still has to collapse
             # it, and cutting to top_n chunks first would leave fewer than top_n files.
             top_n=len(pool) if (rerank_first and dedupe_results) else top_n,

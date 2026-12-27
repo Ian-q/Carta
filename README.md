@@ -304,6 +304,33 @@ can call (`carta_search`, `carta_focus`, `carta_embed`, `carta_scan`, `carta_rem
 | `carta sessions brief` | The session-start primer: recent sessions of this worktree, then this repo, one line each, ending with a `[session t<turns>]` citation, at most 15 lines, no model call; an unverified summary is never shown. Printed at session start only when `sessions.enabled: true` and the project is approved (`carta sessions approve`); enabled but unapproved, one line saying how to approve |
 | `carta sessions import-claude-mem` | One-off import of this project's history from a claude-mem store (read-only) into the sessions collection, for sessions whose transcripts are gone. Records are marked `source: claude-mem`, `verified: false`: searchable by recall (flagged UNVERIFIED, with a citation), never in the brief. Sessions already indexed from a transcript, or with a transcript still on disk, are skipped. `--dry-run` counts by month; `--purge` removes every import |
 
+### Trusted servers
+
+A project's `.carta/config.yaml` says which Qdrant and Ollama to use, and in a cloned repo someone
+else wrote it. So Carta asks once per server: do you trust this one? The answer is kept on this
+machine, in `~/.carta/trust.json`, and covers every project. Servers on your own computer are
+trusted automatically.
+
+- The first command you type that needs a new server shows its address and asks. Without a terminal
+  it stops and tells you to run `carta trust`.
+- Hooks and MCP tools never ask and never contact a server you have not trusted. Recall stays off
+  in that project, and Claude Code shows one line about it per session. `carta doctor` and
+  `carta status` report it too.
+- A project also needs your approval if it uses another project's name, a key you saved, or
+  `cross_project_recall`. Otherwise a cloned repo could read your other projects from a server
+  you trust.
+
+`carta trust` reviews the current project, `carta trust --list` shows your answers, and
+`carta trust --revoke URL` takes one back. For CI and the details, see
+[docs/split-host.md](docs/split-host.md#trusted-servers).
+
+**Upgrading:** if your projects use a server on another machine, recall and the MCP tools pause
+there until you answer. Run any command such as `carta status` in a terminal: the first one lists
+the servers all your registered projects use and asks once for all of them. If everything runs on
+your own computer, nothing changes, unless two checkouts share a project name, or a checkout that is
+gone had it too; those are listed in the same question. More in the
+[upgrade notes](docs/split-host.md#trusted-servers).
+
 ### Session memory consent
 
 The session hooks read your Claude Code transcripts (your prompts, the assistant's final replies,
@@ -331,8 +358,9 @@ Without both, the hooks index nothing and contact nothing; the SessionStart hook
 saying how to approve. The SessionStart catch-up looks back at most 14 days (less if
 `sessions.window_days` is smaller) and never picks up a transcript last modified before you
 approved; run `carta sessions index --backfill` yourself for older sessions. Commands you run by
-hand (`carta sessions index`, `carta recall`, `carta sessions brief`) are not gated, since running
-them is the consent; `carta sessions index` prints where it is sending records. `carta doctor`
+hand (`carta sessions index`, `carta recall`, `carta sessions brief`) do not need this approval, since
+running them is the consent (their servers must still be [trusted](#trusted-servers), which
+approving also does); `carta sessions index` prints where it is sending records. `carta doctor`
 shows the approval under "Session memory".
 
 **Upgrading:** if a project already had `sessions.enabled: true`, its hooks stop indexing after
@@ -380,7 +408,12 @@ embed:
   ollama_model: nomic-embed-text:latest
   max_generations: 2               # version_history entries kept when a changed file is re-embedded
   stale_alert_threshold: 0.30      # warn after `carta embed` when this fraction of files is still stale
+  if_due_interval_hours: 20        # `carta embed --if-due` skips while the last run is newer
+  index_stale_days: 14             # `carta status` flags an index older than this (0 = never)
 ```
+
+To keep an index fresh without thinking about it, schedule `carta embed --if-due`: see
+[docs/scheduled-embed.md](docs/scheduled-embed.md).
 
 ### Search reranking
 
@@ -475,7 +508,9 @@ fine and a slow prompt is not.
 With a remote backend the hook also opens one TCP connection to each non-local backend before
 doing anything else (`proactive_recall.connect_timeout_s`, default 1 s). If the VPN is down or the
 host is asleep, the hook prints one line and lets the prompt through. To keep queries local while
-`carta embed` uses a GPU machine, set `embed.ingest_ollama_url`. See
+`carta embed` uses a GPU machine, set `embed.ingest_ollama_url`. A backend that failed the probe is
+skipped without probing for `proactive_recall.down_cache_s` (default 60 s). If the remote Qdrant
+or Ollama needs a key, save it with `carta auth set` (never in the config). See
 [docs/split-host.md](docs/split-host.md).
 
 **Skipping prompts that ask nothing.** The hook stays silent, before any embedding or search, for

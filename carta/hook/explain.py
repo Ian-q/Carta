@@ -24,7 +24,7 @@ def explain(prompt: str, cfg: dict, repo_root: Path, *, as_json: bool = False,
 
     items = health.check_recall_hook(cfg, repo_root, probe=health_probe)
     enabled = bool(cfg.get("modules", {}).get("proactive_recall", False))
-    decision = decide(prompt, cfg)
+    decision = decide(prompt, cfg, use_down_cache=False)
     skip = _prefilter_skip(prompt, cfg)   # #166: the hook would stop here, before decide()
     failed = any(i.status == "fail" for i in items)
     # Failures that stop the hook before it ever reaches decide().

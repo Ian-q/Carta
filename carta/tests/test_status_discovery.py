@@ -104,7 +104,7 @@ def test_probe_qdrant_reachable_and_unreachable(monkeypatch):
 
     calls = []
 
-    def fake_get(url, timeout):
+    def fake_get(url, timeout, **_kw):
         calls.append(url)
         if "dead" in url:
             raise requests.ConnectionError("refused")

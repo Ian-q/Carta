@@ -415,7 +415,8 @@ class RelatedSuggestUnavailable(Exception):
 def _is_backend_unavailable(exc: BaseException) -> bool:
     """True for "nothing to ask" failures; False for real ones that must be reported."""
     import requests
-    if isinstance(exc, (requests.ConnectionError, requests.Timeout)):
+    from carta.trust import UntrustedServer
+    if isinstance(exc, (requests.ConnectionError, requests.Timeout, UntrustedServer)):
         return True
     try:
         import httpx
@@ -472,7 +473,9 @@ def _query_related(
         # Not carta.qdrant.make_client: this path treats qdrant-client as optional
         # (QdrantClient is None when it is missing, checked above), and tests
         # patch carta.scanner.scanner.QdrantClient.
-        client = QdrantClient(url=cfg.get("qdrant_url", "http://localhost:6333"), timeout=5)
+        from carta.qdrant import client_kwargs
+        client = QdrantClient(**client_kwargs(
+            url=cfg.get("qdrant_url", "http://localhost:6333"), timeout=5))
         # query_dense passes using="dense" on named-vector (hybrid) collections, which
         # Qdrant requires there; without it every query 400'd and was swallowed (#178).
         hits = query_dense(client, coll, vec, limit=6, with_payload=True)

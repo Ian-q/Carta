@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from carta.config import collection_name, find_config
+from carta.embed import schedule
 from carta.embed.cancel import EmbedCancelled
 from carta.embed.containment import (
     OutsideRepoError, SourceGuard, UnsafeWriteError, docs_root_problem, write_problem,
@@ -42,6 +43,7 @@ from carta.embed.sidecar_walk import iter_sidecar_files
 from carta.embed.staleness import REPICKABLE_STATUSES, REEMBED_KINDS, scan_staleness
 from carta.embed.status import StatusWriter
 from carta.embed.visual_queue import queue_summary, format_summary_line
+from carta.hook import down_cache
 from carta.qdrant import make_client
 
 
@@ -318,6 +320,7 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
         print("carta embed: checking Qdrant connectivity...", flush=True)
     try:
         make_client(url=cfg["qdrant_url"], timeout=5).get_collections()
+        down_cache.clear(down_cache.QDRANT, cfg["qdrant_url"])
     except Exception as e:
         err = (
             f"carta embed: ERROR — Qdrant is not reachable at {cfg['qdrant_url']}.\n"
@@ -631,5 +634,7 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
         print(vq_line, flush=True)
     summary["visual_queue"] = vq_summary
 
+    if not stale_only and schedule.completed(summary):
+        schedule.record_run(repo_root)  # read by --if-due, carta status, the brief (#194)
     status.finish("done")
     return summary

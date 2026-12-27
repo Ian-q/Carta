@@ -34,6 +34,8 @@ from urllib.parse import urlparse
 
 import requests
 
+from carta import backend, trust
+
 _DEFAULT_PROJECT_ROOT = Path.cwd()
 
 # Storage lives in a named Docker volume rather than the container's writable
@@ -265,8 +267,8 @@ class PreflightChecker:
                 from carta.config import query_ollama_url
                 cfg = loaded[0]
                 return str(cfg.get("qdrant_url", "")).rstrip("/"), query_ollama_url(cfg)
-        return (os.environ.get("CARTA_QDRANT_URL", "http://localhost:6333"),
-                os.environ.get("CARTA_OLLAMA_URL", "http://localhost:11434"))
+        return (trust.typed(os.environ.get("CARTA_QDRANT_URL", "http://localhost:6333")),
+                trust.typed(os.environ.get("CARTA_OLLAMA_URL", "http://localhost:11434")))
 
     def _phase5_hooks(self) -> None:
         """The project's recall hook and stale-scan judge, against ITS config (#138).
@@ -278,16 +280,27 @@ class PreflightChecker:
         """
         loaded = self._project_config()
         if loaded is None:
+            from carta.config import ConfigError, find_config, load_config
+            try:
+                load_config(find_config(self.project_root))
+            except ConfigError as e:
+                self.checks.append(PreflightCheck(
+                    name="project_config", status="fail", message=str(e), category="hooks"))
+            except Exception:
+                pass                    # no project here
             return
         cfg, repo_root = loaded
         from carta.hook import health
         # Endpoints first (#106/#116): remote Qdrant/Ollama reachability, round trip,
         # and — split-host — the models each Ollama host needs for ITS path.
-        items = health.check_endpoints(cfg)
-        recall = health.check_recall_hook(cfg, repo_root, probe=self.probe_judges)
-        # check_endpoints already reported Qdrant; don't say it twice.
-        items += [i for i in recall if i.name != "recall_hook_qdrant"]
-        items += health.check_stale_scan_judge(cfg, repo_root, probe=self.probe_judges)
+        # None of it when this machine has not approved the config's servers.
+        items = health.check_server_trust(cfg)
+        if items[0].status == "pass":
+            items += health.check_endpoints(cfg)
+            recall = health.check_recall_hook(cfg, repo_root, probe=self.probe_judges)
+            # check_endpoints already reported Qdrant; don't say it twice.
+            items += [i for i in recall if i.name != "recall_hook_qdrant"]
+            items += health.check_stale_scan_judge(cfg, repo_root, probe=self.probe_judges)
         for it in items:
             self.checks.append(PreflightCheck(
                 name=it.name, status=it.status, message=it.message, category="hooks",
@@ -700,6 +713,13 @@ class PreflightChecker:
             return "Start Docker Desktop from the Start menu"
         return "Start Docker Desktop (macOS/Windows) or run 'sudo systemctl start docker' (Linux)"
 
+    def _not_trusted(self, name: str, what: str) -> PreflightCheck:
+        """A server this machine has not approved (carta.trust): not contacted, and not
+        a failure of its own; phase 5's ``server_trust`` is the one that counts."""
+        return PreflightCheck(name=name, status="skip", category="infrastructure",
+                              message=f"{what} not checked: this project's servers are not "
+                                      "approved on this machine (run `carta trust`)")
+
     def _check_qdrant_running(self, url: str = None) -> PreflightCheck:
         """Check Qdrant is running.
 
@@ -707,12 +727,12 @@ class PreflightChecker:
         so a healthy non-default/remote Qdrant is not falsely reported down.
         """
         if url is None:
-            url = os.environ.get("CARTA_QDRANT_URL", "http://localhost:6333")
+            url = trust.typed(os.environ.get("CARTA_QDRANT_URL", "http://localhost:6333"))
         from carta.config import is_loopback_url
         if not is_loopback_url(url):
             return self._check_remote_qdrant(url)
         try:
-            response = requests.get(f"{url}/healthz", timeout=3)
+            response = backend.qdrant("get", url, "/healthz", timeout=3)
             if response.status_code == 200:
                 return PreflightCheck(
                     name="qdrant_running",
@@ -730,6 +750,8 @@ class PreflightChecker:
                     fixable=True,
                     suggestion=QDRANT_RUN_SUGGESTION,
                 )
+        except trust.UntrustedServer:
+            return self._not_trusted("qdrant_running", "Qdrant")
         except requests.ConnectionError:
             return PreflightCheck(
                 name="qdrant_running",
@@ -758,7 +780,7 @@ class PreflightChecker:
         import time as _time
         t0 = _time.monotonic()
         try:
-            response = requests.get(f"{url}/healthz", timeout=5)
+            response = backend.qdrant("get", url, "/healthz", timeout=5)
             ms = int((_time.monotonic() - t0) * 1000)
             if response.status_code == 200:
                 return PreflightCheck(
@@ -767,6 +789,8 @@ class PreflightChecker:
                     category="infrastructure",
                     details={"url": url, "ms": ms, "remote": True})
             reason = f"answered HTTP {response.status_code}"
+        except trust.UntrustedServer:
+            return self._not_trusted("qdrant_running", "Qdrant")
         except Exception as e:
             reason = f"unreachable ({type(e).__name__})"
         return PreflightCheck(
@@ -806,9 +830,9 @@ class PreflightChecker:
         reported down.
         """
         if url is None:
-            url = os.environ.get("CARTA_OLLAMA_URL", "http://localhost:11434")
+            url = trust.typed(os.environ.get("CARTA_OLLAMA_URL", "http://localhost:11434"))
         try:
-            response = requests.get(url, timeout=3)
+            response = backend.ollama("get", url, "", timeout=3)
             if response.status_code == 200:
                 return PreflightCheck(
                     name="ollama_running",
@@ -826,6 +850,8 @@ class PreflightChecker:
                     fixable=False,
                     suggestion="Start Ollama application or run 'ollama serve'",
                 )
+        except trust.UntrustedServer:
+            return self._not_trusted("ollama_running", "Ollama")
         except requests.ConnectionError:
             return PreflightCheck(
                 name="ollama_running",

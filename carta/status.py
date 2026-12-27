@@ -15,6 +15,7 @@ from pathlib import Path
 
 from carta.embed.induct import read_sidecar, sidecar_path
 from carta.embed.containment import SourceGuard
+from carta.embed.schedule import age_text, index_age
 from carta.embed.sidecar_walk import iter_sidecar_files
 from carta.embed.staleness import (
     REEMBED_KINDS, REPICKABLE_STATUSES, UNHASHED_CHANGED, UNHASHED_UNCHANGED, classify,
@@ -158,9 +159,8 @@ def _gather_check(name: str, qdrant_url: str, ollama_url: str | None) -> dict:
     except Exception:
         out["qdrant"] = {"reachable": False}
     try:
-        import requests
-        url = (ollama_url or "").rstrip("/") + "/api/tags"
-        resp = requests.get(url, timeout=2)
+        from carta import backend
+        resp = backend.ollama("get", ollama_url or "", "/api/tags", timeout=2)
         out["ollama"] = {"reachable": resp.status_code == 200}
     except Exception:
         out["ollama"] = {"reachable": False}
@@ -179,6 +179,10 @@ def gather_project_status(repo_root, *, name: str, qdrant_url, check: bool = Fal
         "corpus": _gather_corpus(repo_root),
         "check": None,
     }
+    try:
+        snap["index_age"] = index_age(repo_root, now=now)
+    except Exception:
+        snap["index_age"] = None
     if check:
         snap["check"] = _gather_check(name, qdrant_url, ollama_url)
     return snap
@@ -305,6 +309,18 @@ def scan_for_projects(root, max_depth: int = SCAN_MAX_DEPTH) -> list:
     return found
 
 
+def trusted_qdrant_url(root) -> tuple:
+    """``(whether this machine approved the project's servers, its qdrant_url)``, from
+    its config; ``(False, None)`` when that cannot be loaded. Never raises."""
+    try:
+        from carta import trust
+        from carta.config import load_config
+        cfg = load_config(Path(root) / ".carta" / "config.yaml")
+        return not trust.problems(cfg), cfg["qdrant_url"]
+    except Exception:
+        return False, None
+
+
 def probe_qdrant(url) -> bool:
     """True if anything answers ``GET <url>/collections`` within 2 s.
 
@@ -314,8 +330,8 @@ def probe_qdrant(url) -> bool:
     if not url:
         return False
     try:
-        import requests
-        requests.get(str(url).rstrip("/") + "/collections", timeout=2)
+        from carta import backend
+        backend.qdrant("get", str(url), "/collections", timeout=2)
         return True
     except Exception:
         return False
@@ -430,11 +446,18 @@ def format_current(snap: dict, *, color: bool = True) -> str:
     )
     lines = [header, "  " + _embed_line(snap["embed"], color),
              "  " + _corpus_line(snap["corpus"], color)]
+    age = snap.get("index_age")
+    if age and age["old"]:
+        lines.append("  age     " + _col(color, _YELLOW, age_text(age))
+                     + " — run carta embed, or schedule carta embed --if-due")
     flag_line = _flag_line(snap["corpus"], color)
     if flag_line:
         lines.append("  " + flag_line)
     if snap.get("worktrees"):
         lines.append("  " + _worktree_note(snap["worktrees"]))
+    if snap.get("trusted") is False:
+        lines.append("  trust   " + _col(color, _YELLOW, "not approved on this machine")
+                     + ", so nothing is sent — run carta trust")
     lines += ["  " + ln for ln in _qdrant_lines(snap, color)]
     return "\n".join(lines)
 
@@ -465,6 +488,9 @@ def format_other(snap: dict, *, color: bool = True) -> str:
         if co["total"] and not any(co.get(k) for k in ("pending", "stale", "changed", "other")):
             parts.append("all done")
         summary = " · ".join(parts)
+    age = snap.get("index_age")
+    if age and age["old"]:
+        summary += " · " + _col(color, _YELLOW, age_text(age))
     if snap.get("worktrees"):
         summary += " · " + _worktree_note(snap["worktrees"])
     line = f"  {snap['name']:<14} {word} {summary}   {_home_path(snap['path'])}"
@@ -474,7 +500,9 @@ def format_other(snap: dict, *, color: bool = True) -> str:
     if snap.get("qdrant_url"):
         line += "\n  " + " " * 15 + _col(color, _DIM, f"qdrant {snap['qdrant_url']}")
         reachable = snap.get("endpoint_reachable")
-        if reachable is False:
+        if snap.get("trusted") is False:
+            line += " " + _col(color, _YELLOW, "not trusted here, not checked")
+        elif reachable is False:
             line += " " + _col(color, _RED, "unreachable")
         elif reachable is True:
             line += " " + _col(color, _GREEN, "up")

@@ -223,6 +223,8 @@ def run_bootstrap(project_root: Path, *, skip_skills: bool = False) -> None:
     from carta.install.preflight import PreflightChecker
     from carta.install.auto_fix import AutoInstaller
 
+    from carta.trust import trust_init_servers
+    trust_init_servers()        # the preflight below contacts them
     interactive = _is_interactive()
 
     print("🔍 Running preflight checks...")
@@ -361,6 +363,16 @@ def run_bootstrap(project_root: Path, *, skip_skills: bool = False) -> None:
 
 
 def _detect_project_name(root: Path) -> str:
+    """The checkout's directory name, made acceptable to ``load_config``."""
+    from carta.config import NAME_FORBIDDEN_RE, name_problem
+    name = _directory_name(root)
+    if name_problem(name):
+        name = "".join(c if c.isprintable() else "-" for c in NAME_FORBIDDEN_RE.sub("-", name))
+        name = name.encode("utf-8", "replace")[:200].decode("utf-8", "ignore").strip()
+    return "carta-project" if name_problem(name) else name
+
+
+def _directory_name(root: Path) -> str:
     try:
         result = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"],
@@ -468,10 +480,11 @@ def _create_qdrant_collections(project_name: str, qdrant_url: str) -> bool:
     Returns True if all collections are present with no hard failure.
     """
     from carta.qdrant import make_client
+    from carta.trust import typed
     from carta.embed.embed import ensure_collection, collection_is_hybrid
 
     try:
-        client = make_client(url=qdrant_url, timeout=10)
+        client = make_client(url=typed(qdrant_url), timeout=10)
     except Exception as e:
         print(f"  Error: could not connect to Qdrant at {qdrant_url}: {e}")
         return False

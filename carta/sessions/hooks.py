@@ -75,13 +75,14 @@ def _state_dir(cfg: dict) -> Path:
     """``carta.sessions.index.state_path(cfg).parent``, without importing the index
     module (Qdrant client, PDF parser): the Stop hook runs after every turn and
     blocks it while Python starts."""
+    from carta.config import name_in_path
     raw = (cfg.get("sessions") or {}).get("state_dir") or ""
     if raw:
         base = Path(os.path.expanduser(raw))
     else:
         from carta.registry import carta_home
         base = carta_home() / "sessions"
-    return base / cfg["project_name"]
+    return base / name_in_path(cfg)
 
 
 def _safe_name(session_id: str) -> str:
@@ -109,16 +110,21 @@ def spawn_detached(cmd: list[str], cwd: Path, log_path: Path) -> None:
 def _approved(cfg: dict, repo_root) -> bool:
     """Whether this machine approved automatic indexing of this project for its
     current endpoints (``carta.sessions.consent``). Never raises."""
+    from carta import trust
     from carta.sessions.consent import approved_at
-    return approved_at(cfg, repo_root) is not None
+    try:
+        return approved_at(cfg, repo_root) is not None and not trust.problems(cfg)
+    except Exception:
+        return False
 
 
 def _approved_endpoints(cfg: dict, repo_root) -> tuple[str, str] | None:
     """``(qdrant, ollama)`` this project is approved for, when ``cfg`` names exactly
     those; else ``None``. Never raises."""
+    from carta import trust
     from carta.sessions import consent
     try:
-        if consent.approved_at(cfg, repo_root) is None:
+        if consent.approved_at(cfg, repo_root) is None or trust.problems(cfg):
             return None
         ep = consent.endpoints(cfg)
     except Exception:
@@ -423,12 +429,22 @@ def handle_session_start(payload: dict, **brief_kwargs) -> list[str]:
     """The brief for the session being started; ``[]`` on any failure, and when
     the project has not opted in (``sessions.enabled``). When it has opted in but
     this machine has not approved it (or its endpoints changed since), a single
-    line saying how to, and nothing is fetched from the configured Qdrant."""
+    line saying how to, and nothing is fetched from the configured Qdrant. A config whose
+    servers this machine does not trust (``carta.trust``) gets one line too, once per
+    session, when recall or session memory would have used them."""
+    from carta import trust
     from carta.config import sessions_auto_enabled
     from carta.sessions import consent
     from carta.sessions.brief import safe_brief
     try:
         cfg, root = _project(payload.get("cwd"))
+    except Exception:
+        return []
+    recall = (cfg.get("modules") or {}).get("proactive_recall", False)
+    try:
+        if (recall or sessions_auto_enabled(cfg)) and trust.problems(cfg):
+            note = trust.notice_once(payload.get("session_id"))
+            return [note] if note else []
     except Exception:
         return []
     if not sessions_auto_enabled(cfg):
@@ -454,7 +470,11 @@ def run_hook(event: str, stdin=None, stdout=None) -> int:
             handle_stop(payload)
         elif event == "session-start":
             try:
+                from carta.trust import NOTICE
                 lines = handle_session_start(payload)
+                if lines == [NOTICE]:
+                    # For the user. Plain text goes to Claude, as the brief should.
+                    lines = [json.dumps({"systemMessage": NOTICE})]
                 if lines:
                     stdout.write("\n".join(lines) + "\n")
                     stdout.flush()

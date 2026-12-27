@@ -107,6 +107,20 @@ def _line(head: dict, payload: dict, width: int, show_worktree: bool) -> str:
     return f"{prefix}{one_line(text, room) or '(no typed prompt)'}{suffix}"
 
 
+def _index_note(cfg: dict, repo_root: Path | None) -> list[str]:
+    """One line when the docs index is older than ``embed.index_stale_days`` (#194),
+    from this machine's run stamps or, with none, the sidecars; else nothing."""
+    if repo_root is None:
+        return []
+    try:
+        from carta.embed.schedule import age_text, index_age
+        age = index_age(repo_root, cfg)
+        return [f"Docs index: {age_text(age)}; `carta embed` refreshes it."] \
+            if age and age["old"] else []
+    except Exception:
+        return []
+
+
 def build_brief(cfg: dict, cwd: str | Path, *, repo_root: Path | None = None,
                 client: QdrantClient | None = None, exclude_session: str | None = None,
                 per_worktree: int | None = None, per_repo: int | None = None,
@@ -127,21 +141,23 @@ def build_brief(cfg: dict, cwd: str | Path, *, repo_root: Path | None = None,
     if max_lines < 2:
         return []
 
+    stale_note = _index_note(cfg, repo_root)
     coll = sessions_collection(cfg)
     if client is None:
         # No version probe: it is one more round trip at every session start.
-        # Built here, not with carta.qdrant.make_client: that factory always
-        # leaves the version check on.
-        client = QdrantClient(url=cfg["qdrant_url"], timeout=timeout,
-                              check_compatibility=False)
+        # Built here, not with carta.qdrant.make_client: that factory leaves the
+        # version check on.
+        from carta.qdrant import client_kwargs
+        client = QdrantClient(**{**client_kwargs(url=cfg["qdrant_url"], timeout=timeout),
+                                 "check_compatibility": False})
     if not client.collection_exists(coll):
-        return []
+        return stale_note
     # Unverified records (derived text with no transcript to check it against, e.g. a
     # claude-mem import) stay searchable but never reach the primer (#137).
     heads = [h for h in recent_heads(client, coll)
              if h.get("session_id") != exclude_session and h.get("verified") is not False]
     if not heads:
-        return []
+        return stale_note
 
     root = main_checkout(Path(repo_root)) if repo_root else None
     loc = locate(str(cwd), root, git_worktrees(root)) if root else None
@@ -160,10 +176,11 @@ def build_brief(cfg: dict, cwd: str | Path, *, repo_root: Path | None = None,
     if rest:
         sections.append((f"Elsewhere in {repo}:" if mine else f"Recent in {repo}:", rest, True))
 
-    # Fit the cap: one title line, then each section's header and entries. Each step
-    # trims the longer section (the repo one on a tie), so both stay visible while
-    # there is room and this worktree's section is the last to go.
-    budget = max_lines - 1
+    # Fit the cap: one title line (and the index note), then each section's header
+    # and entries. Each step trims the longer section (the repo one on a tie), so
+    # both stay visible while there is room and this worktree's section is the last
+    # to go.
+    budget = max_lines - 1 - len(stale_note)
     sizes = [len(items) for _, items, _ in sections]
 
     def _total() -> int:
@@ -173,7 +190,7 @@ def build_brief(cfg: dict, cwd: str | Path, *, repo_root: Path | None = None,
         i = max(range(len(sizes)), key=lambda j: (sizes[j], j))
         sizes[i] -= 1
     if _total() == 0:
-        return []
+        return stale_note
     shown = [h for (_, items, _), n in zip(sections, sizes) for h in items[:n]]
     payloads = {p.id: (p.payload or {}) for p in
                 client.retrieve(coll, ids=[h["_id"] for h in shown], with_payload=True,
@@ -187,7 +204,7 @@ def build_brief(cfg: dict, cwd: str | Path, *, repo_root: Path | None = None,
         lines.append(header)
         for h in items[:n]:
             lines.append(_line(h, payloads.get(h["_id"], h), width, show_wt))
-    return lines[:max_lines]
+    return (lines + stale_note)[:max_lines]
 
 
 def safe_brief(cwd: str | Path | None = None, *, exclude_session: str | None = None,

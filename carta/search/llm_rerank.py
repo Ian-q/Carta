@@ -9,8 +9,8 @@ from __future__ import annotations
 import json
 import re
 import sys
-import requests
 
+from carta import backend
 from carta.config import ollama_keep_alive
 
 _SYSTEM = (
@@ -70,8 +70,8 @@ def llm_rerank_hits(query: str, hits: list[dict], *, model: str, ollama_url: str
     if not hits or not query.strip():
         return hits[:top_n]
     try:
-        resp = requests.post(
-            f"{ollama_url}/api/chat",
+        resp = backend.ollama(
+            "post", ollama_url, "/api/chat",
             json={
                 "model": model,
                 "messages": [

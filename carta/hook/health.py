@@ -23,9 +23,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-import requests
-
-from carta.config import ingest_ollama_url, is_loopback_url, is_split_ollama, query_ollama_url
+from carta import backend
+from carta.config import (ingest_ollama_url, is_loopback_url, is_split_ollama,
+                          query_ollama_url, rerank_ollama_url, stale_judge_ollama_url)
 
 WRAPPER_NAME = "carta-prompt-hook.sh"
 # The pre-#138 wrapper treated "python3 could not read the config" as "disabled".
@@ -134,7 +134,7 @@ def check_qdrant(cfg: dict) -> HealthItem:
     budget = cfg.get("proactive_recall", {}).get("search_timeout_s", 3)
     t0 = time.monotonic()
     try:
-        r = requests.get(f"{url}/healthz", timeout=max(budget, 3))
+        r = backend.qdrant("get", url, "/healthz", timeout=max(budget, 3))
         ms = int((time.monotonic() - t0) * 1000)
         if r.status_code == 200:
             return HealthItem("recall_hook_qdrant", "pass",
@@ -150,7 +150,7 @@ def check_qdrant(cfg: dict) -> HealthItem:
 
 def ollama_models(url: str, timeout: float = 5) -> list[str]:
     """Names of pulled models, from GET /api/tags. Raises on connection failure."""
-    r = requests.get(f"{url}/api/tags", timeout=timeout)
+    r = backend.ollama("get", url, "/api/tags", timeout=timeout)
     r.raise_for_status()
     return [m.get("name", "") for m in r.json().get("models", [])]
 
@@ -164,14 +164,15 @@ def model_present(name: str, pulled: list[str]) -> bool:
 
 
 def _check_ollama_model(check: str, url: str, model: str, role: str,
-                        *, severity: str = "fail") -> HealthItem:
+                        *, severity: str = "fail",
+                        key: str = "embed.ollama_url") -> HealthItem:
     try:
         pulled = ollama_models(url)
     except Exception as e:
         return HealthItem(
             check, severity,
             f"Ollama unreachable at {url} ({type(e).__name__}) — the {role} cannot run",
-            suggestion="Start Ollama (ollama serve), or correct embed.ollama_url",
+            suggestion=f"Start Ollama (ollama serve), or correct {key}",
         )
     if model_present(model, pulled):
         return HealthItem(check, "pass", f"{role} model '{model}' is pulled")
@@ -356,12 +357,13 @@ def check_stale_scan_judge(cfg: dict, repo_root: Optional[Path] = None, *,
     sc = cfg.get("hooks", {}).get("stale_scan", {})
     if not sc.get("enabled", True):
         return [HealthItem("stale_scan_judge", "skip", "hooks.stale_scan is disabled")]
-    url = query_ollama_url(cfg)
+    url = stale_judge_ollama_url(cfg)
     model = sc.get("ollama_model", "qwen3.5:9b")
     timeout_s = sc.get("judge_timeout_s", 60)
     installed = repo_root is not None and git_hook_installed(repo_root)
     present = _check_ollama_model("stale_scan_judge_model", url, model, "stale-scan judge",
-                                  severity="fail" if installed else "warn")
+                                  severity="fail" if installed else "warn",
+                                  key="hooks.stale_scan.ollama_url or embed.ollama_url")
     if present.status != "pass":
         present.message += (" (the git-hook scan reports every candidate as a judge error)"
                             if installed else " (git hook not installed)")
@@ -399,7 +401,7 @@ def _where(url: str) -> str:
 
 def ollama_tags(url: str, timeout: float = 5) -> dict[str, str]:
     """{model name: digest} from GET /api/tags. Raises on connection failure."""
-    r = requests.get(f"{url}/api/tags", timeout=timeout)
+    r = backend.ollama("get", url, "/api/tags", timeout=timeout)
     r.raise_for_status()
     return {m.get("name", ""): m.get("digest", "") for m in r.json().get("models", [])}
 
@@ -427,10 +429,10 @@ def check_ocr_build(url: str, model: str, timeout: float = 5) -> Optional[Health
     the model is not a glm-ocr one, or the host does not answer these requests.
     """
     try:
-        shown = requests.post(f"{url}/api/show", json={"model": model}, timeout=timeout)
+        shown = backend.ollama("post", url, "/api/show", json={"model": model}, timeout=timeout)
         shown.raise_for_status()
         info = shown.json()
-        version = requests.get(f"{url}/api/version", timeout=timeout).json()["version"]
+        version = backend.ollama("get", url, "/api/version", timeout=timeout).json()["version"]
         numbers = tuple(int(n) for n in re.findall(r"\d+", version)[:2])
         is_glm = ("glm-ocr" in model or info.get("renderer") == "glm-ocr"
                   or (info.get("details") or {}).get("family") == "glmocr")
@@ -464,6 +466,65 @@ def _latency_note(ms: int, url: str, budget_s: float, key: str) -> Optional[str]
     return None
 
 
+def _auth_items(check: str, service: str, url: str, probe_path: str) -> list[HealthItem]:
+    """What this machine's saved key for ``url`` does, and whether the server takes it
+    (#192). Never contains the key. Nothing when no key is saved and none is needed."""
+    from carta import auth
+    from carta.sessions.consent import canonical_origin, safe_text
+    cred = auth.saved_for(service, url)
+    if cred is not None and not cred.sendable:
+        return [HealthItem(
+            check, "warn",
+            f"the saved {service} key for {cred.origin} is not sent: plain http to another host",
+            suggestion=f"Use https, or opt in: carta auth set {service} --url {cred.origin} "
+                       "--allow-http")]
+    try:
+        # Qdrant answers /healthz without a key, so ask something that needs one.
+        status = backend.request(service, "get", url, probe_path, timeout=5).status_code
+    except Exception:
+        return []                       # unreachable is reported by its own check
+    if status in (401, 403):
+        # The URL is repo config: name only its canonical origin in a line meant to be
+        # pasted, and say where it came from before asking anyone for a key.
+        target = canonical_origin(url, service)
+        return [HealthItem(
+            check, "fail",
+            f"{service} at {target or safe_text(url)} refused this machine (HTTP {status}): "
+            + ("the saved key is not accepted" if cred else "it needs a key and none is saved"),
+            suggestion=(
+                f"This address comes from this repo's config. If you trust it with a key: "
+                f"carta auth set {service} --url {target}" if target else
+                "No key can be sent to this address: the URL in this repo's config must be "
+                "a bare scheme://host[:port]"))]
+    if cred is None:
+        return []
+    if 200 <= status < 300:
+        return [HealthItem(check, "pass", f"{service} key for {cred.origin} is sent and accepted")]
+    return [HealthItem(
+        check, "warn",
+        f"{service} key for {cred.origin} is sent, but the server answered HTTP {status}, "
+        "so whether it is accepted is unknown")]
+
+
+def check_server_trust(cfg: dict) -> list[HealthItem]:
+    """Whether this machine approved the servers (and project) the config names
+    (``carta.trust``). Files only."""
+    from carta import trust
+    found = trust.problems(cfg)
+    problem = trust._load()[1]
+    items = [HealthItem("trust_file", "warn", problem)] if problem else []
+    if not found:
+        return [HealthItem("server_trust", "pass",
+                           "this machine trusts every server this project uses"), *items]
+    return [HealthItem(
+        "server_trust", "fail",
+        "not approved on this machine, so nothing is sent and recall is off: "
+        + "; ".join(p.text for p in found),
+        suggestion="Correct .carta/config.yaml" if all(p.kind == "invalid" for p in found)
+                   else "Fix the file named above" if any(p.kind == "store" for p in found)
+                   else "Run `carta trust` in this project to review and decide"), *items]
+
+
 def check_endpoints(cfg: dict) -> list[HealthItem]:
     """Reachability, round-trip time and models for every backend the config names.
 
@@ -483,7 +544,7 @@ def check_endpoints(cfg: dict) -> list[HealthItem]:
     q_url = str(cfg.get("qdrant_url", "http://localhost:6333")).rstrip("/")
     t0 = time.monotonic()
     try:
-        r = requests.get(f"{q_url}/healthz", timeout=5)
+        r = backend.qdrant("get", q_url, "/healthz", timeout=5)
         ms = int((time.monotonic() - t0) * 1000)
         if r.status_code == 200:
             note = _latency_note(ms, q_url, budget, "proactive_recall.search_timeout_s")
@@ -503,6 +564,12 @@ def check_endpoints(cfg: dict) -> list[HealthItem]:
                         "or correct qdrant_url" if not is_loopback_url(q_url)
                         else "Start Qdrant, or correct qdrant_url in .carta/config.yaml"),
             details={"url": q_url}))
+    if items[-1].status != "fail":
+        items += _auth_items("endpoint_qdrant_auth", backend.QDRANT, q_url, "/collections")
+    from carta import auth
+    problem = auth.file_problem()
+    if problem:
+        items.append(HealthItem("credentials_file", "warn", problem))
 
     # Ollama: query, then ingest when split -------------------------------
     q_ollama = query_ollama_url(cfg)
@@ -515,6 +582,10 @@ def check_endpoints(cfg: dict) -> list[HealthItem]:
         try:
             tags = ollama_tags(url)
         except Exception as e:
+            refused = getattr(getattr(e, "response", None), "status_code", None) in (401, 403)
+            if refused:
+                items.extend(_auth_items(f"{check}_auth", backend.OLLAMA, url, "/api/tags"))
+                return None
             items.append(HealthItem(
                 check, down_status,
                 f"{role} Ollama ({_where(url)}) unreachable at {url} ({type(e).__name__})",
@@ -531,6 +602,8 @@ def check_endpoints(cfg: dict) -> list[HealthItem]:
             f"{role} Ollama ({_where(url)}) reachable at {url}, {ms} ms"
             + (f" — {note}" if note else ""),
             details={"url": url, "ms": ms, "remote": not is_loopback_url(url)}))
+        if auth.saved_for(backend.OLLAMA, url) is not None:
+            items.extend(_auth_items(f"{check}_auth", backend.OLLAMA, url, "/api/tags"))
         return tags
 
     def _need(check: str, url: str, tags: dict, model: str, role: str, status: str):
@@ -574,6 +647,17 @@ def check_endpoints(cfg: dict) -> list[HealthItem]:
             build = check_ocr_build(i_ollama, ocr_tag)
             if build is not None:
                 items.append(build)
+
+    # The LLM reranker on its own host (#192). It fails open, so this is a warning.
+    # The stale-scan judge's host is checked by check_stale_scan_judge.
+    rr = (cfg.get("search") or {}).get("rerank") or {}
+    r_ollama = rerank_ollama_url(cfg)
+    if rr.get("enabled") and rr.get("backend") == "llm" and r_ollama != q_ollama:
+        r_tags = _ollama("endpoint_ollama_rerank", r_ollama, "Rerank",
+                         "search.rerank.llm_ollama_url", down_status="warn", note_budget=False)
+        if r_tags is not None:
+            _need("endpoint_rerank_model", r_ollama, r_tags,
+                  rr.get("llm_model", "qwen3.5:0.8b"), "LLM reranking", "warn")
 
     if split:
         if q_tags is not None and i_tags is not None:

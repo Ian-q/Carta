@@ -19,7 +19,8 @@ _ALLOWED = {
 def test_make_client_passes_url_and_timeout():
     with patch("qdrant_client.QdrantClient") as cls:
         client = make_client(url="http://qdrant.invalid:6333", timeout=7)
-    cls.assert_called_once_with(url="http://qdrant.invalid:6333", timeout=7)
+    cls.assert_called_once_with(url="http://qdrant.invalid:6333", timeout=7,
+                                follow_redirects=False)
     assert client is cls.return_value
 
 

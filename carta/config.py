@@ -1,6 +1,9 @@
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 import os
+import re
+import unicodedata
 import yaml
 
 
@@ -64,6 +67,7 @@ DEFAULTS = {
             "model": "BAAI/bge-reranker-base",   # used when backend=cross-encoder
             "llm_model": "qwen3.5:0.8b",  # used when backend=llm (local Ollama)
             "llm_timeout_s": 20,
+            "llm_ollama_url": "",         # Ollama for backend=llm; "" = embed.ollama_url (#192)
             "candidate_pool": 30,
             # Rerank chunks, then collapse to one result per file (#153). False =
             # collapse first, so the reranker sees each file's fusion-best chunk only.
@@ -127,6 +131,13 @@ DEFAULTS = {
         # After `carta embed`, warn when this fraction of the files it saw is still
         # stale (changed since embedded, but not re-embedded this run).
         "stale_alert_threshold": 0.30,
+        # `carta embed --if-due` does nothing while the last run is newer than this
+        # many hours. Under 24 on purpose: with 24, a daily job whose last run ended
+        # a few minutes past the hour would skip every other day. (#194)
+        "if_due_interval_hours": 20,
+        # `carta status` and the SessionStart brief flag a project whose last embed is
+        # older than this many days. 0 = never. (#194)
+        "index_stale_days": 14,
         "chunking": {
             "max_tokens": 800,
             "overlap_fraction": 0.15,
@@ -190,6 +201,9 @@ DEFAULTS = {
         # the hook does any work; if one does not answer in this time the prompt
         # proceeds with no recall. 0 disables the probe. (#106)
         "connect_timeout_s": 1.0,
+        # After a failed probe, prompts skip recall at once for this many seconds
+        # (machine-wide, per origin; at most 300) instead of probing again. 0 = off. (#192)
+        "down_cache_s": 60,
         # Optional `hook_timeout_s`: a hard ceiling on the whole hook. Unset, it is
         # connect + search + judge budgets (+4 s for prompts over 500 chars) + 1 s.
         "ollama_model": "qwen3.5:0.8b",   # used when judge_backend == "ollama"
@@ -256,6 +270,7 @@ DEFAULTS = {
             "candidate_depth": 30,
             "judge_timeout_s": 60,
             "ollama_model": "qwen3.5:9b",
+            "ollama_url": "",       # Ollama for this judge; "" = embed.ollama_url (#192)
             "max_judge_calls": 30,
             "claude_md_nudge": True,
         },
@@ -373,6 +388,85 @@ class ConfigError(Exception):
     pass
 
 
+# Characters a project name cannot have: those Qdrant does not allow in a collection
+# name, and `#` and percent escapes, which older qdrant-client versions put into the
+# request path as is (so `other_doc#` would address another project's collection).
+NAME_FORBIDDEN_RE = re.compile(r"""[<>"/\\|?*#]|%[0-9A-Fa-f]{2}""")
+_MAX_NAME_BYTES = 255                       # Qdrant's limit for a collection name
+
+
+def name_problem(name) -> Optional[str]:
+    """Why ``name`` cannot be a project or collection name, or ``None``. The one rule,
+    used by ``carta.trust`` (so before any request) and ``carta.share``: every accepted name
+    reaches Qdrant exactly as written, so no two of them address one collection. A
+    project name is usually a directory name; inner spaces, dots and non-ASCII letters
+    are fine."""
+    if not isinstance(name, str) or not name:
+        return "it must be a non-empty string"
+    if name != name.strip():
+        return "it starts or ends with a space or line break"
+    if not name.isprintable():
+        return "it has a tab, line break or invisible character"
+    if name in (".", ".."):
+        return "it is a path, not a name"
+    if NAME_FORBIDDEN_RE.search(name):
+        return 'it has one of < > " / \\ | ? * # or a %-escape'
+    if len(name.encode("utf-8", "replace")) > _MAX_NAME_BYTES:
+        return f"it is longer than {_MAX_NAME_BYTES} bytes"
+    return None
+
+
+def name_in_path(cfg: dict) -> str:
+    """``project_name`` for use as one folder or file name; ``ValueError`` when it could
+    lead somewhere else (``load_config`` accepts any)."""
+    problem = name_problem(cfg["project_name"])
+    if problem:
+        raise ValueError(f"project_name {ascii(cfg['project_name'])[:80]} cannot be used: {problem}")
+    return cfg["project_name"]
+
+
+def same_name_key(name: str) -> str:
+    """Names with equal keys are treated as one project when deciding whose it is.
+    Qdrant tells ``Alpha`` from ``alpha``, but on a disk that ignores letter case or
+    Unicode form their collections share a folder."""
+    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", name).casefold())
+
+
+@dataclass(frozen=True)
+class ConfigSource:
+    """What ``carta.trust`` must know about the config a server URL came from."""
+    root: str                                   # directory holding .carta/
+    project_name: str
+    servers: tuple[tuple[str, str, str], ...]   # (service, config key, URL), all of them
+    shared: bool = False                        # may read other projects' collections
+
+
+class Endpoint(str):
+    """A server URL that remembers the config it was read from (``source``).
+
+    ``load_config`` returns these for every server a config names, so ``carta.backend``
+    and ``carta.qdrant`` can check the very config whose URL they were handed, with no
+    second read of the file, and without each caller passing the config along.
+    ``source`` is ``None`` for a URL a person typed. A URL rebuilt some other way (an
+    f-string) is a plain ``str``, and is never sent a saved key.
+    """
+    source: Optional[ConfigSource]
+
+    def __new__(cls, url: str, source: Optional[ConfigSource] = None):
+        self = super().__new__(cls, url)
+        self.source = source
+        return self
+
+    def __str__(self) -> str:
+        return self
+
+    def strip(self, *args) -> "Endpoint":
+        return Endpoint(super().strip(*args), self.source)
+
+    def rstrip(self, *args) -> "Endpoint":
+        return Endpoint(super().rstrip(*args), self.source)
+
+
 def sessions_auto_enabled(cfg: dict) -> bool:
     """True when this project opted in to session memory running on its own (the
     indexing hook and the session-start brief): ``modules.session_memory`` is not
@@ -431,6 +525,12 @@ def load_config(path: Path) -> dict:
             f"Field 'embed.ingest_ollama_url' must be a URL string, got {type(ingest).__name__}"
         )
     merged = _deep_merge(DEFAULTS, raw)
+    root = path.absolute().parent.parent
+    for path in (_RERANK_URL_KEY, _STALE_JUDGE_URL_KEY):
+        url = _nested(merged, path)
+        if url is not None and not isinstance(url, str):
+            raise ConfigError(
+                f"Field '{'.'.join(path)}' must be a URL string, got {type(url).__name__}")
     if merged["search"]["hyde"] is None:  # a bare `hyde:` with its keys commented out
         merged["search"]["hyde"] = dict(DEFAULTS["search"]["hyde"])
     hyde = merged["search"]["hyde"]
@@ -443,7 +543,55 @@ def load_config(path: Path) -> dict:
         raise ConfigError(
             f"Field 'search.hyde.sparse_query_repeat' must be an integer >= 1, got {repeat!r}"
         )
+    _bind_servers(merged, root)
     return merged
+
+
+def _represent_endpoint(dumper, url: Endpoint):
+    return dumper.represent_str("".join(url))
+
+
+yaml.add_representer(Endpoint, _represent_endpoint)
+yaml.add_representer(Endpoint, _represent_endpoint, Dumper=yaml.SafeDumper)
+
+
+# Every config key that names a server, with the service behind it. A new key that
+# holds a server URL must be added here (carta/tests/test_trust.py checks DEFAULTS).
+SERVER_KEYS = (
+    ("qdrant", ("qdrant_url",)),
+    ("ollama", ("embed", "ollama_url")),
+    ("ollama", ("embed", "ingest_ollama_url")),
+    ("ollama", ("search", "rerank", "llm_ollama_url")),
+    ("ollama", ("hooks", "stale_scan", "ollama_url")),
+)
+
+
+_NO_SCHEME_RE = re.compile(r"[A-Za-z0-9._-]+(?::[0-9]+)?(?=/|$)")
+
+
+def with_scheme(service: str, url: str) -> str:
+    """``host:6333`` as ``http://host:6333`` for Qdrant, whose client reads it that way."""
+    url = url.strip()
+    return f"http://{url}" if service == "qdrant" and _NO_SCHEME_RE.match(url) else url
+
+
+def _bind_servers(cfg: dict, root: Path) -> None:
+    """Replace every server URL in ``cfg`` by an ``Endpoint`` carrying its source."""
+    found = []
+    for service, path in SERVER_KEYS:
+        url = _nested(cfg, path)
+        if isinstance(url, str) and url.strip():
+            found.append((service, path, with_scheme(service, url)))
+    shared = cfg.get("cross_project_recall")
+    source = ConfigSource(
+        root=str(root), project_name=cfg["project_name"],
+        servers=tuple((service, ".".join(path), url) for service, path, url in found),
+        shared=isinstance(shared, dict) and bool(shared.get("enabled")))
+    for _service, path, url in found:
+        node = cfg
+        for part in path[:-1]:
+            node = node[part]
+        node[path[-1]] = Endpoint(url, source)
 
 
 # ---------------------------------------------------------------------------
@@ -457,9 +605,10 @@ def query_ollama_url(cfg: dict) -> str:
     """Ollama for the QUERY path: `embed.ollama_url`.
 
     Used by everything that runs while someone waits: the query embed (and HyDE) in
-    `carta search`, the MCP tools and the recall hook; the LLM reranker; the recall
-    hook's judge and long-prompt query extractor; the stale-scan judge; doctor's
-    recall checks. Single-host configs only ever set this key.
+    `carta search`, the MCP tools and the recall hook; the recall hook's judge and
+    long-prompt query extractor; doctor's recall checks. The LLM reranker and the
+    stale-scan judge use it too unless they name their own (`rerank_ollama_url`,
+    `stale_judge_ollama_url`). Single-host configs only ever set this key.
     """
     embed = cfg.get("embed") or {}
     url = embed.get("ollama_url") or DEFAULT_OLLAMA_URL
@@ -479,6 +628,38 @@ def ingest_ollama_url(cfg: dict) -> str:
     if isinstance(url, str) and url.strip():
         return url.strip().rstrip("/")
     return query_ollama_url(cfg)
+
+
+_RERANK_URL_KEY = ("search", "rerank", "llm_ollama_url")
+_STALE_JUDGE_URL_KEY = ("hooks", "stale_scan", "ollama_url")
+
+
+def _nested(cfg: dict, path: tuple[str, ...]):
+    node = cfg
+    for part in path:
+        node = node.get(part) if isinstance(node, dict) else None
+    return node
+
+
+def _component_ollama_url(cfg: dict, path: tuple[str, ...]) -> str:
+    url = _nested(cfg, path)
+    if isinstance(url, str) and url.strip():
+        return url.strip().rstrip("/")
+    return query_ollama_url(cfg)
+
+
+def rerank_ollama_url(cfg: dict) -> str:
+    """Ollama for the LLM reranker: `search.rerank.llm_ollama_url`, else
+    `embed.ollama_url` (#192)."""
+    return _component_ollama_url(cfg, _RERANK_URL_KEY)
+
+
+def stale_judge_ollama_url(cfg: dict) -> str:
+    """Ollama for the stale-scan / claude-md supersession judge:
+    `hooks.stale_scan.ollama_url`, else `embed.ollama_url` (#192). That judge is a
+    large model run before a push, so it can live on a GPU host while the
+    prompt-blocking calls stay local."""
+    return _component_ollama_url(cfg, _STALE_JUDGE_URL_KEY)
 
 
 def vision_num_ctx(cfg: dict) -> int:

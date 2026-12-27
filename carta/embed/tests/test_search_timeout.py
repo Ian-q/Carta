@@ -9,6 +9,8 @@ just as importantly, pin that callers who pass no budget are unaffected.
 
 from unittest.mock import MagicMock
 
+import requests
+
 import carta.embed.embed as embed_mod
 import carta.search.hybrid
 import carta.search.search
@@ -29,7 +31,7 @@ def test_get_embedding_default_timeout_is_60(monkeypatch):
         captured["timeout"] = kwargs.get("timeout")
         return _ok_response()
 
-    monkeypatch.setattr(embed_mod.requests, "post", fake_post)
+    monkeypatch.setattr(requests, "post", fake_post)
     embed_mod.get_embedding("hello")
     assert captured["timeout"] == 60
 
@@ -42,7 +44,7 @@ def test_get_embedding_honours_explicit_timeout(monkeypatch):
         captured["timeout"] = kwargs.get("timeout")
         return _ok_response()
 
-    monkeypatch.setattr(embed_mod.requests, "post", fake_post)
+    monkeypatch.setattr(requests, "post", fake_post)
     embed_mod.get_embedding("hello", timeout=2.5)
     assert captured["timeout"] == 2.5
 

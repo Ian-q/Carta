@@ -38,12 +38,13 @@ class Unreachable:
         return f"{self.name} at {self.url} unreachable ({self.reason})"
 
 
-def host_port(url: str) -> tuple[str, int] | None:
-    """(host, port) for an http(s) URL, defaulting the port by scheme."""
+def host_port(url: str, default_port: int | None = None) -> tuple[str, int] | None:
+    """(host, port) for an http(s) URL; without a port, ``default_port`` or the
+    scheme's (qdrant-client uses 6333 whatever the scheme)."""
     try:
         u = urlparse(url if "//" in url else f"//{url}")
         host = u.hostname
-        port = u.port or (443 if u.scheme == "https" else 80)
+        port = u.port or default_port or (443 if u.scheme == "https" else 80)
     except ValueError:
         return None
     return (host, port) if host else None
@@ -65,19 +66,29 @@ def _connect(host: str, port: int, timeout_s: float, out: dict) -> None:
 
 
 def probe(endpoints: dict[str, str], timeout_s: float = DEFAULT_CONNECT_TIMEOUT_S,
-          *, include_loopback: bool = False) -> list[Unreachable]:
+          *, include_loopback: bool = False,
+          default_ports: dict[str, int] | None = None) -> list[Unreachable]:
     """Connect to every endpoint at once; return the ones that did not answer.
 
     Bounded by `timeout_s` wall-clock in total (plus thread start-up), whatever the
-    resolver or the network does. `endpoints` maps a display name to a URL.
+    resolver or the network does. `endpoints` maps a display name to a URL;
+    `default_ports` gives the port for a name whose URL has none (Qdrant's). A server
+    `carta.trust` does not allow is not connected to.
     """
     results: list[tuple[str, str, dict, threading.Thread]] = []
     for name, url in endpoints.items():
         if not url or (not include_loopback and is_loopback_url(url)):
             continue
-        hp = host_port(url)
+        hp = host_port(url, (default_ports or {}).get(name))
         if hp is None:
             results.append((name, url, {"reason": "not a valid URL"}, None))
+            continue
+        from carta import trust
+        service = trust.QDRANT if (default_ports or {}).get(name) else trust.OLLAMA
+        try:
+            trust.check(service, url)
+        except trust.UntrustedServer:
+            results.append((name, url, {"reason": "not trusted on this machine"}, None))
             continue
         out: dict = {}
         t = threading.Thread(target=_connect, args=(hp[0], hp[1], timeout_s, out),

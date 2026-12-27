@@ -623,7 +623,7 @@ def test_export_import_round_trip(tmp_path, dest, net):
                for c in net.get.call_args_list)
 
     sent = []
-    net.post.side_effect = lambda url, files, timeout: (
+    net.post.side_effect = lambda url, files, timeout, **_kw: (
         sent.append(files["snapshot"][1].read()) or net.get.return_value)
     out = share.run_import(bundle, dest, verbose=False)
     assert sent == [b"BYTES"]

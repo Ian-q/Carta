@@ -41,7 +41,7 @@ def _overflow_then_ok(max_chars: int):
     from carta.embed.embed import _CONTEXT_OVERFLOW
     sent = []
 
-    def post(url, json, timeout):
+    def post(url, json, timeout, **_kw):
         sent.append(json["prompt"])
         resp = MagicMock()
         if len(json["prompt"]) > max_chars:
@@ -62,7 +62,7 @@ class TestTokenDenseTruncation:
         long_id = "https://example.invalid/d/" + "x" * 1200
         text = " ".join([long_id] * 12)  # 12 words, ~15k chars
         post, sent = _overflow_then_ok(max_chars=2000)
-        with patch("carta.embed.embed.requests.post", side_effect=post):
+        with patch("requests.post", side_effect=post):
             vec = get_embedding(text)
         assert len(vec) == 768
         assert len(sent[-1]) <= 2000
@@ -71,13 +71,13 @@ class TestTokenDenseTruncation:
         from carta.embed.embed import get_embedding
         text = "z" * 40000  # one 'word'
         post, _sent = _overflow_then_ok(max_chars=500)
-        with patch("carta.embed.embed.requests.post", side_effect=post):
+        with patch("requests.post", side_effect=post):
             assert len(get_embedding(text)) == 768
 
     def test_never_fitting_input_raises_typed_error(self):
         from carta.embed.embed import EmbedInputTooLong, get_embedding
         post, _sent = _overflow_then_ok(max_chars=0)
-        with patch("carta.embed.embed.requests.post", side_effect=post):
+        with patch("requests.post", side_effect=post):
             with pytest.raises(EmbedInputTooLong):
                 get_embedding("a reasonably sized chunk of ordinary text " * 20)
 

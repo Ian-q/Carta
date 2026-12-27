@@ -76,6 +76,57 @@ def _maybe_tune_workers(cfg: dict, skip: bool) -> dict:
     return cfg
 
 
+# Commands that cannot do their job without a server; the others that may contact one
+# carry on without it.
+_NEEDS_SERVER = ("embed", "search", "focus", "audit", "eval", "remember", "export", "recall")
+
+
+def _trust_gate(args) -> None:
+    """Before a typed command contacts a server its config names on another machine, ask
+    whether this machine trusts it (``carta.trust``). Exits when a command that needs one
+    may not use it. ``carta.backend`` refuses the request whatever happens here."""
+    cmd = args.command
+    action = getattr(args, f"{cmd.replace('-', '_')}_action", None)
+    fatal = cmd in _NEEDS_SERVER
+    prompt = True
+    if cmd == "embed" and getattr(args, "if_due", False):
+        return                                  # a scheduler runs it: never asks
+    if cmd == "import":
+        if args.qdrant_url:
+            return      # cmd_import asks about that server, run_import whose name it is
+        fatal = True
+    elif cmd == "sessions":
+        if (action not in ("index", "import-claude-mem") or args.dry_run
+                or getattr(args, "approved_endpoints", None)):
+            return                              # approve asks itself; the rest are hooks
+        fatal = True
+    elif cmd == "hook":
+        if action != "explain":
+            return                              # `check` runs from a git hook
+        fatal = True
+    elif cmd == "claude-md":
+        if action == "record":
+            return
+    elif cmd == "doctor":
+        prompt = not (args.json or args.yes or args.fix)
+    elif cmd not in ("scan", "status", *_NEEDS_SERVER):
+        return
+    from carta import trust
+    from carta.config import load_config
+    try:
+        cfg = load_config(find_config())
+    except Exception:
+        return                                  # the command reports it (or needs none)
+    if cmd in ("doctor", "status"):
+        # Both report an untrusted server themselves; only a terminal is worth asking.
+        if prompt and trust.interactive() and not getattr(args, "json", False):
+            trust.gate(cfg if cmd == "doctor" or args.check else None, fatal=False)
+        else:
+            trust.gate(None)                    # CARTA_TRUSTED_ORIGINS only
+        return
+    trust.gate(cfg, fatal=fatal)
+
+
 def _notify_if_update(cfg_path=None, cfg=None):
     """Call maybe_notify if we have a config context. Silently skips on error."""
     try:
@@ -118,7 +169,35 @@ def cmd_scan(args):
             print(f"  {s['doc']}: {s['suggested']} ({s['score']:.2f})")
     _notify_if_update(cfg_path, cfg)
 
+def _cmd_embed_if_due(args):
+    """``carta embed --if-due`` (#194): before the pipeline imports, so "not yet" is
+    fast."""
+    from carta.config import load_config
+    from carta.embed.schedule import run_if_due
+
+    if args.files or args.visual or args.repair or args.retry_failed:
+        print("Error: --if-due takes no files and does not combine with --visual, "
+              "--retry-failed or --repair.", file=sys.stderr)
+        sys.exit(2)
+    cfg_path = find_config()
+    cfg = load_config(cfg_path)
+    if not cfg["modules"].get("doc_embed"):
+        print("doc_embed module is disabled in config.", file=sys.stderr)
+        sys.exit(1)
+    if args.timeout is not None:
+        cfg["embed"]["file_timeout_s"] = args.timeout
+    try:  # as `carta embed` does, so `carta status` lists a scheduler-only project
+        from carta.registry import register_project
+        register_project(cfg_path.parent.parent, cfg["project_name"], cfg.get("qdrant_url"))
+    except Exception:
+        pass
+    sys.exit(run_if_due(cfg_path.parent.parent, cfg, cfg_path.parent / "embed.lock"))
+
+
 def cmd_embed(args):
+    # `is True`: rejects truthy MagicMocks in tests, as below.
+    if getattr(args, "if_due", False) is True:
+        _cmd_embed_if_due(args)
     from carta.config import load_config
     from carta.embed.orchestrator import run_embed, run_embed_file
     from carta.embed.lock import acquire as _acquire_embed_lock, EmbedLockHeld
@@ -628,7 +707,12 @@ def cmd_init(args):
         c = load_config(cp)
         register_project(cp.parent.parent, c["project_name"], c.get("qdrant_url"))
     except Exception:
-        pass
+        c = None
+
+    # A config that was already here can name other servers, or another project's name.
+    from carta import trust
+    if trust.gate(c, fatal=False) and c is not None:
+        trust.claim(c)
 
     _notify_if_update()
 
@@ -1417,7 +1501,10 @@ def cmd_export(args):
 def cmd_import(args):
     """Restore a shared embeddings bundle into the local Qdrant and wire up .carta/."""
     from carta.share import run_import
+    from carta import trust
     qdrant_url = getattr(args, "qdrant_url", None)
+    if qdrant_url:
+        qdrant_url = trust.gate_url(trust.QDRANT, qdrant_url)
     try:
         cfg_path = find_config()
         carta_dir = cfg_path.parent
@@ -1434,15 +1521,26 @@ def cmd_import(args):
               "Its collections would be uploaded there, and this project's searches and "
               "embeds would use it from now on.")
         try:
-            return input(f"Use {url}? [y/N] ").strip().lower() in ("y", "yes")
+            yes = input(f"Use {url}? [y/N] ").strip().lower() in ("y", "yes")
         except EOFError:
             return False
+        if yes:
+            trust.trust_origins([url], via="carta import")
+        return yes
 
     def confirm_replace(names: list[str]) -> bool:
         print("These existing collections do not belong to this directory's project:\n  "
               + "\n  ".join(names))
         try:
             return input("Delete and replace them? [y/N] ").strip().lower() in ("y", "yes")
+        except EOFError:
+            return False
+
+    def confirm_name(why: str) -> bool:
+        print(f"The project to restore as is not this directory's: {why}.\n"
+              "Its searches would then use the bundle's documents too.")
+        try:
+            return input("Restore under that name? [y/N] ").strip().lower() in ("y", "yes")
         except EOFError:
             return False
 
@@ -1458,6 +1556,7 @@ def cmd_import(args):
             confirm_url=confirm_url if interactive else None,
             replace_project=getattr(args, "replace_project", None),
             confirm_replace=confirm_replace if interactive else None,
+            confirm_name=confirm_name if interactive else None,
         )
     except (RuntimeError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
@@ -1502,10 +1601,16 @@ def cmd_status(args):
             register_project(repo_root, name, qdrant_url)
         except Exception:
             pass
+        from carta import trust
+        trusted = not trust.problems(cfg)
         current = status_mod.gather_project_status(
             repo_root, name=name, qdrant_url=qdrant_url,
-            check=check, ollama_url=ollama_url,
+            check=check and trusted, ollama_url=ollama_url,
         )
+        current["trusted"] = trusted
+    from carta.registry import registry_problem
+    if registry_problem():
+        print(f"Warning: {registry_problem()}. Other projects are not listed.", file=sys.stderr)
 
     # Candidate projects, in display order: the registry, then git worktrees of
     # every known project, then (with --scan) unregistered configs on disk. The
@@ -1620,7 +1725,9 @@ def cmd_status(args):
         # One probe per distinct endpoint, so a dead URL is flagged on every row.
         reach = {}
         for snap in others:
-            url = snap.get("qdrant_url")
+            snap["trusted"], url = status_mod.trusted_qdrant_url(snap["path"])
+            if not snap["trusted"]:
+                continue                        # not contacted
             if url and url not in reach:
                 reach[url] = status_mod.probe_qdrant(url)
             snap["endpoint_reachable"] = reach.get(url) if url else None
@@ -1733,6 +1840,10 @@ def cmd_claude_md(args):
         print(json.dumps({"recorded": True, "last_synced": now_iso}))
         sys.exit(0)
 
+    from carta import trust
+    if trust.problems(cfg):
+        print(json.dumps({"scanned": False, "reason": trust.REFUSED, "findings": []}))
+        sys.exit(0)
     try:
         out = claude_md.scan_claude_md(repo_root, cfg)
     except Exception as e:
@@ -1926,6 +2037,18 @@ def cmd_recall(args):
     run_recall(args)
 
 
+def cmd_auth(args):
+    """Machine-local keys for a remote Qdrant/Ollama (carta.auth, #192)."""
+    from carta.auth import run
+    run(args)
+
+
+def cmd_trust(args):
+    """Which servers on other machines Carta may use (carta.trust)."""
+    from carta.trust import run
+    run(args)
+
+
 def cmd_sessions(args):
     """Session memory: `carta sessions index` (see carta/sessions/cli.py)."""
     from carta.sessions.cli import run
@@ -1975,6 +2098,14 @@ def cmd_hook(args):
             sys.exit(0)
         stage = args.stage
         diff = getattr(args, "diff", None)
+        from carta import trust
+        if diff is not None and trust.interactive():
+            trust.gate(cfg, fatal=False)    # a person runs --diff; git runs the rest
+        elif diff is not None:
+            trust.gate(None)
+        if trust.problems(cfg):
+            print(f"carta stale-scan: skipped, {trust.REFUSED}", file=sys.stderr)
+            sys.exit(0)
         try:
             if diff is not None:
                 range_spec = diff or f"{stale_scan._default_branch(repo_root)}...HEAD"
@@ -2057,6 +2188,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="With --visual: first re-queue pages whose image descriptions failed "
              "in an earlier drain (recorded as visual_failed in the sidecar).",
+    )
+    embed_p.add_argument(
+        "--if-due",
+        action="store_true",
+        help="For a scheduler (see docs/scheduled-embed.md): do nothing when the last run is "
+             "newer than embed.if_due_interval_hours, nothing changed, or an embed is "
+             "already running. Prints only problems.",
     )
     embed_p.add_argument(
         "--redo-repeated",
@@ -2362,6 +2500,11 @@ def build_parser() -> argparse.ArgumentParser:
     impact_p.add_argument("--json", action="store_true", help="Print the result as JSON")
     impact_p.set_defaults(impact_usage=impact_p.format_usage())
 
+    from carta.auth import add_parser as _add_auth_parser
+    _add_auth_parser(sub)
+    from carta.trust import add_parser as _add_trust_parser
+    _add_trust_parser(sub)
+
     from carta.sessions.cli import add_parser as _add_sessions_parser
     from carta.sessions.cli import add_recall_parser as _add_recall_parser
     _add_sessions_parser(sub)
@@ -2392,6 +2535,8 @@ COMMANDS = {
     "graph": cmd_graph,
     "impact": cmd_impact,
     "sessions": cmd_sessions,
+    "auth": cmd_auth,
+    "trust": cmd_trust,
     "recall": cmd_recall,
 }
 
@@ -2412,6 +2557,7 @@ def main():
         sys.exit(1)
 
     try:
+        _trust_gate(args)
         COMMANDS[args.command](args)
     except KeyboardInterrupt:
         sys.exit(130)
