@@ -478,11 +478,21 @@ host is asleep, the hook prints one line and lets the prompt through. To keep qu
 `carta embed` uses a GPU machine, set `embed.ingest_ollama_url`. See
 [docs/split-host.md](docs/split-host.md).
 
+**Skipping prompts that ask nothing.** The hook stays silent, before any embedding or search, for
+prompts that are not information needs: the notice Claude Code submits when a background command
+completes or is stopped, bare slash commands (`/clear`, `/review-pr 42`), and short confirmations
+("yes", "go ahead", "commit this", "api error, please continue"). The whole prompt has to fit one of
+those shapes, so "yes, but why does the parser fail?", `/plan the cache rework` and a pasted stack
+trace are still searched. Skips are traced with a `"skip"` field (`task_notification`,
+`slash_command` or `confirmation`), and `carta hook explain "<prompt>"` shows them. Set
+`proactive_recall.skip_non_questions: false` to search every prompt.
+
 ### Hypothetical answers (HyDE)
 
 A short question and the passage that answers it often share almost no words — especially when
 the answer is buried deep in a long PDF. Give the search a **hypothetical answer** and it blends
-that into the semantic match (the keyword lane still uses the query):
+that into the semantic match (the keyword lane still uses the query unless you turn on the
+option below):
 
 ```bash
 carta search "why do cached pages sometimes show old prices" \
@@ -498,6 +508,17 @@ CLI's hybrid search), and MRR **0.55 → 0.65** on the hybrid
 CLI path. Carta never writes the hypothetical itself: a local `qwen3.5:9b` writer did not help, and
 the caller that benefits is already a frontier model. Full measurement in
 [the design spec](docs/archive/superpowers/specs/2026-09-21-hyde-hypothetical-query-design.md).
+
+**Keyword lane (opt-in).** `search.hyde.sparse: true` (or `--hyde-sparse` on one search) also adds
+the hypothetical to the BM25 query, so its vocabulary widens the keyword match too. The config key
+applies to the MCP tool as well. On the same 84 queries (re-embedded corpus, Claude-written
+hypotheticals) it lifted MRR **0.64 → 0.79** and recall@5 **0.80 → 0.90** over the semantic-only
+blend, with no recall loss on the exact-lookup queries. With passages written by a local
+`qwen3.5:9b` it made no reliable difference, so turn it on where a frontier model writes the
+hypothetical. `search.hyde.sparse_query_repeat` (default 1) weights the query's own terms more
+heavily; higher values only shrank the gain. These numbers are with
+reranking off: with a hypothetical in both lanes, every cross-encoder reranker tried lowered MRR by
+0.15 to 0.17, so do not expect them with `search.rerank.enabled: true`.
 
 ### Graph-aware retrieval (opt-in)
 
@@ -1230,13 +1251,31 @@ Code transcripts (whatever was typed or pasted into a session), so they travel o
 ```bash
 carta import carta-myproject-20260608.tar.gz
 carta import bundle.tar.gz --project otherproject   # restore under a different name
-carta import bundle.tar.gz --force                  # overwrite existing collections
+carta import bundle.tar.gz --force                  # overwrite this project's existing collections
+carta import bundle.tar.gz --qdrant-url http://localhost:6333   # choose the Qdrant server
 ```
 
 Import restores each collection, writes `config.yaml` and any missing sidecars into
 `.carta/`, and then `carta search` works immediately — no re-embedding. Existing
 sidecars are never overwritten; existing collections block the import unless
 `--force` is passed.
+
+Import does not trust the bundle. It checks everything in the manifest before it contacts
+a server or writes a file, and refuses bundles with links or paths that lead outside them.
+It restores into `--qdrant-url` if you give one, else the `qdrant_url` in this project's
+existing config, else the one in the bundle. If the bundle's server is on another machine,
+import asks first; without a terminal it stops and tells you to pass `--qdrant-url`.
+
+If the project has no `config.yaml` yet, import writes one with the server you actually used
+and only those bundle settings that must match the imported vectors: the embedding models,
+chunking and hybrid search. Everything else (Ollama URLs, `docs_root` and other paths,
+`excluded_paths`, session memory, hooks) uses the defaults. Import lists what it left out, so
+you can add back what you want.
+
+`--force` replaces collections only when they belong to this directory's project. For another
+project's collections, or in a directory with no config, import lists them and asks; without a
+terminal, pass `--replace-project NAME`. A bundle for a different project than this
+directory's is refused with `--force` unless you also pass `--project`.
 
 **Notes**
 

@@ -45,8 +45,13 @@ def _warn_sparse_fallback(coll_name: str, exc: Exception) -> None:
 
 def _lane_queries(client: QdrantClient, coll_name: str, query: str, dense_vec: list[float],
                   prefetch_limit: int, bm25_model: str,
-                  query_filter: Filter | None = None) -> tuple[list, list]:
+                  query_filter: Filter | None = None,
+                  sparse_hyde: tuple[str, int] | None = None) -> tuple[list, list]:
     """Query the dense and sparse lanes separately and return both point lists.
+
+    ``sparse_hyde`` — ``(hypothetical, query_repeat)``, set only when
+    ``search.hyde.sparse`` is on — adds a caller-written hypothetical to the BM25
+    query (``carta/search/hyde.py::sparse_blend``, #162). None sends the raw query.
 
     When the BM25 query cannot be encoded — fastembed missing, or its model not
     loadable (offline first run, reaped cache) — the sparse lane comes back empty
@@ -56,6 +61,11 @@ def _lane_queries(client: QdrantClient, coll_name: str, query: str, dense_vec: l
     """
     try:
         sv = embed_sparse_query(query, model_name=bm25_model)
+        if sparse_hyde is not None:
+            from carta.search import hyde
+            hypothetical, repeat = sparse_hyde
+            sv = hyde.sparse_blend(
+                sv, embed_sparse_query(hypothetical, model_name=bm25_model), repeat)
     except Exception as e:  # ImportError, model download/load failure, ...
         sv = None
         _warn_sparse_fallback(coll_name, e)
@@ -106,7 +116,8 @@ def _fuse_lanes(dense_points, sparse_points, top_n: int,
 
 def _hybrid_query_collection(client, coll_name, query, dense_vec, top_n,
                               prefetch_limit, bm25_model, query_filter=None,
-                              rrf_k: int = QDRANT_RRF_K):
+                              rrf_k: int = QDRANT_RRF_K,
+                              sparse_hyde: tuple[str, int] | None = None):
     """Run a hybrid BM25+dense query, fused client-side so per-lane ranks are available.
 
     Fetches `prefetch_limit` candidates from each of the dense and sparse
@@ -121,12 +132,15 @@ def _hybrid_query_collection(client, coll_name, query, dense_vec, top_n,
     `query_filter` (optional) is applied to BOTH lanes so the filter takes
     effect before fusion (used by run_focus to scope to one file).
 
+    `sparse_hyde` (optional) is passed to `_lane_queries`; see there.
+
     Returns a list of dicts: `{"point": <qdrant point>, "score": float,
     "ranks": {"dense": int | None, "sparse": int | None},
     "dense_score": float | None}`.
     """
     dense_points, sparse_points = _lane_queries(
         client, coll_name, query, dense_vec, prefetch_limit, bm25_model, query_filter,
+        sparse_hyde=sparse_hyde,
     )
     return _fuse_lanes(dense_points, sparse_points, top_n, rrf_k)
 

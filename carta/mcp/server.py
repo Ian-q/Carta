@@ -109,8 +109,8 @@ def carta_search(
                need to be correct: it is blended into the semantic match so documents
                worded differently from the question are found (measured on the dense
                lane alone: MRR +0.24, recall@5 0.54 -> 0.77 on a hard eval set). It moves the semantic (dense)
-               lane only; the keyword lane and the visual (page-image) lane still
-               search with `query`.
+               lane; the keyword lane searches with `query` alone unless the project
+               sets `search.hyde.sparse`, and the visual (page-image) lane always does.
 
     Returns:
         List of result dicts: {score, source, page, section_heading, excerpt,
