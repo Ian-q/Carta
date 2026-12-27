@@ -12,6 +12,8 @@ CARTA_COLLECTION_PATTERN = re.compile(r"^(\w+)_(doc|notes|session|visual)$")
 
 # Valid collection types
 COLLECTION_TYPES = ["doc", "notes", "session", "visual"]
+# Created by `carta init` before 0.10.0; still found on older servers and in bundles.
+RETIRED_COLLECTION_TYPES = ["quirk"]
 
 SEARCH_SCOPES = ("repo", "shared")
 

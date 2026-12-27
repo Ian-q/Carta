@@ -1230,13 +1230,31 @@ Code transcripts (whatever was typed or pasted into a session), so they travel o
 ```bash
 carta import carta-myproject-20260608.tar.gz
 carta import bundle.tar.gz --project otherproject   # restore under a different name
-carta import bundle.tar.gz --force                  # overwrite existing collections
+carta import bundle.tar.gz --force                  # overwrite this project's existing collections
+carta import bundle.tar.gz --qdrant-url http://localhost:6333   # choose the Qdrant server
 ```
 
 Import restores each collection, writes `config.yaml` and any missing sidecars into
 `.carta/`, and then `carta search` works immediately — no re-embedding. Existing
 sidecars are never overwritten; existing collections block the import unless
 `--force` is passed.
+
+Import does not trust the bundle. It checks everything in the manifest before it contacts
+a server or writes a file, and refuses bundles with links or paths that lead outside them.
+It restores into `--qdrant-url` if you give one, else the `qdrant_url` in this project's
+existing config, else the one in the bundle. If the bundle's server is on another machine,
+import asks first; without a terminal it stops and tells you to pass `--qdrant-url`.
+
+If the project has no `config.yaml` yet, import writes one with the server you actually used
+and only those bundle settings that must match the imported vectors: the embedding models,
+chunking and hybrid search. Everything else (Ollama URLs, `docs_root` and other paths,
+`excluded_paths`, session memory, hooks) uses the defaults. Import lists what it left out, so
+you can add back what you want.
+
+`--force` replaces collections only when they belong to this directory's project. For another
+project's collections, or in a directory with no config, import lists them and asks; without a
+terminal, pass `--replace-project NAME`. A bundle for a different project than this
+directory's is refused with `--force` unless you also pass `--project`.
 
 **Notes**
 
