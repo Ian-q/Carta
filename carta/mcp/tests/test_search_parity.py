@@ -170,17 +170,17 @@ def test_failures_come_back_as_error_dicts(spy, monkeypatch, exc, code):
 
 
 def test_visual_hit_carries_its_page_image(spy, monkeypatch):
-    png = spy.root / ".carta" / "visual" / "page5.png"
+    png = spy.root / ".carta" / "visual_cache" / "sheet" / "page_0005.png"
     png.parent.mkdir(parents=True)
-    png.write_bytes(b"PNGDATA")
+    png.write_bytes(b"\x89PNG\r\n\x1a\nDATA")
 
     monkeypatch.setattr(spy.server, "run_search", lambda q, cfg, **kw: [
         {"score": 0.03, "source": "docs/sheet.pdf (page 5)", "excerpt": "[Visual result]",
          "type": "visual", "page": 5, "section_heading": "", "text_source": "visual",
-         "png_path": ".carta/visual/page5.png"}])
+         "png_path": ".carta/visual_cache/sheet/page_0005.png"}])
     (item,) = spy.server.carta_search("q")
     assert item["type"] == "visual"
-    assert item["image_b64"] == "UE5HREFUQQ=="
+    assert item["image_b64"] == "iVBORw0KGgpEQVRB"
     assert "png_path" not in item
 
 

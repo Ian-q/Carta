@@ -1179,3 +1179,55 @@ def test_audit_reports_repeated_ocr_pages():
              "docs/y.md": [{"id": "3", "payload": _point(1, LOOPED, source=None)}]}
     (issue,) = detect_repeated_ocr(index)
     assert issue["file_path"] == "docs/x.pdf" and issue["pages"] == [2]
+
+
+# --- page images stay inside the repository (#232) in the OCR-only-capable drain ---
+
+def test_drain_ignores_an_image_folder_outside_the_repo(monkeypatch, tmp_path, capsys):
+    repo = tmp_path / "repo"
+    sc = {"current_path": "docs/x.pdf", "slug": "x", VISUAL_PENDING_KEY: [1], VISUAL_DONE_KEY: []}
+    _, built, _, _ = _text_only_env(monkeypatch, repo, available=True, sc=sc)
+    carta.embed.visual_drain.run_visual_embed(repo, {
+        "qdrant_url": "x", "embed": {"colpali_sidecar_path": str(tmp_path / "elsewhere")}})
+    assert [k["cache_dir"] for k in built] == [str(repo / ".carta/visual_cache")]
+    assert "colpali_sidecar_path not used" in "".join(capsys.readouterr())
+
+
+@pytest.mark.parametrize("pending,done,text_only", [
+    ([1, 2], [], []),        # the normal drain
+    ([], [1, 2], [1, 2]),    # adding vectors to pages drained without ColPali
+])
+def test_refused_page_image_fails_that_page_only(
+        monkeypatch, tmp_path, capsys, pending, done, text_only):
+    from carta.embed.containment import UnsafeWriteError
+    real_colpali = carta.embed.visual_drain._colpali_one_page
+    sc = {"current_path": "docs/x.pdf", "slug": "x", VISUAL_PENDING_KEY: pending,
+          VISUAL_DONE_KEY: done, "visual_text_only": text_only}
+    read, _, _, _ = _text_only_env(monkeypatch, tmp_path, available=True, sc=sc)
+    monkeypatch.setattr("carta.embed.visual_drain._colpali_one_page", real_colpali)
+    monkeypatch.setattr("carta.embed.visual_drain.upsert_visual_pages", lambda p, *a, **k: len(p))
+
+    def save(pdf, page, png):
+        if page == 1:
+            raise UnsafeWriteError("Not written: page 1 leads outside")
+        return tmp_path / ".carta/visual_cache/x/page.png"
+    embedder = MagicMock()
+    embedder.embed_pdf_pages.return_value = [{"png_bytes": b"p", "vectors": [[0.0]]}]
+    embedder.save_page_cache.side_effect = save
+    monkeypatch.setattr("carta.embed.colpali.ColPaliEmbedder", lambda **k: embedder)
+
+    def one_page(sc, page, cfg, client, root, router, emb, verbose=False, watch=None, **k):
+        real_colpali(sc, page, cfg, client, root, emb, verbose, watch)
+        return {"text_chunks": 1, "failed_descriptions": []}
+    monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page", one_page)
+
+    summary = carta.embed.visual_drain.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
+
+    assert summary["pages_failed"] == 1
+    assert summary["pages_embedded"] + summary["vectors_added"] == 1
+    assert "page 1 leads outside" in capsys.readouterr().out
+    after = read()
+    if pending:
+        assert after[VISUAL_PENDING_KEY] == [1] and after[VISUAL_DONE_KEY] == [2]
+    else:
+        assert after["visual_text_only"] == [1]

@@ -14,7 +14,9 @@ from pathlib import Path
 
 from carta.config import collection_name, find_config
 from carta.embed.cancel import EmbedCancelled
-from carta.embed.containment import OutsideRepoError, SourceGuard, docs_root_problem
+from carta.embed.containment import (
+    OutsideRepoError, SourceGuard, UnsafeWriteError, docs_root_problem, write_problem,
+)
 from carta.embed.discovery import (
     _iter_inductable_files, detect_orphaned_sidecars, discover_pending_files, is_lfs_pointer,
 )
@@ -298,6 +300,13 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
         summary["errors"].append(err)
         return summary
 
+    why = write_problem(repo_root, ".carta/sidecars", cfg)
+    if why:
+        err = f"carta embed: ERROR — {why}. Remove the link."
+        print(err, file=sys.stderr, flush=True)
+        summary["errors"].append(err)
+        return summary
+
     # Migrate any co-located sidecars from old format to .carta/sidecars/
     # (fenced: never enters worktrees, nested repos or excluded paths).
     migrate_sidecars(repo_root, verbose=verbose, cfg=cfg)
@@ -357,7 +366,12 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
             sc_path = sidecar_path(file_path, repo_root)
             if not sc_path.exists() and guard.source(file_path.relative_to(repo_root)):
                 stub = generate_sidecar_stub(file_path, repo_root, cfg)
-                write_sidecar(file_path, stub, repo_root)
+                try:
+                    write_sidecar(file_path, stub, repo_root)
+                except UnsafeWriteError as e:
+                    print(f"Warning: {file_path.relative_to(repo_root)} not embedded. {e}",
+                          file=sys.stderr, flush=True)
+                    continue
                 if verbose:
                     print(f"  inducted: {file_path.relative_to(repo_root)}", flush=True)
 

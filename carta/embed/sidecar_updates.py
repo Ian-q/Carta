@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Optional
 
 from carta.config import collection_for_doc_type
+from carta.embed.containment import write_problem
 from carta.embed.discovery import _SUPPORTED_EXTENSIONS
 from carta.embed.filetypes import EMBEDDABLE_SUFFIXES
 from carta.embed.induct import read_sidecar, sidecar_path, legacy_candidates, SPREADSHEET_SUFFIXES
@@ -260,6 +261,10 @@ def migrate_sidecars(repo_root: Path, verbose: bool = False, cfg: Optional[dict]
                 if verbose:
                     print(f"  legacy sidecar left in place (canonical exists): "
                           f"{old_path.relative_to(repo_root)}", flush=True)
+                continue
+            why = write_problem(repo_root, new_path, cfg)
+            if why:
+                print(f"Warning: legacy sidecar left in place: {why}", file=sys.stderr, flush=True)
                 continue
             new_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(old_path), str(new_path))

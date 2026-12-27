@@ -21,16 +21,16 @@ from carta.embed.embed import (
     UPSERT_CLIENT_TIMEOUT_S,
 )
 from carta.embed.file_embed import _delete_visual_orphans, _split_vision_text
-from carta.embed.containment import SourceGuard
+from carta.embed.containment import SourceGuard, page_image_dir
 from carta.embed.induct import checked_sidecar, read_sidecar, iter_canonical_sidecars
 from carta.embed.lifecycle import delete_other_points
 from carta.embed.sidecar_updates import _update_sidecar
 from carta.embed.sidecar_walk import iter_sidecar_files
 from carta.embed.status import StatusWriter
 from carta.embed.visual_queue import (
-    move_to_done, requeue_failed_pages, requeue_for_redo, set_text_only, text_only_pages, VISUAL_PENDING_KEY, VISUAL_DONE_KEY,
-    VISUAL_TEXT_CHUNKS_KEY, VISUAL_FAILED_KEY, VISUAL_REDO_KEY,
-    VISUAL_TEXT_ONLY_KEY,
+    move_to_done, requeue_failed_pages, requeue_for_redo, set_text_only, text_only_pages,
+    VISUAL_PENDING_KEY, VISUAL_DONE_KEY, VISUAL_TEXT_CHUNKS_KEY, VISUAL_FAILED_KEY,
+    VISUAL_REDO_KEY, VISUAL_TEXT_ONLY_KEY,
 )
 from carta.qdrant import make_client
 
@@ -535,14 +535,11 @@ def _make_colpali_embedder(cfg: dict, repo_root: Path):
     except Exception:
         pass
     embed_cfg = cfg.get("embed", {}) or {}
-    cache_dir = Path(embed_cfg.get("colpali_sidecar_path", ".carta/visual_cache/"))
-    if not cache_dir.is_absolute():
-        cache_dir = repo_root / cache_dir
     return ColPaliEmbedder(
         model_name=embed_cfg.get("colpali_model", "vidore/colqwen2-v1.0-hf"),
         device=embed_cfg.get("colpali_device", "cpu"),
         batch_size=embed_cfg.get("colpali_batch_size", 1),
-        cache_dir=str(cache_dir),
+        cache_dir=str(page_image_dir(repo_root, embed_cfg)),
     )
 
 

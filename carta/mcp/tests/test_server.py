@@ -542,17 +542,6 @@ def test_carta_scan_config_not_found():
         _restore_server_functions(server, originals)
 
 
-# ---------------------------------------------------------------------------
-# Visual page images
-# ---------------------------------------------------------------------------
-
-def test_load_image_as_base64_returns_empty_on_missing_file():
-    """_load_image_as_base64 returns empty string when PNG doesn't exist."""
-    from carta.mcp.server import _load_image_as_base64
-    result = _load_image_as_base64(Path("/nonexistent/path.png"))
-    assert result == ""
-
-
 def test_carta_embed_returns_busy_when_lock_held(tmp_path):
     """carta_embed must refuse with a busy error (not race the cleanup-delete) when
     another live writer holds the embed lock — e.g. a CLI proj-a (audit CA-5/12)."""

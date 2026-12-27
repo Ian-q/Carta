@@ -21,7 +21,8 @@ Folders are compared by identity (device and inode), not by path text, because o
 can have several paths: letter case, macOS firmlinks, bind mounts. What cannot be checked
 is refused.
 
-:func:`inside_carta_dir` is the matching check for files Carta writes or deletes.
+:func:`write_problem` is the matching check for files Carta writes, and
+:func:`inside_carta_dir` the stricter one for files named after a sidecar field.
 
 Stdlib + PyYAML only: `carta status` imports this.
 """
@@ -49,6 +50,10 @@ _warned: set[tuple[str, str]] = set()
 
 class OutsideRepoError(ValueError):
     """A file named for embedding is not one of this repository's sources."""
+
+
+class UnsafeWriteError(OSError):
+    """Writing a file would leave the repository, through a setting or a symlink."""
 
 
 def inside_repo(repo_root: Path, rel: str) -> bool:
@@ -131,6 +136,94 @@ def inside_carta_dir(repo_root: Path, subdir: str, target: Path) -> bool:
     return real != base and real.is_relative_to(base)
 
 
+def write_problem(repo_root: Path, target, cfg: Optional[dict] = None) -> Optional[str]:
+    """Why Carta must not write ``target`` (relative to ``repo_root``, or absolute), or None.
+
+    With symlinks resolved, a file named under ``.carta/`` must stay in the project's
+    ``.carta`` folder, and any other in the repository or its docs folder. git's own files
+    are refused. ``.carta`` itself may be a symlink: that is where the user keeps this
+    project's state.
+    """
+    root = Path(repo_root)
+    try:
+        named = Path(_join(root, os.fspath(target)))
+        real = _real(root / target)
+        carta = Path(_join(root, ".carta"))
+        if named.is_relative_to(carta):
+            allowed, where = [_real(carta)], "this project's .carta folder"
+        else:
+            allowed, where = [_real(root)], "this repository"
+            if cfg is None:
+                cfg = project_config(root)
+            docs_root = cfg.get("docs_root")
+            if not isinstance(docs_root, str) or not docs_root:
+                docs_root = DEFAULT_DOCS_ROOT
+            if docs_root_problem(root, docs_root) is None:
+                allowed.append(_real(_join(root, docs_root)))
+    except (OSError, ValueError, RuntimeError, TypeError):
+        return f"{target!r} is not a valid path"
+    inside = [real.relative_to(a) for a in allowed if real.is_relative_to(a)]
+    if not inside:
+        return f"{named} leads to {real}, outside {where}"
+    if any(p.casefold() == ".git" for rel in inside for p in rel.parts):
+        return f"{named} leads to one of git's own files"
+    return None
+
+
+def require_writable(repo_root: Path, target, cfg: Optional[dict] = None) -> None:
+    """Raise :class:`UnsafeWriteError` when :func:`write_problem` finds one."""
+    why = write_problem(repo_root, target, cfg)
+    if why:
+        raise UnsafeWriteError(f"Not written: {why}")
+
+
+DEFAULT_PAGE_IMAGES = ".carta/visual_cache/"
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+def page_image_dir(repo_root: Path, embed_cfg: Optional[dict]) -> Path:
+    """The folder for rendered PDF pages: ``embed.colpali_sidecar_path``, or the default
+    one (with a warning) when that setting leads outside the repository. Raises
+    :class:`UnsafeWriteError` when the default one is itself a link out of ``.carta``."""
+    raw = (embed_cfg or {}).get("colpali_sidecar_path") or DEFAULT_PAGE_IMAGES
+    why = write_problem(repo_root, raw)
+    if why is None:
+        return Path(repo_root) / raw
+    _warn_once(repo_root, str(raw), f"Warning: embed.colpali_sidecar_path not used: {why}. "
+                                    f"Using {DEFAULT_PAGE_IMAGES}.")
+    require_writable(repo_root, DEFAULT_PAGE_IMAGES)
+    return Path(repo_root) / DEFAULT_PAGE_IMAGES
+
+
+def read_page_png(repo_root: Path, embed_cfg: Optional[dict], png_path=None, *,
+                  cached=None) -> Optional[bytes]:
+    """A page image, or None unless it is a PNG file inside :func:`page_image_dir`.
+
+    ``png_path`` is relative to the repository or absolute, and may come from the index,
+    which is not trusted. ``cached`` is relative to the image folder instead."""
+    try:
+        folder = page_image_dir(repo_root, embed_cfg)
+        path = folder / cached if cached is not None else Path(repo_root) / png_path
+        real, folder = _real(path), _real(folder)
+        if real == folder or not real.is_relative_to(folder) or not real.is_file():
+            return None
+        with open(real, "rb") as f:
+            if f.read(len(_PNG_MAGIC)) != _PNG_MAGIC:
+                return None
+            f.seek(0)
+            return f.read()
+    except (OSError, ValueError, RuntimeError, TypeError):
+        return None
+
+
+def _warn_once(repo_root: Path, about: str, message: str) -> None:
+    key = (str(repo_root), about)
+    if key not in _warned:
+        _warned.add(key)
+        from carta.sessions.consent import safe_text
+        print(safe_text(message), file=sys.stderr, flush=True)
+
+
 def _real(path) -> Path:
     return Path(os.path.realpath(path))
 
@@ -168,7 +261,7 @@ def _lid(path: Path) -> Optional[tuple[int, int]]:
     return st.st_dev, st.st_ino
 
 
-def _project_config(repo_root: Path) -> dict:
+def project_config(repo_root: Path) -> dict:
     try:
         text = (Path(repo_root) / ".carta" / "config.yaml").read_text(encoding="utf-8")
         data = yaml.safe_load(text)
@@ -183,7 +276,7 @@ class SourceGuard:
 
     def __init__(self, repo_root: Path, cfg: Optional[dict] = None):
         self.repo_root = Path(repo_root)
-        cfg = cfg if cfg is not None else _project_config(repo_root)
+        cfg = cfg if cfg is not None else project_config(repo_root)
         docs_root = cfg.get("docs_root")
         if not isinstance(docs_root, str) or not docs_root:
             docs_root = DEFAULT_DOCS_ROOT
@@ -295,10 +388,7 @@ class SourceGuard:
 
     def _warn(self, current_path, why: str) -> None:
         """Say once that ``current_path`` was skipped."""
+        from carta.sessions.consent import safe_text
         shown = str(current_path)
-        key = (str(self.repo_root), shown)
-        if key not in _warned:
-            _warned.add(key)
-            from carta.sessions.consent import safe_text
-            print(f"Warning: skipped {safe_text(shown)[:200]}: {safe_text(why)}.",
-                  file=sys.stderr, flush=True)
+        _warn_once(self.repo_root, shown,
+                   f"Warning: skipped {safe_text(shown)[:200]}: {why}.")
