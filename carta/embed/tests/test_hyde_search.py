@@ -1,7 +1,8 @@
 """run_search(..., hypothetical=) — HyDE on the CLI/hybrid path.
 
 By default only the dense lane sees the hypothetical: BM25 keeps the raw query unless
-the opt-in search.hyde.sparse is on (#162), and with no hypothetical nothing may change. Spec: docs/archive/superpowers/specs/2026-09-21-hyde-hypothetical-query-design.md
+the opt-in search.hyde.sparse is on (#162), and with no hypothetical nothing may change.
+Spec: docs/archive/superpowers/specs/2026-09-21-hyde-hypothetical-query-design.md
 """
 import math
 

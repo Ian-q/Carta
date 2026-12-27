@@ -423,6 +423,8 @@ def load_config(path: Path) -> dict:
             f"Field 'embed.ingest_ollama_url' must be a URL string, got {type(ingest).__name__}"
         )
     merged = _deep_merge(DEFAULTS, raw)
+    if merged["search"]["hyde"] is None:  # a bare `hyde:` with its keys commented out
+        merged["search"]["hyde"] = dict(DEFAULTS["search"]["hyde"])
     hyde = merged["search"]["hyde"]
     if not isinstance(hyde, dict):
         raise ConfigError(f"Field 'search.hyde' must be a mapping, got {type(hyde).__name__}")

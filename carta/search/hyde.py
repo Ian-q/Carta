@@ -23,8 +23,12 @@ from carta.embed.sparse import SparseVec
 HYPOTHETICAL_PREFIX = "search_document: "
 
 # How many times the query counts against the hypothetical's one. query2doc repeats the
-# query 5 times; on the 84-query set 1 was best, and every cross-validation fold picked it:
-# the gain shrinks steadily as the repeat grows and is gone by 20 (#162).
+# query 5 times; on the 84-query set 1 was the best repeat >= 1, and the gain shrinks steadily
+# as the repeat grows and is gone by 20 (#162). It is the edge of the allowed range, not an
+# optimum: the hypothetical alone (repeat 0) scored a little higher, MRR 0.817 vs 0.787, a
+# difference within noise (+0.030, 95% CI -0.016..+0.077). It is not offered because it drops
+# the user's own terms from the keyword query, so an off-topic hypothetical would take the
+# lane over completely.
 DEFAULT_SPARSE_QUERY_REPEAT = 1
 
 

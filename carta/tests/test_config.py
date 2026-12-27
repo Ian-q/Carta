@@ -188,6 +188,17 @@ def test_hyde_sparse_defaults_off():
     assert DEFAULTS["search"]["hyde"] == {"sparse": False, "sparse_query_repeat": 1}
 
 
+def test_bare_hyde_key_means_defaults(tmp_path):
+    """`hyde:` with its keys commented out parses as null; it must not break every command."""
+    from carta.config import DEFAULTS
+    p = tmp_path / "config.yaml"
+    p.write_text("project_name: demo\nqdrant_url: http://localhost:6333\n"
+                 "search:\n  hyde:\n    # sparse: true\n")
+    cfg = load_config(p)
+    assert cfg["search"]["hyde"] == DEFAULTS["search"]["hyde"]
+    assert cfg["search"]["hyde"] is not DEFAULTS["search"]["hyde"]
+
+
 @pytest.mark.parametrize("hyde, field", [
     (True, "search.hyde"),
     ({"sparse": "yes"}, "search.hyde.sparse"),

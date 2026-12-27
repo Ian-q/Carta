@@ -507,7 +507,9 @@ hypotheticals) it lifted MRR **0.64 → 0.79** and recall@5 **0.80 → 0.90** ov
 blend, with no recall loss on the exact-lookup queries. With passages written by a local
 `qwen3.5:9b` it made no reliable difference, so turn it on where a frontier model writes the
 hypothetical. `search.hyde.sparse_query_repeat` (default 1) weights the query's own terms more
-heavily; higher values only shrank the gain.
+heavily; higher values only shrank the gain. These numbers are with
+reranking off: with a hypothetical in both lanes, every cross-encoder reranker tried lowered MRR by
+0.15 to 0.17, so do not expect them with `search.rerank.enabled: true`.
 
 ### Graph-aware retrieval (opt-in)
 
