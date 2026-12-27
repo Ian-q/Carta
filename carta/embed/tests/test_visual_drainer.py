@@ -288,11 +288,81 @@ def test_drainer_leaves_failed_page_pending(monkeypatch, tmp_path):
     assert sc[VISUAL_PENDING_KEY] == [1]
 
 
-def test_drainer_preflight_when_visual_unavailable(monkeypatch, tmp_path):
-    monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: False, raising=False)
+def _text_only_env(monkeypatch, tmp_path, *, available, sc):
+    """A real sidecar on disk, a router that OCRs, and a recording embedder."""
+    from carta.embed.induct import sidecar_path
+    import yaml
+    src = _touch(tmp_path, sc["current_path"])
+    sc_path = sidecar_path(src, tmp_path)
+    sc_path.parent.mkdir(parents=True, exist_ok=True)
+    sc_path.write_text(yaml.safe_dump(sc))
+    built, vectors, ocr = [], [], []
+    monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: available)
+    monkeypatch.setattr("carta.embed.colpali.ColPaliEmbedder",
+                        lambda **k: built.append(k) or MagicMock())
+    monkeypatch.setattr("carta.vision.router.SmartRouter", lambda cfg: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain._delete_visual_orphans", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.visual_drain._drain_text_counts", lambda *a: {})
+    monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page",
+                        lambda s, page, *a, **k: ocr.append(page) or
+                        {"text_chunks": 1, "failed_descriptions": []})
+    monkeypatch.setattr("carta.embed.visual_drain._colpali_one_page",
+                        lambda s, page, *a, **k: vectors.append(page))
+    return (lambda: yaml.safe_load(sc_path.read_text())), built, ocr, vectors
+
+
+@pytest.mark.parametrize("enabled,available,mode", [
+    (False, True, "off"), (None, False, "unavailable"), (True, False, "unavailable")])
+def test_drain_without_colpali_does_ocr_only(monkeypatch, tmp_path, enabled, available, mode):
+    """#226: opted out or not installed: OCR runs, no model is built, pages are done."""
+    sc = {"current_path": "docs/x.pdf", "slug": "x", VISUAL_PENDING_KEY: [1, 2],
+          VISUAL_DONE_KEY: []}
+    read, built, ocr, _ = _text_only_env(monkeypatch, tmp_path, available=available, sc=sc)
+    summary = carta.embed.visual_drain.run_visual_embed(
+        tmp_path, {"qdrant_url": "x", "embed": {"colpali_enabled": enabled}})
+    assert summary["colpali"] == mode
+    assert (summary["pages_embedded"], summary["pages_failed"]) == (2, 0)
+    assert built == [] and ocr == [1, 2]
+    after = read()
+    assert after[VISUAL_PENDING_KEY] == [] and after[VISUAL_DONE_KEY] == [1, 2]
+    assert after["visual_text_only"] == [1, 2]
+
+
+def test_turning_colpali_on_later_adds_only_the_vectors(monkeypatch, tmp_path):
+    """#226: page 9 is stale (no longer done) and page 3 already has its vector."""
+    sc = {"current_path": "docs/x.pdf", "slug": "x", VISUAL_PENDING_KEY: [],
+          VISUAL_DONE_KEY: [1, 2, 3], "visual_text_only": [1, 2, 9]}
+    read, built, ocr, vectors = _text_only_env(monkeypatch, tmp_path, available=True, sc=sc)
     summary = carta.embed.visual_drain.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
-    assert summary.get("status") == "visual_unavailable"
-    assert summary["pages_embedded"] == 0
+    assert len(built) == 1 and ocr == [] and vectors == [1, 2]
+    assert summary["vectors_added"] == 2
+    assert read()[VISUAL_DONE_KEY] == [1, 2, 3]
+    assert carta.embed.visual_drain.text_only_pages(read()) == []
+
+
+def test_page_without_an_embedder_writes_no_vector(monkeypatch, tmp_path):
+    """#226: the real page function never touches the _visual collection."""
+    import pymupdf
+    doc = pymupdf.open(); doc.new_page()
+    (tmp_path / "docs").mkdir(); doc.save(str(tmp_path / "docs/x.pdf"))
+    monkeypatch.setattr("carta.embed.visual_drain.upsert_visual_pages",
+                        lambda *a, **k: pytest.fail("no page vector expected"))
+    monkeypatch.setattr("carta.embed.visual_drain.upsert_chunks", lambda c, cfg, client=None: len(c))
+    router = MagicMock()
+    router._route.return_value = [{"text": "Pin 1 is VCC", "image_index": 0}]
+    router.pop_failures.return_value = []
+    out = carta.embed.visual_drain._visual_embed_one_page(
+        {"current_path": "docs/x.pdf", "slug": "x"}, 1, {"project_name": "p", "embed": {}},
+        MagicMock(), tmp_path, router, None)
+    assert out["text_chunks"] == 1
+
+
+def test_text_only_pages_are_not_visual_drift():
+    """#226: carta doctor must not report the missing vectors as damage."""
+    from carta.embed.integrity import _visual_page_drift
+    sc = {VISUAL_DONE_KEY: [1, 2], "visual_text_only": [1, 2]}
+    assert _visual_page_drift(sc, "docs/x.pdf", 0, set(), True) is None
 
 
 def test_pass2_chunks_carry_sidecar_generation(monkeypatch, tmp_path):

@@ -212,14 +212,14 @@ def cmd_embed(args):
         repo_root = cfg_path.parent.parent
         retry_failed = getattr(args, "retry_failed", False) is True
         summary = run_visual_embed(repo_root, cfg, verbose=True, retry_failed=retry_failed)
-        status = summary.get("status", "")
-        if status == "visual_unavailable":
-            sys.exit(1)
         print(
             f"carta embed --visual: {summary['pages_embedded']} page(s) embedded, "
             f"{summary['pages_failed']} failed, across {summary['files']} file(s).",
             flush=True,
         )
+        if summary.get("vectors_added"):
+            print(f"  {summary['vectors_added']} page vector(s) added to pages drained "
+                  f"earlier without ColPali.", flush=True)
         missing = summary.get("files_missing") or []
         if missing:
             print(

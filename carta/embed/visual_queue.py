@@ -19,6 +19,27 @@ VISUAL_TEXT_CHUNKS_KEY = "visual_text_chunks"
 # other output was stored); `carta embed --visual --retry-failed` re-queues it.
 VISUAL_FAILED_KEY = "visual_failed"
 
+# [page] — done pages that got OCR text but no ColPali page vector, because ColPali
+# was off or not installed (#226). A later drain with ColPali on adds the vectors
+# without redoing the OCR. Only entries also in visual_done count.
+VISUAL_TEXT_ONLY_KEY = "visual_text_only"
+
+
+def text_only_pages(sidecar: dict) -> list[int]:
+    """Done pages still missing the ColPali vector an earlier drain skipped (#226)."""
+    done = set(sidecar.get(VISUAL_DONE_KEY, []) or [])
+    return sorted(p for p in sidecar.get(VISUAL_TEXT_ONLY_KEY, []) or [] if p in done)
+
+
+def set_text_only(sidecar: dict, page: int, text_only: bool) -> bool:
+    """Add or remove ``page`` in visual_text_only. Returns True when it changed."""
+    cur = set(sidecar.get(VISUAL_TEXT_ONLY_KEY, []) or [])
+    new = cur | {page} if text_only else cur - {page}
+    if new == cur:
+        return False
+    sidecar[VISUAL_TEXT_ONLY_KEY] = sorted(new)
+    return True
+
 
 def add_pending_pages(sidecar: dict, pages: list[int]) -> None:
     """Add page numbers to visual_pending (deduped, sorted), excluding already-done."""

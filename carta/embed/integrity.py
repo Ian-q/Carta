@@ -18,7 +18,7 @@ from carta.embed.orphans import has_sidecar, split_missing
 from carta.embed.staleness import (
     REEMBED_KINDS, UNHASHED_CHANGED, UNHASHED_UNCHANGED, scan_staleness,
 )
-from carta.embed.visual_queue import VISUAL_FAILED_KEY, VISUAL_TEXT_CHUNKS_KEY
+from carta.embed.visual_queue import VISUAL_FAILED_KEY, VISUAL_TEXT_CHUNKS_KEY, text_only_pages
 from carta.qdrant import make_client
 
 # Payload `source` of the points the `--visual` drain writes (visual_drain.VISUAL_DRAIN_SOURCE;
@@ -50,13 +50,14 @@ def _visual_page_drift(sc: dict, rel: str, n_points: int, point_pages: set,
     pending page may or may not have a point; only these are drift:
 
     * a done page with no point (``missing_pages``) — unless the file is outside
-      ``colpali_scoped_paths``, where the drain never writes one;
+      ``colpali_scoped_paths``, where the drain never writes one, or the page
+      was drained with ColPali off or not installed (``visual_text_only``, #226);
     * a point for a page neither done nor pending (``extra_pages``);
     * more points than distinct pages (duplicate/legacy IDs, or no page_num).
     """
     done = {p for p in (sc.get("visual_done") or []) if isinstance(p, int)}
     pending = {p for p in (sc.get("visual_pending") or []) if isinstance(p, int)}
-    missing = sorted(done - point_pages) if colpali_in_scope else []
+    missing = sorted(done - point_pages - set(text_only_pages(sc))) if colpali_in_scope else []
     extra = sorted(point_pages - done - pending)
     if not missing and not extra and n_points == len(point_pages):
         return None
