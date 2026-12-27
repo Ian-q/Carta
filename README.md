@@ -1221,12 +1221,22 @@ Code transcripts (whatever was typed or pasted into a session), so they travel o
 carta import carta-myproject-20260608.tar.gz
 carta import bundle.tar.gz --project otherproject   # restore under a different name
 carta import bundle.tar.gz --force                  # overwrite existing collections
+carta import bundle.tar.gz --qdrant-url http://localhost:6333   # choose the Qdrant server
 ```
 
 Import restores each collection, writes `config.yaml` and any missing sidecars into
 `.carta/`, and then `carta search` works immediately — no re-embedding. Existing
 sidecars are never overwritten; existing collections block the import unless
 `--force` is passed.
+
+Import does not trust the bundle. It checks everything in the manifest before it contacts
+a server or writes a file, and refuses bundles with links or paths that lead outside them.
+It restores into `--qdrant-url` if you give one, else the `qdrant_url` in this project's
+existing config, else the one in the bundle. If the bundle's server is on another machine,
+import asks first; without a terminal it stops and tells you to pass `--qdrant-url`. The
+`config.yaml` it writes contains the server you actually used. Ollama URLs on other
+machines and folders outside the repo are left out of it and listed, so add them back
+yourself if you want them.
 
 **Notes**
 

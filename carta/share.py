@@ -12,15 +12,24 @@ does not wrap). Snapshots round-trip the `_visual` collection's ColPali
 multi-vectors natively, which is why they are preferred over a scroll-and-reupsert
 format. Snapshots are coupled to the Qdrant server version, so export records the
 version and import warns on a mismatch.
+
+A bundle is untrusted input: it may come from someone else. Import checks the whole
+manifest before it contacts a server or writes anything, uploads only regular files
+from the bundle's own ``snapshots/``, and never lets the bundle choose a server on
+another machine by itself (``_target_url``, ``_portable_config``).
 """
 
 import json
+import os
+import re
 import shutil
 import sys
 import tarfile
 import tempfile
+import zlib
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from urllib.parse import quote
 
 import requests
 import yaml
@@ -28,7 +37,9 @@ import yaml
 from carta import __version__
 from carta.embed.induct import legacy_sidecar_rel, sidecar_rel
 from carta.embed.sidecar_walk import SIDECAR_SUFFIX, iter_sidecar_files, junk_reason
+from carta.config import DEFAULTS, is_loopback_url
 from carta.qdrant import make_client
+from carta.sessions.consent import OLLAMA, QDRANT, EndpointError, _check_url, safe_text
 
 VISUAL_SUFFIX = "_visual"
 # Session-memory collections hold text from Claude Code transcripts — whatever was
@@ -36,6 +47,24 @@ VISUAL_SUFFIX = "_visual"
 # `_session` is the older, unused name `carta init` still creates; `_sessions` is
 # what `carta sessions index` writes.
 SESSION_SUFFIXES = ("_session", "_sessions")
+
+DEFAULT_QDRANT_URL = "http://localhost:6333"
+
+# What a bundle contains (see run_export); anything else in the archive is ignored.
+_BUNDLE_FILES = ("manifest.json", "config.yaml")
+_BUNDLE_DIRS = ("snapshots", "sidecars", "companions")
+_MAX_BUNDLE_FILE_BYTES = 16 * 1024 * 1024   # manifest.json / config.yaml
+
+# A project name is a directory name, so spaces, dots and non-ASCII letters are
+# normal. Refused: characters Qdrant does not allow in a collection name, and `#` and
+# percent escapes, which older qdrant-client versions put into the request path as is.
+_NAME_FORBIDDEN_RE = re.compile(r"""[<>"/\\|?*#]|%[0-9A-Fa-f]{2}""")
+_MAX_NAME_LEN = 255                         # Qdrant's limit
+
+# Config keys that name a directory Carta writes to or reads from.
+_CONFIG_PATH_KEYS = (("memory", "quirks_dir"), ("memory", "notes_dir"),
+                     ("embed", "colpali_sidecar_path"),
+                     ("sessions", "state_dir"), ("sessions", "transcripts_dir"))
 
 
 def _now_iso() -> str:
@@ -97,6 +126,8 @@ def _read_manifest(bundle_dir) -> dict:
         data = json.loads(path.read_text())
     except json.JSONDecodeError as e:
         raise ValueError(f"Corrupt manifest.json: {e}")
+    if not isinstance(data, dict):
+        raise ValueError("Corrupt manifest.json: not an object")
     for field in ("project_name", "collections"):
         if field not in data:
             raise ValueError(f"Invalid manifest.json: missing '{field}'")
@@ -133,7 +164,8 @@ def _create_and_download_snapshot(client, qdrant_url: str, collection: str, dest
     name = snap.name
     dest = Path(dest_dir) / f"{collection}.snapshot"
     try:
-        url = f"{qdrant_url.rstrip('/')}/collections/{collection}/snapshots/{name}"
+        url = (f"{qdrant_url.rstrip('/')}/collections/{quote(collection, safe='')}"
+               f"/snapshots/{quote(name, safe='')}")
         resp = requests.get(url, timeout=600)
         resp.raise_for_status()
         dest.write_bytes(resp.content)
@@ -148,7 +180,8 @@ def _create_and_download_snapshot(client, qdrant_url: str, collection: str, dest
 
 def _upload_snapshot(qdrant_url: str, collection: str, snapshot_file: Path) -> None:
     """Restore `collection` on the target Qdrant from a local snapshot file."""
-    url = f"{qdrant_url.rstrip('/')}/collections/{collection}/snapshots/upload?priority=snapshot"
+    url = (f"{qdrant_url.rstrip('/')}/collections/{quote(collection, safe='')}"
+           "/snapshots/upload?priority=snapshot")
     with open(snapshot_file, "rb") as fh:
         resp = requests.post(url, files={"snapshot": (Path(snapshot_file).name, fh)}, timeout=1800)
     resp.raise_for_status()
@@ -190,6 +223,9 @@ def run_export(cfg: dict, carta_dir: Path, *, output_path=None,
             f"Nothing to export: no collections found for project '{project_name}'. "
             "Run `carta embed` first."
         )
+
+    for name in collections:
+        _check_name("collection", name)   # import would refuse it
 
     created_at = _now_iso()
     if output_path is None:
@@ -264,27 +300,204 @@ def _is_within(directory: Path, target: Path) -> bool:
         return False
 
 
-def _unpack_bundle(bundle_path: Path, dest_dir: Path) -> None:
-    """Extract a bundle tarball into dest_dir, safe against path traversal.
+def _escapes(path: str) -> bool:
+    """True if ``path`` is absolute or has a ``..`` part, with either separator."""
+    p = PureWindowsPath(path)
+    return bool(p.drive or p.root) or ".." in p.parts
 
-    Prefers tarfile's `data` filter (Python 3.12+, backported to 3.10.12/3.11.4).
-    On older interpreters that lack the `filter=` kwarg, falls back to a manual
-    member-vetting pass so a malicious bundle can't escape dest_dir via `..` or
-    absolute paths or symlinks.
+
+def _unpack_bundle(bundle_path: Path, dest_dir: Path) -> None:
+    """Extract a bundle tarball into ``dest_dir``.
+
+    Written out member by member rather than with ``extractall``: only plain files
+    and directories are accepted (`carta export` writes nothing else), so no link can
+    point anywhere, and the result does not depend on whether this Python has
+    tarfile's ``data`` filter (3.11.4+). Raises ``ValueError`` for an unsafe or
+    unreadable archive.
     """
     dest_dir = Path(dest_dir)
-    with tarfile.open(bundle_path, "r:gz") as tf:
-        try:
-            tf.extractall(dest_dir, filter="data")
-            return
-        except TypeError:
-            pass  # Python < 3.10.12 / < 3.11.4: no `data` filter available.
-        for member in tf.getmembers():
-            if member.issym() or member.islnk():
-                raise ValueError(f"Unsafe link in bundle: {member.name}")
-            if not _is_within(dest_dir, dest_dir / member.name):
-                raise ValueError(f"Unsafe path in bundle: {member.name}")
-        tf.extractall(dest_dir)
+    free = shutil.disk_usage(dest_dir).free
+    total = 0
+    try:
+        with tarfile.open(bundle_path, "r:gz") as tf:
+            for member in tf:
+                shown = safe_text(member.name)
+                if _escapes(member.name):
+                    raise ValueError(f"Unsafe path in bundle: {shown}")
+                if not (member.isreg() or member.isdir()):
+                    raise ValueError(f"Unsafe entry in bundle: {shown} is neither a file "
+                                     "nor a directory")
+                parts = PurePosixPath(member.name).parts
+                if member.isdir() or not parts:
+                    continue
+                if not (parts in {(f,) for f in _BUNDLE_FILES}
+                        or (len(parts) > 1 and parts[0] in _BUNDLE_DIRS)):
+                    continue
+                if len(parts) == 1 and member.size > _MAX_BUNDLE_FILE_BYTES:
+                    raise ValueError(f"Bundle file {shown} is too large")
+                total += member.size
+                if total > free:
+                    raise ValueError("Bundle does not fit in the free disk space of "
+                                     f"{dest_dir.parent}")
+                dst = dest_dir.joinpath(*parts)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if os.path.lexists(dst):
+                    raise ValueError(f"Bundle contains {shown} twice")
+                with tf.extractfile(member) as src, open(dst, "xb") as out:
+                    shutil.copyfileobj(src, out)
+                try:
+                    os.utime(dst, (member.mtime, member.mtime))
+                except (OSError, OverflowError, ValueError):
+                    pass
+    except (tarfile.TarError, OSError, EOFError, zlib.error) as e:
+        raise ValueError(f"Could not read bundle: {safe_text(e)}") from e
+
+
+def _check_name(kind: str, name) -> str:
+    """``name`` if it can be a Carta project or collection name, else ``ValueError``."""
+    if (not isinstance(name, str) or not name
+            or len(name.encode("utf-8", "replace")) > _MAX_NAME_LEN
+            or name != name.strip() or name in (".", "..") or not name.isprintable()
+            or _NAME_FORBIDDEN_RE.search(name)):
+        raise ValueError(f"Invalid {kind} name: {safe_text(str(name)[:80])}")
+    return name
+
+
+def _snapshot_file(staging: Path, value) -> Path:
+    """The bundled snapshot a manifest entry names: a regular file directly inside
+    ``snapshots/``, else ``ValueError``."""
+    bad = ValueError("Invalid manifest.json: snapshot must be a file in the bundle's "
+                     f"snapshots/ folder: {safe_text(str(value)[:200])}")
+    if not isinstance(value, str) or _escapes(value) or not value.isprintable():
+        raise bad
+    parts = PurePosixPath(value).parts
+    if len(parts) != 2 or parts[0] != "snapshots":
+        raise bad
+    root = staging / "snapshots"
+    path = root / parts[1]
+    if root.is_symlink() or path.is_symlink() or not path.is_file() or not _is_within(root, path):
+        raise bad
+    return path
+
+
+def _restore_targets(manifest: dict, staging: Path, target_project: str) -> list[dict]:
+    """``[{"name", "points", "snapshot"}]`` for every collection in the manifest, all of
+    it checked. Raises ``ValueError`` on the first bad value."""
+    source_project = manifest["project_name"]
+    if not isinstance(manifest["collections"], list):
+        raise ValueError("Invalid manifest.json: 'collections' must be a list")
+    targets, seen = [], set()
+    for entry in manifest["collections"]:
+        if not isinstance(entry, dict):
+            raise ValueError("Invalid manifest.json: 'collections' entries must be objects")
+        name = _check_name("collection", entry.get("name"))
+        if not name.startswith(f"{source_project}_"):
+            # Export only bundles its own project's collections; anything else could
+            # overwrite an unrelated project under --force.
+            raise ValueError(f"Invalid collection name: {safe_text(name)} does not belong to "
+                             f"project {safe_text(source_project)}")
+        target = _check_name("collection",
+                             _rewrite_collection_name(name, source_project, target_project))
+        if target in seen:
+            raise ValueError(f"Invalid manifest.json: collection {safe_text(target)} is "
+                             "listed twice")
+        seen.add(target)
+        points = entry.get("points")
+        if points is not None and (type(points) is not int or points < 0):
+            raise ValueError("Invalid manifest.json: 'points' must be a count")
+        targets.append({"name": target, "points": points,
+                        "snapshot": _snapshot_file(staging, entry.get("snapshot"))})
+    return targets
+
+
+def _read_bundled_config(path: Path) -> dict:
+    """The bundle's config.yaml ({} when it has none), or ``ValueError``."""
+    if not path.exists():
+        return {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (yaml.YAMLError, UnicodeDecodeError, RecursionError) as e:
+        raise ValueError(f"Corrupt config.yaml in bundle: {type(e).__name__}") from e
+    if not isinstance(data, dict):
+        raise ValueError("Corrupt config.yaml in bundle: not a mapping")
+    for key in ("embed", "modules", "search", "graph", "sessions"):     # as load_config
+        if key in data and not isinstance(data[key], dict):
+            raise ValueError(f"Corrupt config.yaml in bundle: '{key}' is not a mapping")
+    return data
+
+
+def _target_url(qdrant_url, local_cfg: dict | None, bundled_cfg: dict, confirm_url) -> str:
+    """The Qdrant to restore into: the caller's, else this project's local config's,
+    else the bundle's. A bundled URL on another machine is used only when
+    ``confirm_url(url)`` says yes; without a ``confirm_url`` it is refused."""
+    if qdrant_url:
+        return qdrant_url
+    if local_cfg is not None:
+        url = local_cfg.get("qdrant_url")
+        if not isinstance(url, str) or not url.strip():
+            raise RuntimeError("The local .carta/config.yaml has no usable qdrant_url. "
+                               "Fix it, or pass --qdrant-url.")
+        return url
+    raw = bundled_cfg.get("qdrant_url")
+    if raw is None:
+        return DEFAULT_QDRANT_URL
+    try:
+        url = _check_url("the bundle's qdrant_url", raw, QDRANT)
+    except EndpointError as e:
+        raise RuntimeError(f"{e}. Pass --qdrant-url to choose the server "
+                           f"(e.g. {DEFAULT_QDRANT_URL}).") from None
+    if is_loopback_url(url) or (confirm_url is not None and confirm_url(url)):
+        return url
+    raise RuntimeError(
+        f"This bundle's config points at a Qdrant server on another machine: {url}. "
+        "Nothing was sent. Pass --qdrant-url with the server to restore into "
+        f"(e.g. {DEFAULT_QDRANT_URL}, or that address if you trust it).")
+
+
+def _portable_config(bundled_cfg: dict, project: str, qdrant_url: str) -> tuple[dict, list[str]]:
+    """``(config to write, notes on what was left out)``.
+
+    Every later command follows this file, so it gets the Qdrant URL the import
+    really used, and not the bundle's Ollama URLs on other machines (documents and
+    prompts are sent there) or its folders outside the repository.
+    """
+    cfg = {k: dict(v) if isinstance(v, dict) else v for k, v in bundled_cfg.items()}
+    cfg["project_name"] = project
+    cfg["qdrant_url"] = qdrant_url
+    dropped = []
+
+    def drop(section: str, key: str) -> None:
+        dropped.append(f"{section}.{key}: {safe_text(cfg[section].pop(key))}")
+
+    embed = cfg.get("embed") or {}
+    for key in ("ollama_url", "ingest_ollama_url"):
+        if embed.get(key):
+            try:
+                url = _check_url(key, embed[key], OLLAMA)
+            except EndpointError:
+                url = ""
+            if is_loopback_url(url):
+                embed[key] = url
+            else:
+                drop("embed", key)
+    for section, key in _CONFIG_PATH_KEYS:
+        values = cfg.get(section)
+        value = values.get(key) if isinstance(values, dict) else None
+        if value and value != DEFAULTS[section][key] and (
+                not isinstance(value, str) or value.startswith("~") or _escapes(value)):
+            drop(section, key)
+    return cfg, dropped
+
+
+def _check_destination(carta_dir: Path) -> None:
+    """Refuse a local ``.carta/`` whose symlinks would take the import's writes elsewhere."""
+    for name in ("sidecars", "companions"):
+        if not _is_within(carta_dir, carta_dir / name):
+            raise RuntimeError(f"{carta_dir / name} is a link to a folder outside {carta_dir}. "
+                               "Remove it before importing.")
+    config = carta_dir / "config.yaml"
+    if config.is_symlink() and not config.exists():
+        raise RuntimeError(f"{config} is a broken symlink. Remove it before importing.")
 
 
 def _ignore_junk_sidecars(directory, names):
@@ -312,6 +525,20 @@ def _import_rel(src: Path, rel: Path) -> Path:
     return rel
 
 
+def _unsafe_sidecar(path: Path) -> bool:
+    """True if a sidecar names a source outside the repository, or a slug that is a
+    path: later commands read ``current_path`` and name files after ``slug``."""
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError, UnicodeDecodeError, RecursionError):
+        return False                    # unreadable to every later command too
+    if not isinstance(data, dict):
+        return False
+    source, slug = data.get("current_path"), data.get("slug")
+    return ((isinstance(source, str) and _escapes(source))
+            or (isinstance(slug, str) and (slug in (".", "..") or "/" in slug or "\\" in slug)))
+
+
 def _copy_sidecars_non_destructive(src_dir: Path, dst_dir: Path,
                                    rename_legacy: bool = False) -> int:
     """Copy sidecar (or companion) files from src to dst, skipping any that already exist locally.
@@ -319,25 +546,34 @@ def _copy_sidecars_non_destructive(src_dir: Path, dst_dir: Path,
     Nested ``.carta`` subtrees and junk-name sidecars (see
     ``carta.embed.sidecar_walk``) are never copied. With ``rename_legacy``, a
     legacy-named sidecar is written under its extension-preserving name (#89),
-    and skipped when either name already exists locally. Returns the number of
-    files written.
+    and skipped when either name already exists locally. Local symlinks are never
+    written through, and a sidecar naming a file outside the repository is skipped
+    with a warning. Returns the number of files written.
     """
     if not src_dir.exists():
         return 0
     written = 0
     for src in src_dir.rglob("*"):
-        if not src.is_file():
+        if src.is_symlink() or not src.is_file():
             continue
         rel = src.relative_to(src_dir)
         if ".carta" in rel.parts or (src.name.endswith(SIDECAR_SUFFIX) and junk_reason(rel)):
             continue
         dst = dst_dir / rel
-        if dst.exists():
+        if os.path.lexists(dst):
+            continue
+        if src.name.endswith(SIDECAR_SUFFIX) and _unsafe_sidecar(src):
+            print(f"Warning: skipped sidecar {safe_text(rel)}: it names a file outside "
+                  "this repository.", file=sys.stderr)
             continue
         if rename_legacy:
             dst = dst_dir / _import_rel(src, rel)
-            if dst.exists():
+            if os.path.lexists(dst):
                 continue
+        if not _is_within(dst_dir, dst.parent):
+            print(f"Warning: skipped {safe_text(rel)}: its folder is a link to outside "
+                  f"{dst_dir}.", file=sys.stderr)
+            continue
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
         written += 1
@@ -345,25 +581,28 @@ def _copy_sidecars_non_destructive(src_dir: Path, dst_dir: Path,
 
 
 def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
-               force: bool = False, verbose: bool = True) -> dict:
+               force: bool = False, verbose: bool = True, confirm_url=None) -> dict:
     """Restore a bundle into the local Qdrant and wire up `.carta/`.
 
     Args:
         bundle_path: path to a `carta export` .tar.gz.
         carta_dir: target `.carta/` directory (created if missing).
-        qdrant_url: target Qdrant; falls back to the bundled config's url, then
-            the default localhost.
+        qdrant_url: target Qdrant; falls back to ``carta_dir``'s own config, then the
+            bundled config's url (see ``confirm_url``), then the default localhost.
         project: rename the project on import (rewrites collection names + config).
         force: delete any pre-existing target collections before restoring.
         verbose: print progress.
+        confirm_url: called with a bundled Qdrant URL that is on another machine;
+            returns whether to use it. ``None`` (nobody to ask) refuses it.
 
     Returns:
         Summary dict: {"project", "restored": [{"name","points"}], "sidecars_written",
         "qdrant_url"}.
 
     Raises:
-        ValueError: bundle is not a valid Carta bundle.
-        RuntimeError: Qdrant unreachable, or target collections exist without force.
+        ValueError: bundle is not a valid Carta bundle, or ``project`` is not a valid name.
+        RuntimeError: no server may be used, Qdrant unreachable, or target collections
+            exist without force.
     """
     carta_dir = Path(carta_dir)
     staging = Path(tempfile.mkdtemp(prefix="carta-import-"))
@@ -371,25 +610,22 @@ def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
         _unpack_bundle(Path(bundle_path), staging)
         manifest = _read_manifest(staging)
 
-        bundled_cfg = {}
-        bundled_cfg_path = staging / "config.yaml"
-        if bundled_cfg_path.exists():
-            bundled_cfg = yaml.safe_load(bundled_cfg_path.read_text()) or {}
-
-        effective_url = qdrant_url or bundled_cfg.get("qdrant_url") or "http://localhost:6333"
-        source_project = manifest["project_name"]
-        target_project = project or source_project
-
-        # Map each bundled collection to its target name + snapshot file.
-        targets = []
-        for entry in manifest["collections"]:
-            src_name = entry["name"]
-            tgt_name = _rewrite_collection_name(src_name, source_project, target_project)
-            targets.append({
-                "name": tgt_name,
-                "points": entry.get("points"),
-                "snapshot": staging / entry["snapshot"],
-            })
+        # Everything the bundle says is checked here, before any request or write.
+        source_project = _check_name("project", manifest["project_name"])
+        target_project = _check_name("project", project) if project else source_project
+        targets = _restore_targets(manifest, staging, target_project)
+        bundled_cfg = _read_bundled_config(staging / "config.yaml")
+        _check_destination(carta_dir)
+        config_dst = carta_dir / "config.yaml"
+        local_cfg = None
+        if config_dst.exists():
+            try:
+                local_cfg = yaml.safe_load(config_dst.read_text(encoding="utf-8"))
+            except (OSError, yaml.YAMLError, UnicodeDecodeError) as e:
+                raise RuntimeError(f"Could not read {config_dst}: {e}") from e
+            if not isinstance(local_cfg, dict):
+                local_cfg = {}
+        effective_url = _target_url(qdrant_url, local_cfg, bundled_cfg, confirm_url)
 
         try:
             client = make_client(url=effective_url, timeout=30)
@@ -399,7 +635,7 @@ def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
             if server_version and bundle_version and server_version != bundle_version:
                 print(
                     f"Warning: Qdrant version mismatch — bundle made with "
-                    f"{bundle_version}, this server is {server_version}. "
+                    f"{safe_text(bundle_version)}, this server is {safe_text(server_version)}. "
                     "Snapshots are usually compatible across close versions; "
                     "restore may fail if they diverge.",
                     file=sys.stderr,
@@ -437,19 +673,30 @@ def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
 
         # Wire up .carta/: config + sidecars.
         carta_dir.mkdir(parents=True, exist_ok=True)
-        config_dst = carta_dir / "config.yaml"
-        if not config_dst.exists() and bundled_cfg:
-            out_cfg = dict(bundled_cfg)
-            out_cfg["project_name"] = target_project
-            config_dst.write_text(yaml.safe_dump(out_cfg, sort_keys=False))
-        elif config_dst.exists():
-            local_cfg = yaml.safe_load(config_dst.read_text()) or {}
+        if local_cfg is None and bundled_cfg:
+            out_cfg, dropped = _portable_config(bundled_cfg, target_project, effective_url)
+            config_dst.write_text(yaml.safe_dump(out_cfg, sort_keys=False), encoding="utf-8")
+            if dropped:
+                print(
+                    f"Warning: left these bundle settings out of {config_dst}, because they "
+                    "point to another machine or outside this repository; the defaults apply. "
+                    "Add them yourself if you want them:\n  " + "\n  ".join(dropped),
+                    file=sys.stderr,
+                )
+        elif local_cfg is not None:
             if local_cfg.get("project_name") != target_project:
                 print(
                     f"Warning: local config project_name is "
-                    f"'{local_cfg.get('project_name')}' but restored collections use "
+                    f"{safe_text(local_cfg.get('project_name'))} but restored collections use "
                     f"'{target_project}'. Set project_name to '{target_project}' in "
                     f"{config_dst} for `carta search` to find them.",
+                    file=sys.stderr,
+                )
+            if str(local_cfg.get("qdrant_url") or "").rstrip("/") != effective_url.rstrip("/"):
+                print(
+                    f"Warning: restored into {safe_text(effective_url)}, but qdrant_url in "
+                    f"{config_dst} is {safe_text(local_cfg.get('qdrant_url'))}. Change it for "
+                    "`carta search` to find these collections.",
                     file=sys.stderr,
                 )
 

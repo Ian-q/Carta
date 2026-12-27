@@ -1344,16 +1344,28 @@ def cmd_export(args):
 def cmd_import(args):
     """Restore a shared embeddings bundle into the local Qdrant and wire up .carta/."""
     from carta.share import run_import
+    qdrant_url = getattr(args, "qdrant_url", None)
     try:
         cfg_path = find_config()
         carta_dir = cfg_path.parent
-        from carta.config import load_config
-        qdrant_url = load_config(cfg_path).get("qdrant_url")
+        if not qdrant_url:
+            from carta.config import load_config
+            qdrant_url = load_config(cfg_path).get("qdrant_url")
     except FileNotFoundError:
-        # Fresh machine, no local config yet — restore into ./.carta and let
-        # run_import read qdrant_url from the bundled config.
+        # Fresh machine, no local config yet — restore into ./.carta. run_import takes
+        # qdrant_url from the bundled config, asking first when it is another machine.
         carta_dir = Path.cwd() / ".carta"
-        qdrant_url = None
+
+    def confirm_url(url: str) -> bool:
+        print(f"This bundle's config names a Qdrant server on another machine: {url}\n"
+              "Its collections would be uploaded there, and this project's searches and "
+              "embeds would use it from now on.")
+        try:
+            return input(f"Use {url}? [y/N] ").strip().lower() in ("y", "yes")
+        except EOFError:
+            return False
+
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
     try:
         summary = run_import(
             args.bundle,
@@ -1362,6 +1374,7 @@ def cmd_import(args):
             project=args.project,
             force=args.force,
             verbose=True,
+            confirm_url=confirm_url if interactive else None,
         )
     except (RuntimeError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
@@ -2121,6 +2134,11 @@ def build_parser() -> argparse.ArgumentParser:
     import_p.add_argument(
         "--project", metavar="NAME",
         help="Restore under a different project name (rewrites collection names)",
+    )
+    import_p.add_argument(
+        "--qdrant-url", metavar="URL",
+        help="Qdrant server to restore into (default: this project's config, else the "
+             "bundle's; a bundle's server on another machine needs your confirmation)",
     )
     import_p.add_argument(
         "--force", action="store_true",

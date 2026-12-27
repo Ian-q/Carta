@@ -528,7 +528,8 @@ class TestRunImport:
         with patch("carta.share.make_client", return_value=client) as qc, \
              patch("carta.share.requests.get", side_effect=_fake_get_version), \
              patch("carta.share._upload_snapshot"):
-            share.run_import(bundle, target_carta, qdrant_url=None, verbose=False)
+            share.run_import(bundle, target_carta, qdrant_url=None, verbose=False,
+                             confirm_url=lambda url: True)
 
         qc.assert_called_once()
         assert qc.call_args.kwargs.get("url") == "http://example:6333"
@@ -595,20 +596,8 @@ class TestSnapshotHttpHelpers:
 
 
 # ---------------------------------------------------------------------------
-# Bundle extraction safety (path traversal + version portability)
+# Bundle extraction safety (more in test_share_trust.py)
 # ---------------------------------------------------------------------------
-
-def _force_no_filter_kwarg():
-    """Patch TarFile.extractall to reject the `filter=` kwarg (simulates Python < 3.10.12)."""
-    real = tarfile.TarFile.extractall
-
-    def fake(self, path=".", members=None, **kw):
-        if "filter" in kw:
-            raise TypeError("extractall() got an unexpected keyword argument 'filter'")
-        return real(self, path, members)
-
-    return patch.object(tarfile.TarFile, "extractall", fake)
-
 
 def _traversal_bundle(path, tmp_path):
     payload = tmp_path / "payload"
@@ -622,24 +611,8 @@ class TestUnpackSafety:
     def test_rejects_path_traversal(self, tmp_path):
         evil = _traversal_bundle(tmp_path / "evil.tar.gz", tmp_path)
         dest = tmp_path / "dest"; dest.mkdir()
-        with pytest.raises((ValueError, tarfile.TarError, Exception)):
+        with pytest.raises(ValueError, match="Unsafe"):
             share._unpack_bundle(evil, dest)
-        assert not (tmp_path / "escape.txt").exists()
-
-    def test_fallback_extracts_normally_without_filter_kwarg(self, tmp_path):
-        bundle = _write_bundle(tmp_path / "b.tar.gz")
-        dest = tmp_path / "dest"; dest.mkdir()
-        with _force_no_filter_kwarg():
-            share._unpack_bundle(bundle, dest)
-        assert (dest / "manifest.json").exists()
-        assert (dest / "snapshots" / "myproj_doc.snapshot").exists()
-
-    def test_fallback_rejects_path_traversal_without_filter_kwarg(self, tmp_path):
-        evil = _traversal_bundle(tmp_path / "evil.tar.gz", tmp_path)
-        dest = tmp_path / "dest"; dest.mkdir()
-        with _force_no_filter_kwarg():
-            with pytest.raises(ValueError, match="[Uu]nsafe"):
-                share._unpack_bundle(evil, dest)
         assert not (tmp_path / "escape.txt").exists()
 
 
