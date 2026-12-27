@@ -275,6 +275,8 @@ def run_export(cfg: dict, carta_dir: Path, *, output_path=None,
     if output_path is None:
         date = created_at[:10].replace("-", "")
         output_path = Path.cwd() / f"carta-{project_name}-{date}.tar.gz"
+        if output_path.is_symlink():  # a predictable name, which a repository could hold
+            raise RuntimeError(f"{output_path} is a symlink. Remove it, or pass --output.")
     output_path = Path(output_path)
 
     qdrant_version = _qdrant_server_version(qdrant_url)
@@ -296,18 +298,14 @@ def run_export(cfg: dict, carta_dir: Path, *, output_path=None,
 
         # Copy config + sidecars so the receiver is fully wired.
         config_src = carta_dir / "config.yaml"
-        if config_src.exists():
+        if not _linked(config_src) and config_src.exists():
             shutil.copy2(config_src, staging / "config.yaml")
         sidecars_src = carta_dir / "sidecars"
-        if sidecars_src.exists():
-            # Nested worktree copies and junk-name sidecars stay behind.
-            _copy_state_tree(sidecars_src, staging / "sidecars",
-                             _ignore_junk_sidecars(sidecars_src))
+        # Nested worktree copies and junk-name sidecars stay behind.
+        _copy_state_tree(sidecars_src, staging / "sidecars", _ignore_junk_sidecars(sidecars_src))
         # Spreadsheet companion notes: chunk payloads carry a companion_path into
         # .carta/companions/, so ship them too or the receiver's paths dangle (#99).
-        companions_src = carta_dir / "companions"
-        if companions_src.exists():
-            _copy_state_tree(companions_src, staging / "companions")
+        _copy_state_tree(carta_dir / "companions", staging / "companions")
 
         manifest = _build_manifest(
             project_name=project_name,
@@ -560,12 +558,25 @@ def _check_destination(carta_dir: Path) -> None:
         raise RuntimeError(f"{config} is a broken symlink. Remove it before importing.")
 
 
+def _linked(path: Path) -> bool:
+    """Whether something in ``.carta`` is a symlink, which a bundle leaves out (with a
+    warning): a bundle is shared, and a link could bring in any file of this machine.
+    ``.carta`` itself may be one."""
+    if not path.is_symlink():
+        return False
+    print(f"Warning: {safe_text(path)} is a symlink and was left out of the bundle.",
+          file=sys.stderr)
+    return True
+
+
 def _copy_state_tree(src: Path, dest: Path, ignore=None) -> None:
-    """Copy a folder of ``.carta`` into a bundle without the symlinks in it: a bundle is
-    shared, and a link could bring in any file of this machine."""
+    """Copy a folder of ``.carta`` into a bundle, without symlinks (:func:`_linked`)."""
+    if _linked(src) or not src.exists():
+        return
+
     def skip(directory, names):
-        links = {n for n in names if (Path(directory) / n).is_symlink()}
-        return links | (ignore(directory, names) if ignore else set())
+        ignored = ignore(directory, names) if ignore else set()
+        return ignored | {n for n in names if n not in ignored and _linked(Path(directory) / n)}
     shutil.copytree(src, dest, ignore=skip)
 
 

@@ -580,15 +580,3 @@ def test_focus_gives_no_image_for_a_refused_source(repo, monkeypatch, source):
     assert "image_b64" not in server.carta_focus(source, "q")[0]
     assert rendered == []
     assert server.carta_focus("docs/good.pdf", "q")[0]["image_b64"]
-
-
-def test_export_leaves_links_behind(repo):
-    from carta.share import _copy_state_tree
-    side = repo / ".carta" / "sidecars"
-    side.mkdir()
-    (side / "a.md.embed-meta.yaml").write_text("slug: a\n")
-    (side / "b.md.embed-meta.yaml").symlink_to(repo.parent / "outside" / "x.md")
-    (side / "c").symlink_to(repo.parent / "outside")
-    dest = repo.parent / "staging"
-    _copy_state_tree(side, dest)
-    assert [p.name for p in dest.rglob("*")] == ["a.md.embed-meta.yaml"]

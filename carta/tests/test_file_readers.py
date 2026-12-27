@@ -96,6 +96,7 @@ share.py:_import_rel:read_text
 share.py:_read_bundled_config:read_text
 share.py:_read_manifest:read_text
 share.py:_unpack_bundle:copyfileobj
+share.py:run_export:copy2
 share.py:_unpack_bundle:open
 share.py:_unsafe_sidecar:read_text
 vision/router.py:load_vision_checkpoint:read_text
@@ -165,7 +166,7 @@ graph/symbols.py:run_ctags:Popen
 """
 
 # Carta's own files under .carta/, parsed as YAML, JSON or a number. A link is followed,
-# but only known fields are used. ``carta export`` copies config.yaml into the bundle.
+# but only known fields are used.
 STATE = """
 audit/audit.py:detect_missing_source_sidecars:read_text
 config.py:load_config:open
@@ -180,7 +181,6 @@ hook/health.py:check_wrapper:read_text
 install/bootstrap.py:_write_config:read_text
 scanner/scanner.py:_load_previous_scan:read_text
 scanner/scanner.py:parse_sidecar:read_text
-share.py:run_export:copy2
 share.py:run_import:read_text
 status.py:_lock_alive:read_text
 status.py:_read_json:read_text
