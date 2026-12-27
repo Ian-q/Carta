@@ -15,7 +15,7 @@ its config, so nothing is read again between check and use):
    Text read from a trusted Qdrant can therefore only go to trusted servers, whichever
    feature would have carried it.
 3. The project itself needs an approval, keyed by its main checkout, when its
-   ``project_name`` belongs to another checkout registered on this machine, when a
+   ``project_name`` belongs to another checkout on this machine (``names``), when a
    saved key would be sent, or when it reads other projects (``cross_project_recall``).
 
 ``check`` enforces them. ``carta.backend`` and ``carta.qdrant`` call it for every
@@ -24,18 +24,16 @@ request, so no caller can forget. Automatic paths (hooks, MCP tools, ``--if-due`
 or reads ``CARTA_TRUSTED_ORIGINS``.
 
 Store: ``{"version", "offered", "origins": {origin: {...}}, "projects": {main checkout:
-{"configs": {project_name: {...}}}}}``. Keys this version does not know are kept, so a
+{"configs": {project_name: {...}}}}, "names": {name: {"owner": main checkout}}}``. Keys this version does not know are kept, so a
 later one can add per-project entries (such as a trusted docs folder).
 """
 from __future__ import annotations
 
 import json
-import math
 import os
 import re
 import stat
 import sys
-import tempfile
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -43,7 +41,9 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from carta.config import name_problem, same_name_key, SERVER_KEYS, ConfigSource, Endpoint
+from carta.config import (
+    SERVER_KEYS, ConfigSource, Endpoint, name_problem, same_name_key, with_scheme,
+)
 from carta.sessions.consent import (
     OLLAMA, QDRANT, EndpointError, _check_url, is_loopback_origin, safe_text,
 )
@@ -76,8 +76,8 @@ class UntrustedServer(RuntimeError):
 @dataclass(frozen=True)
 class Problem:
     """One reason a config may not be used. ``kind``: ``server`` (an origin nobody
-    approved), ``project`` (the project needs approval), or ``invalid`` (nothing to
-    approve: the config has to change). ``text`` is for a person's terminal."""
+    approved), ``project`` (the project needs approval), ``invalid`` (nothing to
+    approve: the config has to change), or ``store`` (``trust.json`` cannot be read). ``text`` is for a person's terminal."""
     kind: str
     text: str
     origin: str | None = None
@@ -102,7 +102,7 @@ def split_url(service: str, url, name: str = "the URL") -> tuple[str, str]:
     reverse proxy) is allowed here, unlike for keys and session approval, but only
     ordinary segments: no ``//``, ``.`` or ``..``.
     """
-    raw = str(url).strip() if isinstance(url, str) else url
+    raw = with_scheme(service, str(url)) if isinstance(url, str) else url
     path = ""
     if isinstance(raw, str):
         m = re.fullmatch(r"(https?://[^/]+)(/.+?)/?", raw, re.I)
@@ -148,7 +148,8 @@ def _read_json(path: Path, *, private: bool = False) -> tuple[dict | None, str |
         if not isinstance(data, dict):
             raise ValueError
     except (OSError, ValueError):
-        return {}, f"{path} ignored: not valid JSON"
+        return {}, (f"{path} ignored: not valid JSON (fix: correct it, or delete it and "
+                    "answer again)")
     _cache[str(path)] = (sig, data)
     return data, None
 
@@ -185,33 +186,18 @@ def _load() -> tuple[dict, str | None]:
 def _updating():
     """The store, to change in place; written atomically (0600) on exit, one writer at
     a time. Raises ``RuntimeError`` rather than overwrite a file it would not read."""
+    from carta.registry import locked, write_json
     path = store_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path.with_name(TRUST_FILE + ".lock"), "a") as lock:
-        try:
-            import fcntl
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        except ImportError:             # Windows: last writer wins
-            pass
+    with locked(path):
         data, problem = _load()
         if problem:
             raise RuntimeError(problem)
         data = json.loads(json.dumps(data))     # never edit the cached copy
-        for name in ("origins", "projects"):
+        for name in ("origins", "projects", "names"):
             data[name] = _section(data, name)
         yield data
         data["version"] = VERSION
-        fd, tmp = tempfile.mkstemp(prefix=".trust.", dir=str(path.parent))  # mode 0600
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2, sort_keys=True)
-                f.write("\n")
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, path)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        write_json(path, data)
 
 
 def _now() -> str:
@@ -256,10 +242,10 @@ def _main_of_worktree(top: str, dotgit: str) -> str | None:
         common = os.path.realpath(os.path.join(
             gitdir, _read_line(os.path.join(gitdir, "commondir"))))
         back = os.path.join(gitdir, _read_line(os.path.join(gitdir, "gitdir")))
-        if (os.path.basename(common) == ".git"
-                and os.path.dirname(gitdir) == os.path.join(common, "worktrees")
+        if (os.path.dirname(gitdir) == os.path.join(common, "worktrees")
                 and os.path.realpath(back) == os.path.realpath(dotgit)):
-            return os.path.dirname(common)
+            # A bare repository has no main checkout: its own folder stands for it.
+            return os.path.dirname(common) if os.path.basename(common) == ".git" else common
     except (OSError, ValueError):
         pass
     return None
@@ -285,36 +271,153 @@ def project_key(root: str) -> str:
         top = os.path.dirname(top)
 
 
-def _name_owner(name: str, key: str) -> str | None:
-    """Another live checkout that had this ``project_name`` first (or as early as the
-    records go), or ``None``. A path that is gone was moved or deleted, and owns nothing.
-    Only the same directory, in the main checkout or a linked worktree of it, is the same
-    project. A folder above or below is not: a config dropped into the folder that holds
-    all of someone's projects would otherwise own every one of them."""
-    from carta.registry import _config_exists, registry_path
-    data, _ = _read_json(registry_path())
-    wanted = same_name_key(name)
-    mine, others = math.inf, []
-    for path, entry in _section(data or {}, "projects").items():
-        other = entry.get("name") if isinstance(entry, dict) else None
-        if not isinstance(other, str) or (other != name and same_name_key(other) != wanted):
-            continue
-        seen = entry.get("first_seen")
-        seen = seen if isinstance(seen, (int, float)) else 0    # from before the field
-        if path == key:
-            mine = min(mine, seen)
-        else:
-            others.append((seen, path))
-    owners = []
-    for seen, path in others:
-        if not _config_exists(path):
-            continue
-        if project_key(path) == key:
-            mine = min(mine, seen)      # a worktree of this project
-        else:
-            owners.append((seen, path))
-    owner = min(owners, default=None)
-    return owner[1] if owner and owner[0] <= mine else None
+# --- whose project name it is ---
+#
+# ``names`` in the store: ``{same_name_key(name): {"name", "owner": project key or None,
+# "claimants": [...]}}``. An entry is written when a project was allowed to use the name,
+# never because it asked. ``owner`` is None while several checkouts have an equal claim.
+# Another project needs approval even when the owner's folder is gone: it may have moved.
+
+_WORKTREE_DIRS = (".claude/worktrees/", ".worktrees/", "worktrees/")
+
+
+def _registry_names() -> tuple[dict, str | None]:
+    """``(names, problem)``: the first entries, from the projects registered before Carta
+    kept them. A name that several projects had, or that a folder now gone had, is left
+    without an owner, so each of them is asked about."""
+    from carta.registry import _read
+    data, problem = _read()
+    if problem:
+        return {}, problem
+    paths: dict[str, list[str]] = {}
+    shown: dict[str, str] = {}
+    for path, entry in data["projects"].items():
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if isinstance(name, str) and not name_problem(name):
+            paths.setdefault(same_name_key(name), []).append(path)
+            shown.setdefault(same_name_key(name), name)
+    out = {}
+    for fold, found in paths.items():
+        live = {project_key(p) for p in found if _in_place(p)}
+        own = {t for key in live for t in _own_worktrees(key)}
+        gone = {p for p in found if not _in_place(p) and p not in own
+                and not any(p.startswith(os.path.join(key, d)) for key in live
+                            for d in _WORKTREE_DIRS)}
+        claimants = sorted(live | gone)
+        out[fold] = {"name": shown[fold], "since": _now(),
+                     "owner": claimants[0] if len(claimants) == 1 else None,
+                     "claimants": claimants}
+    return out, None
+
+
+def _own_worktrees(key: str) -> list[str]:
+    """Linked worktrees the repository at ``key`` lists, deleted ones included."""
+    out = []
+    for line in Path(key, ".git", "worktrees").glob("*/gitdir"):
+        try:
+            out.append(os.path.dirname(os.path.join(line.parent, _read_line(str(line)))))
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def _in_place(path: str) -> bool:
+    """Whether the project (or the bare repository standing for it) is still there."""
+    if os.path.exists(os.path.join(path, ".carta", "config.yaml")):
+        return True
+    while not os.path.isdir(path) and os.path.dirname(path) != path:
+        path = os.path.dirname(path)
+    return (os.path.isfile(os.path.join(path, "HEAD"))
+            and os.path.isdir(os.path.join(path, "objects")))
+
+
+def _seed(data: dict) -> None:
+    if data.get("names_seeded") is not True:
+        names, problem = _registry_names()
+        if problem is None:
+            for fold, rec in names.items():
+                data["names"].setdefault(fold, rec)
+            data["names_seeded"] = True
+
+
+def seed_names() -> None:
+    """Fill ``names`` from the registry, once. Does nothing while that is damaged."""
+    data, problem = _load()
+    if not problem and data.get("names_seeded") is not True:
+        with _updating() as data:
+            _seed(data)
+
+
+def _name_record(name: str) -> tuple[dict, str | None]:
+    """``(entry for name or {}, why it is unknown)``."""
+    fold = same_name_key(name)
+    if _load()[0].get("names_seeded") is not True:
+        try:
+            seed_names()
+        except (OSError, RuntimeError):
+            pass                        # not writable: work it out each time
+    data = _load()[0]
+    rec = _section(_section(data, "names"), fold)
+    if rec or data.get("names_seeded") is True:
+        return rec, None
+    names, problem = _registry_names()
+    return names.get(fold, {}), problem
+
+
+def _name_reason(name: str, key: str) -> str | None:
+    """Why ``name`` is not simply the project ``key``'s to use, or ``None``."""
+    rec, unknown = _name_record(name)
+    shown = f"the project name {safe_text(name)}"
+    if unknown:
+        return f"Carta cannot tell which project {shown[4:]} belongs to: {unknown}"
+    owner = rec.get("owner")
+    if not rec or owner == key:
+        return None
+    if isinstance(owner, str):
+        if _in_place(owner):
+            return f"{shown} belongs to {safe_text(owner)}"
+        return (f"{shown} belongs to {safe_text(owner)}, which is not there now. Say yes only "
+                "if you moved that project here, or no longer need it")
+    others = [safe_text(p) + ("" if _in_place(p) else " (not there now)")
+              for p in map(str, rec.get("claimants") or []) if p != key]
+    if not others:
+        return f"your approval of {shown} here was withdrawn"
+    return f"{shown} has also been used by {', '.join(others)}"
+
+
+def _take(data: dict, name: str, key: str) -> None:
+    """Give ``key`` the name, unless it belongs to a project that is still there."""
+    rec = data["names"].get(same_name_key(name))
+    owner = rec.get("owner") if isinstance(rec, dict) else None
+    if not isinstance(owner, str) or (owner != key and not _in_place(owner)):
+        data["names"][same_name_key(name)] = {"name": name, "owner": key, "since": _now()}
+
+
+def claim(cfg: dict) -> None:
+    """Record that this project's name is its own, the first time it is used where that
+    is allowed. Does nothing for a refused project or a name somebody has. Never raises."""
+    try:
+        source = source_of(cfg)
+        if source.root and not _source_problems(source):
+            claim_name(source.root, source.project_name)
+    except Exception:
+        pass
+
+
+def claim_name(root, name: str) -> None:
+    """``claim`` without a config: the caller has checked ``name_taken``."""
+    if _name_record(name) == ({}, None):
+        with _updating() as data:
+            _seed(data)
+            if same_name_key(name) not in data["names"]:
+                _take(data, name, project_key(str(root)))
+
+
+def take_name(root, name: str) -> None:
+    """After a person said yes: the name is this project's if its owner is gone."""
+    with _updating() as data:
+        _seed(data)
+        _take(data, name, project_key(str(root)))
 
 
 def _servers(source: ConfigSource) -> tuple[list[tuple[str, str, str]], list[Problem]]:
@@ -332,10 +435,9 @@ def _project_reasons(source: ConfigSource, key: str, rows) -> list[str]:
     """Why this project needs an approval of its own, for a person to read."""
     from carta import auth
     out = []
-    owner = _name_owner(source.project_name, key)
-    if owner:
-        out.append(f"it uses the project name {safe_text(source.project_name)}, which "
-                   f"belongs to {safe_text(owner)}")
+    taken = _name_reason(source.project_name, key)
+    if taken:
+        out.append(taken)
     keyed = {(c.service, c.origin) for c in auth.all_saved() if c.sendable}
     used = sorted({origin for service, _k, origin in rows if (service, origin) in keyed})
     if used:
@@ -368,6 +470,9 @@ def source_of(cfg: dict) -> ConfigSource:
 
 def _source_problems(source: ConfigSource) -> list[Problem]:
     rows, found = _servers(source)
+    problem = _load()[1]
+    if problem and (source.root or any(not is_loopback_origin(r[2]) for r in rows)):
+        return [*found, Problem("store", problem)]
     seen = set()
     for _service, _key, origin in rows:
         if origin not in seen and not is_trusted(origin):
@@ -378,7 +483,9 @@ def _source_problems(source: ConfigSource) -> list[Problem]:
     bad_name = name_problem(source.project_name)
     if bad_name:
         found.append(Problem("invalid", f"project_name {safe_text(source.project_name)} "
-                                        f"cannot be used: {bad_name}"))
+                                        f"cannot be used: {bad_name}. Change it in "
+                                        ".carta/config.yaml; if documents were embedded under "
+                                        "the old name, run `carta embed --repair` afterwards"))
         return found
     key = project_key(source.root)
     if not _approved(source, key, rows):
@@ -393,25 +500,28 @@ def problems(cfg: dict) -> list[Problem]:
 
 
 def name_taken(root, name: str, service: str, url) -> str | None:
-    """For a write under ``name`` that no config vouches for (``carta import``): the
-    checkout the name belongs to, unless it is the project at ``root`` or that project
-    was approved for this name on this server. ``None`` when it is free to use."""
+    """For a write under ``name`` that no config vouches for (``carta import``): why it is
+    not for the project at ``root`` to use, or ``None`` when it is free, its own, or
+    approved for it on this server."""
     key = project_key(str(root))
-    owner = _name_owner(name, key)
-    if owner is None:
+    taken = _load()[1] or _name_reason(name, key)
+    if taken is None:
         return None
     entry = _section(_section(_load()[0], "projects"), key)
     servers = _section(_section(entry, "configs"), name).get("servers")
     if isinstance(servers, list) and split_url(service, url)[0] in servers:
         return None
-    return owner
+    return taken
 
 
 def approve_project(cfg: dict) -> None:
     """Let this project use its name, any saved keys, and its servers as they are now."""
+    # The name becomes its own too, unless a project that is still there has it.
     source = source_of(cfg)
     rows, _bad = _servers(source)
     with _updating() as data:
+        _seed(data)
+        _take(data, source.project_name, project_key(source.root))
         entry = data["projects"].setdefault(project_key(source.root), {})
         entry.setdefault("configs", {})[source.project_name] = {
             "servers": sorted({origin for _s, _k, origin in rows}),
@@ -508,7 +618,13 @@ def describe(cfg: dict, found: list[Problem]) -> list[str]:
     if invalid:
         lines += ["Carta cannot use this config until it is corrected:",
                   *(f"  - {t}" for t in invalid), ""]
+    lines += [f"Carta cannot read what you approved: {p.text}" for p in found
+              if p.kind == "store"]
     return lines
+
+
+def _cannot_ask(found: list[Problem]) -> bool:
+    return any(p.kind in ("invalid", "store") for p in found)
 
 
 def ask(cfg: dict, *, yes: bool = False, via: str = "asked") -> bool:
@@ -518,7 +634,7 @@ def ask(cfg: dict, *, yes: bool = False, via: str = "asked") -> bool:
         return True
     for line in describe(cfg, found):
         _say(line)
-    if any(p.kind == "invalid" for p in found):
+    if _cannot_ask(found):
         return False
     servers = [p.origin for p in found if p.kind == "server"]
     project = any(p.kind == "project" for p in found)
@@ -559,7 +675,7 @@ def offer_registered() -> None:
             found = problems(cfg)
         except Exception:
             continue
-        if any(p.kind == "invalid" for p in found):
+        if _cannot_ask(found):
             continue                    # its own command says what to correct
         for p in found:
             if p.kind == "server":
@@ -619,14 +735,23 @@ def gate(cfg: dict | None, *, fatal: bool = True, prompt: bool = True) -> bool:
             offer_registered()
         except (OSError, RuntimeError) as e:
             _say(f"carta: {e}")
-    if cfg is None or not problems(cfg):
+    if cfg is None:
+        if _load()[1]:
+            _say(f"carta: {_load()[1]}")
         return True
-    if can_ask:
-        if ask(cfg):
-            return True
+    found = problems(cfg)
+    if not found or (can_ask and ask(cfg)):
+        if fatal:                       # the command will use the servers
+            claim(cfg)
+        return True
+    if _cannot_ask(found):
+        for line in [] if can_ask else describe(cfg, found):    # ask() has said it
+            _say(line)
+        _say("Nothing was sent.")
+    elif can_ask:
         _say("Nothing was sent. `carta trust` asks again.")
     elif fatal:
-        for line in describe(cfg, problems(cfg)):
+        for line in describe(cfg, found):
             _say(line)
         _say("Nothing was sent. Run `carta trust` in a terminal to decide. For CI and "
              "scripts see\n\"Trusted servers\" in docs/split-host.md.")
@@ -683,7 +808,8 @@ _STAMP_MAX_AGE_S = 7 * 86400
 
 def notice_once(session_id) -> str | None:
     """``NOTICE`` the first time it is asked for in a session, else ``None``. Shared by
-    the SessionStart and prompt hooks. Never raises."""
+    the SessionStart and prompt hooks. Never raises; when it cannot keep track, it says
+    it every time rather than never."""
     try:
         name = re.sub(r"[^A-Za-z0-9._-]", "_", str(session_id or "unknown"))[:128]
         folder = store_path().with_name("trust-notices")
@@ -692,10 +818,13 @@ def notice_once(session_id) -> str | None:
         for old in folder.iterdir():
             if now - old.stat().st_mtime > _STAMP_MAX_AGE_S:
                 old.unlink(missing_ok=True)
-        os.close(os.open(folder / f"s-{name}", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-        return NOTICE
-    except Exception:                   # already told, or no way to record it
-        return None
+        try:
+            os.close(os.open(folder / f"s-{name}", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        except FileExistsError:
+            return None                 # already told
+    except Exception:
+        pass
+    return NOTICE
 
 
 # ---------------------------------------------------------------------------
@@ -723,7 +852,8 @@ def add_parser(sub) -> None:
     p.add_argument("urls", nargs="*", metavar="URL", help="A server, as scheme://host:port")
     p.add_argument("--list", action="store_true", help="List trusted servers and approved projects")
     p.add_argument("--revoke", action="store_true",
-                   help="Stop trusting URL; with no URL, withdraw this project's approval")
+                   help="Stop trusting URL; with no URL, withdraw this project's approval "
+                        "and its claim to its name")
     p.add_argument("--yes", "-y", action="store_true", help="Do not ask for confirmation")
 
 
@@ -760,14 +890,20 @@ def _revoke(urls: list[str]) -> None:
             else:
                 print(f"No longer trusted: {origin}" if had else f"Was not trusted: {origin}")
         return
-    key = project_key(source_of(_project_cfg()).root)
+    source = source_of(_project_cfg())
+    key, fold = project_key(source.root), same_name_key(source.project_name)
     with _updating() as data:
+        _seed(data)
+        # The name goes too: it is asked about until some project is allowed to have it.
+        owned = _section(data["names"], fold).get("owner") == key
+        if owned:
+            data["names"][fold].update(owner=None, claimants=[key])
         had = _section(data["projects"].get(key) or {}, "configs")
         if had:
             del data["projects"][key]["configs"]
             if not data["projects"][key]:
                 del data["projects"][key]
-    print(f"Withdrew the approval of {safe_text(key)}." if had
+    print(f"Withdrew the approval of {safe_text(key)}." if had or owned
           else f"No approval to withdraw for {safe_text(key)}.")
 
 
@@ -796,13 +932,14 @@ def run(args) -> None:
         else:
             cfg = _project_cfg()
             if problems(cfg):
-                if not any(p.kind == "invalid" for p in problems(cfg)):
+                if not _cannot_ask(problems(cfg)):
                     _need_terminal(args.yes)
                 if not ask(cfg, yes=args.yes, via="carta trust"):
                     print("Nothing changed.")
                     sys.exit(1)
                 print("Trusted.")
             else:
+                claim(cfg)
                 rows = _server_lines(_servers(source_of(cfg))[0])
                 print("Nothing to decide: " + ("this project's servers are trusted:\n"
                       + "\n".join(rows) if rows else

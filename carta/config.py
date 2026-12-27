@@ -397,7 +397,7 @@ _MAX_NAME_BYTES = 255                       # Qdrant's limit for a collection na
 
 def name_problem(name) -> Optional[str]:
     """Why ``name`` cannot be a project or collection name, or ``None``. The one rule,
-    used by ``load_config``, ``carta.trust`` and ``carta.share``: every accepted name
+    used by ``carta.trust`` (so before any request) and ``carta.share``: every accepted name
     reaches Qdrant exactly as written, so no two of them address one collection. A
     project name is usually a directory name; inner spaces, dots and non-ASCII letters
     are fine."""
@@ -507,12 +507,6 @@ def load_config(path: Path) -> dict:
     for field in REQUIRED_FIELDS:
         if not isinstance(raw[field], str) or not raw[field].strip():
             raise ConfigError(f"Field '{field}' must be a non-empty string")
-    problem = name_problem(raw["project_name"])
-    if problem:
-        raise ConfigError(
-            f"Field 'project_name' ({ascii(raw['project_name'][:80])}) in {path} cannot be "
-            f"used: {problem}. Correct it there. If documents were already embedded under "
-            "the old name, run `carta embed --repair` afterwards to index them under the new one.")
     for key in ("embed", "modules", "search", "graph", "sessions"):
         if key in raw and not isinstance(raw[key], dict):
             raise ConfigError(f"Field '{key}' must be a mapping, got {type(raw[key]).__name__}")
@@ -563,13 +557,22 @@ SERVER_KEYS = (
 )
 
 
+_NO_SCHEME_RE = re.compile(r"[A-Za-z0-9._-]+(?::[0-9]+)?(?=/|$)")
+
+
+def with_scheme(service: str, url: str) -> str:
+    """``host:6333`` as ``http://host:6333`` for Qdrant, whose client reads it that way."""
+    url = url.strip()
+    return f"http://{url}" if service == "qdrant" and _NO_SCHEME_RE.match(url) else url
+
+
 def _bind_servers(cfg: dict, root: Path) -> None:
     """Replace every server URL in ``cfg`` by an ``Endpoint`` carrying its source."""
     found = []
     for service, path in SERVER_KEYS:
         url = _nested(cfg, path)
         if isinstance(url, str) and url.strip():
-            found.append((service, path, url.strip()))
+            found.append((service, path, with_scheme(service, url)))
     shared = cfg.get("cross_project_recall")
     source = ConfigSource(
         root=str(root), project_name=cfg["project_name"],

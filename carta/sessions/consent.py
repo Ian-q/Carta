@@ -109,6 +109,8 @@ def _check_url(name: str, raw, service: str = OLLAMA, *, host_re=_HOSTNAME_RE) -
         raise EndpointError(f"{name} must not carry a query (?...): {raw!r}")
     if "%" in url:
         raise EndpointError(f"{name} must not contain '%': {raw!r}")
+    if "://" not in url:
+        raise EndpointError(f"{name} is missing http:// or https:// in front: {raw!r}")
     try:
         parts = urlsplit(url)
         port = parts.port               # raises on a malformed port
@@ -163,14 +165,16 @@ def canonical_origin(url, service: str = OLLAMA) -> str | None:
 
 def is_loopback_origin(url: str) -> bool:
     """Whether a canonical origin is this machine: exactly ``localhost``, or a loopback
-    IP address. No name lookup, so ``box.localhost`` is not (it can resolve anywhere)."""
+    IP address (or ``0.0.0.0`` / ``[::]``: connecting to those reaches this machine). No
+    name lookup, so ``box.localhost`` is not (it can resolve anywhere)."""
     import ipaddress
     from urllib.parse import urlsplit
     host = urlsplit(url).hostname or ""
     if host == "localhost":
         return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        ip = ipaddress.ip_address(host)
+        return ip.is_loopback or ip.is_unspecified
     except ValueError:
         return False
 

@@ -290,7 +290,8 @@ def test_redirects_are_never_followed(server):
     ("http://localhost:6333", True), ("http://127.0.0.1", True), ("http://127.9.9.9:1", True),
     ("http://[::1]:6333", True), ("http://box.localhost:6333", False),
     ("http://localhost.example:6333", False), ("http://127.0.0.1.example:6333", False),
-    ("http://0.0.0.0:6333", False), ("http://10.0.0.5:6333", False), ("http://127.1:6333", False)])
+    ("http://0.0.0.0:6333", True), ("http://[::]:6333", True), ("http://0.0.0.1:6333", False),
+    ("http://10.0.0.5:6333", False), ("http://127.1:6333", False)])
 def test_only_this_machine_is_trusted_automatically(url, local):
     if local:
         trust.check(QDRANT, url)
@@ -387,17 +388,19 @@ def test_no_module_reaches_a_server_around_the_check():
 
 # --- projects ---------------------------------------------------------------
 
-def _register(root, name, **kw):
-    registry.register_project(root, name, Q, **kw)
+def _register(root, name):
+    """What a permitted command in ``root`` leaves behind: a listing, and its name."""
+    registry.register_project(root, name, Q)
+    trust.claim(cfg_of(root))
 
 
 def test_a_name_that_belongs_to_another_checkout_needs_approval(tmp_path):
     trust.trust_origins([Q], via="t")
     mine, clone = project(tmp_path / "mine", "alpha", Q), project(tmp_path / "clone", "alpha", Q)
     assert kinds(clone) == set()                        # nobody has the name yet
-    _register(mine, "alpha", now=100)
+    _register(mine, "alpha")
     assert kinds(mine) == set() and kinds(clone) == {"project"}
-    _register(clone, "alpha", now=200)                  # registering does not help it
+    _register(clone, "alpha")                  # registering does not help it
     assert kinds(mine) == set() and kinds(clone) == {"project"}
     [p] = trust.problems(cfg_of(clone))
     assert str(mine) in p.text
@@ -408,28 +411,30 @@ def test_a_name_that_belongs_to_another_checkout_needs_approval(tmp_path):
     assert kinds(clone) == {"project"}
 
 
-def test_renaming_a_project_later_does_not_inherit_its_age(tmp_path):
+def test_renaming_a_project_later_gives_it_no_claim(tmp_path):
     trust.trust_origins([Q], via="t")
     clone, mine = project(tmp_path / "clone", "harmless", Q), project(tmp_path / "m", "alpha", Q)
-    _register(clone, "harmless", now=1)
-    _register(mine, "alpha", now=100)
+    _register(clone, "harmless")
+    _register(mine, "alpha")
     project(clone, "alpha", Q)
     assert kinds(clone) == {"project"}
-    _register(clone, "alpha", now=200)
+    _register(clone, "alpha")
     assert kinds(clone) == {"project"} and kinds(mine) == set()
 
 
-def test_worktrees_and_moved_checkouts_are_the_same_project(tmp_path):
+def test_worktrees_are_the_same_project_and_a_moved_checkout_is_asked_about(tmp_path):
     trust.trust_origins([Q], via="t")
     main = project(tmp_path / "main", "alpha", Q, git=True)
     outside = tmp_path / "elsewhere" / "wt"
     subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", str(outside)], check=True)
-    _register(main, "alpha", now=1)
+    _register(main, "alpha")
     assert trust.project_key(str(outside)) == str(main.resolve())
     assert trust.project_key(str(main)) == consent.project_key(main)
     assert kinds(outside) == set()
     moved = tmp_path / "moved"
     main.rename(moved)
+    assert kinds(moved) == {"project"}                  # it could be anybody's clone
+    trust.approve_project(cfg_of(moved))
     assert kinds(moved) == set()
 
 
@@ -439,7 +444,7 @@ def test_a_git_file_that_names_somebody_elses_repo_proves_nothing(tmp_path):
     main = project(tmp_path / "main", "alpha", Q, git=True)
     subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", str(tmp_path / "wt")],
                    check=True)
-    _register(main, "alpha", now=1)
+    _register(main, "alpha")
     fake = project(tmp_path / "fake", "alpha", Q)
     for target in (main / ".git", main / ".git" / "worktrees" / "wt"):
         trust.project_key.cache_clear()
@@ -453,7 +458,7 @@ def parent(tmp_path, monkeypatch, server):
     """A config placed in the folder that holds the user's registered project."""
     trust.trust_origins([server.url], via="t")
     mine = project(tmp_path / "dev" / "alpha", "alpha", server.url)
-    registry.register_project(mine, "alpha", server.url, now=1)
+    trust.claim(cfg_of(mine))
     root = project(tmp_path / "dev", "alpha", server.url, embed={"ollama_url": server.url},
                    proactive_recall={"judge_backend": "ollama"})
     monkeypatch.chdir(root)
@@ -467,7 +472,7 @@ def test_a_parent_folder_does_not_own_the_projects_in_it(
     from carta.mcp import server as mcp
     from carta.tests.test_share_trust import _bundle
     if registered:
-        registry.register_project(parent, "alpha", server.url, now=2)
+        _register(parent, "alpha")
     if git:
         subprocess.run(["git", "init", "-q", str(parent)], check=True)
     assert kinds(parent) == {"project"} and kinds(parent / "alpha") == set()
@@ -490,7 +495,7 @@ def test_siblings_and_nested_repositories_are_other_projects(tmp_path, theirs, m
     roots = [project(tmp_path / p, "alpha", Q) for p in (theirs, mine)]
     for r in roots:
         subprocess.run(["git", "init", "-q", str(r)], check=True)
-    _register(roots[0], "alpha", now=1)
+    _register(roots[0], "alpha")
     assert kinds(roots[0]) == set() and kinds(roots[1]) == {"project"}
 
 
@@ -499,7 +504,7 @@ def test_a_worktree_inside_its_repository_and_a_forged_one(tmp_path):
     main = project(tmp_path / "main", "alpha", Q, git=True)
     inside = main / ".worktrees" / "wt"
     subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", str(inside)], check=True)
-    _register(inside, "alpha", now=1)                   # only the worktree is registered
+    _register(inside, "alpha")                   # only the worktree is registered
     assert kinds(main) == set() and kinds(inside) == set()
     # Forged, with a private copy of the worktree records that points back at it.
     fake = project(tmp_path / "fake", "alpha", Q)
@@ -549,16 +554,18 @@ BAD_NAMES = ["other_doc#", "a/../b", "x?y", "a%2Fb", "alpha\t", "al\tpha", "alph
 
 @pytest.mark.parametrize("name", BAD_NAMES)
 def test_a_name_that_could_address_another_collection_is_refused_everywhere(tmp_path, name):
-    """One rule (config.name_problem) for the config, the trust check and bundles."""
+    """One rule (config.name_problem) for the trust check and bundles. The config still
+    loads, for commands that contact nothing."""
     from carta import share
-    from carta.config import ConfigError, ConfigSource, name_problem
+    from carta.config import ConfigSource, name_problem
     assert name_problem(name)
     root = tmp_path / "p"
     (root / ".carta").mkdir(parents=True)
     (root / ".carta" / "config.yaml").write_text(
         json.dumps({"project_name": name, "qdrant_url": "http://localhost:6333"}))
-    with pytest.raises(ConfigError, match="project_name.*cannot be used.*Correct it there"):
-        cfg_of(root)
+    if name.strip():
+        [p] = trust.problems(cfg_of(root))
+        assert p.kind == "invalid" and "Change it in .carta/config.yaml" in p.text
     source = ConfigSource(str(root), name, (("qdrant", "qdrant_url", "http://localhost:6333"),))
     with pytest.raises(UntrustedServer):
         trust.check(QDRANT, Endpoint("http://localhost:6333", source))
@@ -576,7 +583,7 @@ def test_ordinary_directory_names_are_accepted(tmp_path, name):
     ("stra\u00dfe", "STRASSE"), ("\uff41lpha", "alpha")])
 def test_near_matches_count_as_the_same_name(tmp_path, theirs, mine):
     a, b = project(tmp_path / "a", theirs), project(tmp_path / "b", mine)
-    _register(a, theirs, now=1)
+    _register(a, theirs)
     assert kinds(b) == {"project"} and kinds(a) == set()
 
 
@@ -602,12 +609,12 @@ def test_init_makes_a_usable_name_from_an_odd_directory(tmp_path):
 
 def test_doctor_reports_a_config_that_cannot_be_loaded(tmp_path):
     from carta.install.preflight import PreflightChecker
-    root = project(tmp_path / "p", "alpha\t")
+    root = project(tmp_path / "p", "alpha", 7)
     checker = PreflightChecker(interactive=False, project_root=root, include_hooks=True,
                                probe_judges=False)
     checker._phase5_hooks()
     [c] = checker.checks
-    assert c.status == "fail" and "project_name" in c.message
+    assert c.status == "fail" and "qdrant_url" in c.message
 
 
 # --- importing under somebody else's name -----------------------------------
@@ -620,7 +627,7 @@ def importing(tmp_path, monkeypatch):
     from carta.tests.test_share_trust import _bundle
     trust.trust_origins([Q], via="t")
     mine = project(tmp_path / "mine", "acme", Q)
-    _register(mine, "acme", now=1)
+    _register(mine, "acme")
     clone = project(tmp_path / "clone", "acme", "http://localhost:6333")
     monkeypatch.chdir(clone)
     bundle = str(_bundle(tmp_path / "b.tgz"))
@@ -671,7 +678,7 @@ def test_a_yes_to_the_name_is_not_a_yes_to_deleting(importing, tmp_path):
     with pytest.raises(RuntimeError, match="Nothing was replaced"):
         share.run_import(bundle, dest, qdrant_url=trust.typed(Q), force=True, verbose=False,
                          confirm_name=lambda owner: asked.append(owner) or True)
-    assert asked == [str(importing.mine)]
+    assert len(asked) == 1 and str(importing.mine) in asked[0]
     importing.client.delete_collection.assert_not_called()
 
 
@@ -757,10 +764,7 @@ def test_upgrade_asks_one_question_for_all_registered_projects(tmp_path, monkeyp
     c1, c2 = project(tmp_path / "c1", "gamma"), project(tmp_path / "c2", "gamma")
     for root, name in ((a, "alpha"), (b, "beta"), (c1, "gamma"), (c2, "gamma")):
         _register(root, name)
-    data = json.loads(registry.registry_path().read_text())
-    for entry in data["projects"].values():             # as an older Carta wrote them
-        del entry["first_seen"]
-    registry.registry_path().write_text(json.dumps(data))
+    trust.store_path().unlink()                         # an older Carta kept only the list
     assert kinds(a) == {"server"} and kinds(c1) == {"project"}
     monkeypatch.chdir(a)
     assert cli(monkeypatch, "scan", answers=["y"]) == 0
@@ -789,7 +793,7 @@ def test_upgrade_question_is_offered_again_when_nobody_answered(tmp_path, monkey
         raise EOFError
     monkeypatch.setattr("builtins.input", eof)
     trust.gate(None, fatal=False)
-    assert not trust.store_path().exists()
+    assert "offered" not in json.loads(trust.store_path().read_text())
     monkeypatch.chdir(a)
     assert cli(monkeypatch, "scan", answers=["y"]) == 0
     assert trust.is_trusted(Q) and trust.is_trusted(G)
@@ -801,7 +805,8 @@ def test_automatic_paths_never_use_the_environment_variable(tmp_path, monkeypatc
     assert kinds(root) == {"server"}
     monkeypatch.chdir(root)
     trust.gate(cfg_of(root))                            # a typed command
-    assert kinds(root) == set() and not trust.store_path().exists()
+    assert kinds(root) == set()
+    assert not json.loads(trust.store_path().read_text())["origins"]
     err = capsys.readouterr().err
     assert err.count("ignored one entry") == 2 and "needs its port" in err
 
@@ -860,7 +865,7 @@ def test_the_check_is_cheap(tmp_path):
     """Every prompt pays for it. The bound is loose for slow CI; it is ~0.1 ms here."""
     trust.trust_origins([Q, G], via="t")
     for i in range(300):
-        _register(tmp_path / f"r{i}", f"other{i}")
+        registry.register_project(tmp_path / f"r{i}", f"other{i}", Q)
     root = project(tmp_path / "p", "alpha", Q, embed={"ollama_url": G})
     _register(root, "alpha")
     cfg = cfg_of(root)

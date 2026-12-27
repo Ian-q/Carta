@@ -204,6 +204,7 @@ def run_if_due(repo_root: Path, cfg: dict, lock_path: Path) -> int:
 
     if trust.problems(cfg):
         return 0        # not approved here: `carta status`, `doctor` and the hooks say so
+    trust.claim(cfg)
     if not is_due(repo_root, cfg):
         return 0
     try:

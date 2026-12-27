@@ -264,6 +264,7 @@ def carta_embed(
     refused = _trust_error(cfg)
     if refused:
         return refused
+    trust.claim(cfg)
     # Backward compat: if scope is not in valid enum and path is None, treat scope as path
     if scope not in ("stale", "file", "all") and path is None:
         path = scope
@@ -401,6 +402,7 @@ def _remember(text: str, *, note_type: str = "helpful-note", title: str = "",
     refused = _trust_error(cfg)
     if refused:
         return refused
+    trust.claim(cfg)
     try:
         from carta.memory.capture import capture_note
         result = capture_note(cfg, repo_root, text, note_type=note_type,

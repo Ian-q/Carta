@@ -42,7 +42,7 @@ from carta.config import DEFAULTS, collection_name, is_loopback_url, name_proble
 from carta.qdrant import make_client
 from carta.search.scoped import COLLECTION_TYPES, RETIRED_COLLECTION_TYPES
 from carta.sessions.consent import QDRANT, EndpointError, _check_url, safe_text
-from carta.trust import name_taken, typed
+from carta.trust import claim_name, name_taken, take_name, typed
 
 VISUAL_SUFFIX = "_visual"
 # Session-memory collections hold text from Claude Code transcripts — whatever was
@@ -529,15 +529,18 @@ def _check_name_is_free(carta_dir: Path, target_project: str, qdrant_url,
                         replace_project, confirm_name) -> bool:
     """Before any request: may this directory write under ``target_project``? The name
     can come from the bundle, or from a cloned repo's config. When it belongs to another
-    checkout on this machine, ``replace_project`` must name it or ``confirm_name(owner)``
+    checkout on this machine, ``replace_project`` must name it or ``confirm_name(why)``
     say yes. Returns whether the name is this directory's own."""
-    owner = name_taken(carta_dir.absolute().parent, target_project, QDRANT, qdrant_url)
-    if owner is None:
+    taken = name_taken(carta_dir.absolute().parent, target_project, QDRANT, qdrant_url)
+    if taken is None:
         return True
-    if target_project == replace_project or (confirm_name is not None and confirm_name(owner)):
+    if target_project == replace_project:
+        return False
+    if confirm_name is not None and confirm_name(taken):
+        take_name(carta_dir.absolute().parent, target_project)
         return False
     raise RuntimeError(
-        f"The project name '{target_project}' belongs to {safe_text(owner)} on this machine. "
+        f"Cannot restore as '{target_project}': {taken}. "
         "Nothing was sent. Restore under another name with --project, or, to change that "
         f"project's data, pass --replace-project '{target_project}'.")
 
@@ -699,8 +702,8 @@ def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
         confirm_replace: called with the names of such collections when
             ``replace_project`` does not cover them; returns whether to replace them.
             ``None`` refuses.
-        confirm_name: called with the path of the checkout on this machine that the
-            target project name belongs to, when it is not this one and
+        confirm_name: called with the reason (``trust.name_taken``) when the target
+            project name is not this directory's to use and
             ``replace_project`` does not name it; returns whether to go on. ``None``
             refuses.
 
@@ -789,6 +792,9 @@ def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
                     file=sys.stderr,
                 )
             raise
+
+        if own_name:
+            claim_name(carta_dir.absolute().parent, target_project)
 
         # Wire up .carta/: config + sidecars.
         carta_dir.mkdir(parents=True, exist_ok=True)

@@ -331,14 +331,20 @@ Repo config never holds or redirects a key. Ollama endpoints per component: `que
 **Repo config is not trust** (`carta/trust.py`). Both modules call `trust.check` first, which raises
 `UntrustedServer` before any connection unless: every server the config names is on this machine
 (exactly `localhost` or a loopback IP, no DNS) or in `trust.json`; and the project itself is
-approved when its `project_name` belongs to another registered checkout (the registry's
-`first_seen` decides whose it is; letter case and Unicode form are ignored), when a saved key would be sent, or when
+approved when its `project_name` belongs to another checkout (letter case and Unicode form are
+ignored), when a saved key would be sent, or when
 `cross_project_recall` is on. All servers must pass before any is used, so text read from the
 user's Qdrant cannot reach a server they did not approve.
 `load_config` returns server URLs as `Endpoint`, a `str` that carries its config, so the check
 sees the config in use; do not rebuild such a URL with an f-string (it then gets no key), wrap one
 a person typed in `trust.typed`, and add a new server setting to `config.SERVER_KEYS`.
-`config.name_problem` is the one rule for project names (`load_config`, trust, import).
+`config.name_problem` is the one rule for project names (trust, import; `load_config` accepts
+any, so commands that contact nothing keep working).
+Whose name it is comes from `names` in `trust.json`, never from `registry.json` (a status list that
+refused projects are in too). It is filled from the registry once, then written only by
+`trust.claim` where a permitted project uses a server (typed commands that need one, MCP
+`carta_embed` / `carta_remember`, `--if-due`, init, import) or by an approval. A name whose owner's
+folder is gone is asked about, never passed on. A damaged registry or `trust.json` refuses.
 Automatic paths (hooks, MCP, `--if-due`, git hook) call `trust.problems(cfg)` first and stay
 quiet; the SessionStart or prompt hook says so once per session (`trust.notice_once`). Only
 `trust.gate`, called by `carta/cli.py::_trust_gate` for typed commands, asks or reads

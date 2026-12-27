@@ -85,9 +85,12 @@ repository. The rules:
   of them. Text read from your Qdrant can then never reach a server you did not approve.
 - **Some projects need their own approval** even on trusted servers: one whose `project_name`
   already belongs to another checkout on this machine, one that would use a key you saved, and one
-  with `cross_project_recall` on. Git worktrees share their main checkout's approval, and a moved
-  checkout needs none for its name. A later change of server or name in such a project asks again.
-  Names that differ only in letter case or Unicode form count as the same name.
+  with `cross_project_recall` on. A later change of server or name in such a project asks again.
+- **A name belongs to the first checkout allowed to use it.** Git worktrees share it, also those of
+  a bare repository. Names that differ only in letter case or Unicode form count as the same name.
+  If you move or delete that checkout, the next one with the name is asked about once, because Carta
+  cannot tell your moved project from somebody's clone. `carta trust --revoke` in a checkout gives
+  its name back.
 - **`carta import` checks the name too**, also with `--qdrant-url`: restoring under another
   checkout's project name needs a yes, or `--replace-project NAME`.
 - **Hooks, MCP tools, the git stale-scan hook and `carta embed --if-due` never ask.** They skip
@@ -118,6 +121,23 @@ There is no wildcard, and only commands you type read it: hooks and MCP tools do
 also uses a key or `cross_project_recall`, run `carta trust --yes` in the checkout instead, after
 checking the config. `--yes` accepts whatever servers the config names, so do not use it on a
 repository you have not read.
+
+**When something is damaged.** If `trust.json` cannot be read or other users can access it, Carta
+contacts no server for any project and says how to fix the file. Deleting it is safe: Carta asks
+again. `registry.json` (the list behind `carta status`) is only needed until the names have been
+copied from it, right after the upgrade; if it is damaged then, each project is asked about.
+
+**Upgrade notes.** Besides the question about servers:
+
+- A Qdrant address without `http://`, such as `localhost:6333`, still works. An Ollama address
+  needs `http://` or `https://`, as before; the message now says so.
+- A `project_name` with a character Qdrant refuses (such as `org/repo`), a `#`, a `%` escape, or a
+  space at either end can no longer be used with a server. Commands that contact none, such as
+  `carta impact`, still work. Change the name in `.carta/config.yaml`, then run
+  `carta embed --repair`.
+- Two checkouts that share a name, or a name that a since-deleted checkout also had, are listed in
+  the first question. Until you answer, recall is off in them, on a local server too.
+- A server that answers with a redirect is refused; put its final address in the config.
 
 What this does not cover: a trusted server can be used by any project under a name no other
 checkout here has. On a Qdrant shared with other people, that includes their projects.

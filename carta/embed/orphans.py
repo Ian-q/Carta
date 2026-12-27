@@ -102,7 +102,9 @@ def _find_checkouts(repo_root: Path, cfg: dict) -> _Checkouts:
                     found.roots.append(tree / sub)
                 else:
                     found.missing.append(tree)
-    from carta.registry import load_registry
+    from carta.registry import load_registry, registry_problem
+    if registry_problem():
+        found.listed = False            # another checkout may exist: delete nothing
     for entry in load_registry():
         path = Path(entry["path"])
         if entry["name"] == cfg.get("project_name") and path != root and path not in found.roots:

@@ -456,8 +456,8 @@ def format_current(snap: dict, *, color: bool = True) -> str:
     if snap.get("worktrees"):
         lines.append("  " + _worktree_note(snap["worktrees"]))
     if snap.get("trusted") is False:
-        lines.append("  trust   " + _col(color, _YELLOW, "servers not approved on this machine")
-                     + ", so nothing is sent to them — run carta trust")
+        lines.append("  trust   " + _col(color, _YELLOW, "not approved on this machine")
+                     + ", so nothing is sent — run carta trust")
     lines += ["  " + ln for ln in _qdrant_lines(snap, color)]
     return "\n".join(lines)
 

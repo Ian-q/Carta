@@ -521,6 +521,7 @@ def check_server_trust(cfg: dict) -> list[HealthItem]:
         "not approved on this machine, so nothing is sent and recall is off: "
         + "; ".join(p.text for p in found),
         suggestion="Correct .carta/config.yaml" if all(p.kind == "invalid" for p in found)
+                   else "Fix the file named above" if any(p.kind == "store" for p in found)
                    else "Run `carta trust` in this project to review and decide"), *items]
 
 

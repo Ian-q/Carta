@@ -177,8 +177,8 @@ def _cmd_approve(args) -> None:
     rest = [p for p in trust.problems(cfg) if p.origin not in here]
     if rest:
         print("\n" + "\n".join(trust.describe(cfg, rest)))
-    if any(p.kind == "invalid" for p in rest):
-        print("Error: cannot approve until the config is corrected.", file=sys.stderr)
+    if trust._cannot_ask(rest):
+        print("Error: cannot approve until that is corrected.", file=sys.stderr)
         sys.exit(1)
     if not args.yes:
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -195,6 +195,7 @@ def _cmd_approve(args) -> None:
     trust.trust_origins([p.origin for p in rest if p.origin], via="carta sessions approve")
     if any(p.kind == "project" for p in trust.problems(cfg)):
         trust.approve_project(cfg)
+    trust.claim(cfg)
     print(f"Approved. Recorded in {consent.approvals_path()}. Sessions modified before "
           f"now are not caught up automatically; run `carta sessions index --backfill` "
           f"for those.")

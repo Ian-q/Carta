@@ -469,7 +469,11 @@ def run_hook(event: str, stdin=None, stdout=None) -> int:
             handle_stop(payload)
         elif event == "session-start":
             try:
+                from carta.trust import NOTICE
                 lines = handle_session_start(payload)
+                if lines == [NOTICE]:
+                    # For the user. Plain text goes to Claude, as the brief should.
+                    lines = [json.dumps({"systemMessage": NOTICE})]
                 if lines:
                     stdout.write("\n".join(lines) + "\n")
                     stdout.flush()

@@ -10,7 +10,9 @@ affect the command that triggered it.
 
 import json
 import os
+import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 SCHEMA = 1  # on-disk registry shape; bump when the structure changes
@@ -32,15 +34,57 @@ def registry_path() -> Path:
     return carta_home() / "registry.json"
 
 
-def _read_raw() -> dict:
-    """Return a well-formed {schema, projects} dict; recover from missing/corrupt."""
+def _read() -> tuple[dict, str | None]:
+    """``({schema, projects}, problem)``. A file that exists but cannot be used is a
+    problem, never an empty registry: nothing may be concluded from it or written over it."""
+    path = registry_path()
     try:
-        data = json.loads(registry_path().read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(data, dict) and isinstance(data.get("projects"), dict):
-            return data
+            return data, None
+    except FileNotFoundError:
+        return {"schema": SCHEMA, "projects": {}}, None
     except Exception:
         pass
-    return {"schema": SCHEMA, "projects": {}}
+    return {"schema": SCHEMA, "projects": {}}, (
+        f"Carta's list of projects, {path}, is damaged (fix: correct it, or delete it)")
+
+
+def registry_problem() -> str | None:
+    """Why the registry cannot be used, or ``None``."""
+    return _read()[1]
+
+
+def _read_raw() -> dict:
+    return _read()[0]
+
+
+@contextmanager
+def locked(path: Path):
+    """One writer at a time for the file at ``path`` (through a ``.lock`` beside it)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(path.name + ".lock"), "a") as lock:
+        try:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        except ImportError:             # Windows: last writer wins
+            pass
+        yield
+
+
+def write_json(path: Path, data: dict) -> None:
+    """Replace ``path`` in one step, readable only by the user."""
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))   # mode 0600
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, sort_keys=True)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def _config_exists(path: str) -> bool:
@@ -52,39 +96,30 @@ def register_project(
 ) -> None:
     """Upsert a project entry, keyed by absolute root path.
 
-    Best-effort: any error is swallowed. Dead entries are pruned at read
-    time by load_registry (not here), so a project on a temporarily
-    unavailable path is never evicted by an unrelated write.
+    Best-effort: any error is swallowed, and a damaged registry is left as it is. Dead
+    entries are pruned at read time by load_registry (not here), so a project on a
+    temporarily unavailable path is never evicted by an unrelated write. Being listed
+    gives a project no right to its name: that is recorded by ``carta.trust``.
     """
     try:
-        key = str(Path(repo_root).resolve())
-        data = _read_raw()
-        projects = data["projects"]
-        now = time.time() if now is None else now
-        old = projects.get(key)
-        projects[key] = {
-            "name": name,
-            "qdrant_url": qdrant_url,
-            "last_seen": now,
-        }
-        # When this path took this name: carta.trust uses it to tell the project a name
-        # belongs to from a later checkout claiming it. An entry from before this field
-        # keeps lacking it, which reads as "earliest".
-        if not isinstance(old, dict) or old.get("name") != name:
-            projects[key]["first_seen"] = now
-        elif "first_seen" in old:
-            projects[key]["first_seen"] = old["first_seen"]
-        data["projects"] = projects
-        data["schema"] = SCHEMA
+        # Whose name is whose is taken from this list once, before anything is added.
+        from carta.trust import seed_names
+        seed_names()
+    except Exception:
+        pass
+    try:
         path = registry_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        try:
-            tmp.write_text(json.dumps(data, indent=2))
-            os.replace(tmp, path)
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            raise
+        with locked(path):
+            data, problem = _read()
+            if problem:
+                return
+            data["projects"][str(Path(repo_root).resolve())] = {
+                "name": name,
+                "qdrant_url": qdrant_url,
+                "last_seen": time.time() if now is None else now,
+            }
+            data["schema"] = SCHEMA
+            write_json(path, data)
     except Exception:
         pass
 

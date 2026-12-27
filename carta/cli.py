@@ -711,7 +711,8 @@ def cmd_init(args):
 
     # A config that was already here can name other servers, or another project's name.
     from carta import trust
-    trust.gate(c, fatal=False)
+    if trust.gate(c, fatal=False) and c is not None:
+        trust.claim(c)
 
     _notify_if_update()
 
@@ -1535,9 +1536,8 @@ def cmd_import(args):
         except EOFError:
             return False
 
-    def confirm_name(owner: str) -> bool:
-        print("The project name to restore under belongs to another checkout on this "
-              f"machine:\n  {trust.safe_text(owner)}\n"
+    def confirm_name(why: str) -> bool:
+        print(f"The project to restore as is not this directory's: {why}.\n"
               "Its searches would then use the bundle's documents too.")
         try:
             return input("Restore under that name? [y/N] ").strip().lower() in ("y", "yes")
@@ -1608,6 +1608,9 @@ def cmd_status(args):
             check=check and trusted, ollama_url=ollama_url,
         )
         current["trusted"] = trusted
+    from carta.registry import registry_problem
+    if registry_problem():
+        print(f"Warning: {registry_problem()}. Other projects are not listed.", file=sys.stderr)
 
     # Candidate projects, in display order: the registry, then git worktrees of
     # every known project, then (with --scan) unregistered configs on disk. The

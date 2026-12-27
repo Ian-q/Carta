@@ -327,8 +327,9 @@ trusted automatically.
 **Upgrading:** if your projects use a server on another machine, recall and the MCP tools pause
 there until you answer. Run any command such as `carta status` in a terminal: the first one lists
 the servers all your registered projects use and asks once for all of them. If everything runs on
-your own computer, nothing changes, unless two checkouts share a project name; those are listed in
-the same question.
+your own computer, nothing changes, unless two checkouts share a project name, or a checkout that is
+gone had it too; those are listed in the same question. More in the
+[upgrade notes](docs/split-host.md#trusted-servers).
 
 ### Session memory consent
 
