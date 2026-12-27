@@ -216,3 +216,10 @@ re-derive.
   transcript behind it, so it is marked `verified: false` and cited by its store row: a lead, not
   a quote. The hooks that drive it are fail-open, detached and silent; there is no daemon and no
   PreToolUse hook, so a slow index can never block a tool call.
+- **Session recall prefers dates and does not abstain.** A rule-based parser turns "in early
+  November" into a window whose sessions rank first (a preference, because people misremember
+  dates); on a private 50-query set it took MRR from 0.635 to 0.705, all of it on temporal
+  queries. An empty answer for a query history cannot answer was tried and rejected: a floor on
+  the raw BM25 score plus the cross-encoder caught 6 of 8 such queries on the tuning half, but 2
+  of 8 on the held-out half while silencing 4 of 25 answerable ones. Reranking sessions with the
+  cross-encoder did not help either.

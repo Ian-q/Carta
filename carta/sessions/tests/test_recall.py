@@ -1,4 +1,5 @@
 """`carta recall` core: search, grouping by session, filters, passages, eval scaffold."""
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -114,6 +115,65 @@ def test_recall_since_filter(indexed):
     assert {r["session_id"] for r in res} == {"sess-theme", "sess-readme"}
 
 
+# The corpus starts Mon 2026-03-02: counter 03-02, exporter 03-04, theme 03-05, readme 03-07.
+DATED_NOW = datetime(2026, 3, 18, 12)
+
+
+def test_time_phrase_puts_sessions_of_that_date_first(indexed):
+    # Without the phrase the exporter wins on words; "on March 5" is the theme session.
+    q = "export retries with backoff on the settings page"
+    plain = _recall(indexed, q, now=DATED_NOW)
+    assert plain[0]["session_id"] == "sess-exporter"
+    hits = _recall(indexed, q + " on March 5", now=DATED_NOW)
+    assert hits[0]["session_id"] == "sess-theme" and hits[0]["date_match"] == "March 5"
+
+
+def test_time_phrase_is_a_preference_not_a_filter(indexed):
+    hits = _recall(indexed, "csv export upload retries on March 5", now=DATED_NOW)
+    ids = [h["session_id"] for h in hits]
+    assert "sess-exporter" in ids[1:]            # wrong date remembered: still found
+    exporter = next(h for h in hits if h["session_id"] == "sess-exporter")
+    assert exporter["date_match"] == ""
+    assert len(ids) == len(set(ids)) and [h["rank"] for h in hits] == list(range(1, len(ids) + 1))
+    for h in hits:                                # merged passes never repeat a chunk
+        chunks = [p["chunk_index"] for p in h["passages"]]
+        assert len(chunks) == len(set(chunks))
+
+
+def test_time_phrase_matching_nothing_changes_nothing(indexed):
+    a = _recall(indexed, "dark mode palette", now=DATED_NOW)
+    b = _recall(indexed, "dark mode palette in January", now=DATED_NOW)
+    assert a[0]["session_id"] == b[0]["session_id"] == "sess-theme"
+    assert all(h["date_match"] == "" for h in b)
+
+
+def test_explicit_since_turns_phrase_parsing_off(indexed):
+    since = rc.parse_since("2026-03-06")
+    hits = _recall(indexed, "dark mode palette on March 5", since_ts=since, now=DATED_NOW)
+    assert [h["session_id"] for h in hits] == ["sess-readme"]
+
+
+def test_window_covers_a_session_still_running_in_it(env):
+    from carta.sessions.index import session_filter
+    from carta.sessions.tests.synth import Transcript
+    tr = Transcript("sess-long", str(env["root"]), branch="main")
+    tr.prompt("Rework the importer")
+    tr.t = 6 * 24 * 60
+    tr.prompt("Now finish the importer docs")
+    client = build_index(env["cfg"], env["root"], transcripts=[tr])
+    lo = rc.parse_since("2026-03-07")
+    flt = session_filter(active_since_ts=lo, active_until_ts=lo + 5 * 86400)
+    pts, _ = client.scroll("widgets_sessions", scroll_filter=flt, limit=5)
+    assert pts
+    assert not client.scroll("widgets_sessions", limit=5,
+                             scroll_filter=session_filter(since_ts=lo))[0]
+
+
+def test_format_results_names_the_date_match(indexed):
+    out = rc.format_results(_recall(indexed, "palette on March 5", now=DATED_NOW))
+    assert 'matches "March 5"' in out
+
+
 def test_recall_passages_zero(indexed):
     assert _recall(indexed, "dark mode", passages=0)[0]["passages"] == []
 
@@ -200,3 +260,14 @@ def test_eval_miss_is_scored_as_miss(indexed, tmp_path):
                  "    expect: ['session:does-not-exist']\n")
     m = rc.run_sessions_eval(p, indexed["cfg"], k=3, client=indexed["client"])
     assert m["recall_at_k"] == 0.0
+
+
+def test_example_set_abstention_and_asked_on(indexed, capsys):
+    from carta.eval.harness import load_asked_on
+    assert load_asked_on(EXAMPLE_SET) is not None
+    m = rc.run_sessions_eval(EXAMPLE_SET, indexed["cfg"], k=3, client=indexed["client"])
+    assert m["abstention"]["n"] >= 2
+    ranks = {row["q"]: row["first_hit_rank"] for row in m["per_query"]}
+    assert ranks["what did we change two weeks ago on the settings page"] == 1
+    out = capsys.readouterr().out
+    assert "abstention:" in out and "[ANSWERED]" in out

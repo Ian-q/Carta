@@ -548,7 +548,9 @@ def carta_recall(
     numbers and the final message. For project documentation use carta_search.
 
     Args:
-        query: what is remembered about the session, in plain words.
+        query: what is remembered about the session, in plain words. A time phrase in it
+            ("in early March", "two weeks ago", "the week before Christmas") ranks the
+            sessions active then first, without dropping the others.
         since: only sessions started within a span ("14d", "36h", "2w") or since a
             date ("YYYY-MM-DD"); "" = all time.
         worktree: only sessions run in this worktree ("." = the current one).
@@ -559,13 +561,14 @@ def carta_recall(
         {"results": [{"rank", "score", "session_id", "date", "started_at", "ended_at",
         "repo", "worktree", "branch", "title", "first_prompt", "summary", "issues",
         "prs", "commits", "transcript_path", "transcript_exists", "source",
-        "verified", "source_citation", "passages": [{"chunk_index", "text",
+        "verified", "date_match", "source_citation", "passages": [{"chunk_index", "text",
         "turn_start", "turn_end"}], "citation": {"transcript_path", "session_id",
         "turn_start", "turn_end", "transcript_exists", "resolves_to"},
         "summary_status", "outcomes"}]}, best first. Cite a session by its citation;
         "resolves_to": "record" means the transcript was pruned and the text is the
         copy kept in the index. A "summary_status" of "unverified" means the
         summary's quote was not found in the transcript: do not repeat it as fact.
+        "date_match" is the time phrase from the query a session satisfies, or "".
         verified=false marks derived text with no transcript behind it (a claude-mem
         import, source="claude-mem"): treat it as a lead, not a quote, and cite it by
         "source_citation" (the store row, session ids, time span), not "citation".

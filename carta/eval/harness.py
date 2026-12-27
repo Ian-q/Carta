@@ -26,6 +26,13 @@ expect substring is never counted as a reject.
 ``slice`` names the kind of query (see :mod:`carta.eval.compare`); ``by_slice`` gives
 recall and MRR per slice. A query without one is scored exactly as before.
 
+A query with ``abstain: true`` and no ``expect`` has no answer in the corpus: the right
+result is an empty one. It is left out of recall, MRR and the tag/slice tables and is
+reported under ``abstention`` (``n``, ``correct``, ``rate``) instead.
+
+A set may carry a top-level ``asked_on: YYYY-MM-DD``, the day its queries were asked, so
+"last week" means the same thing on every later run (used for ``target: sessions``).
+
 A set may declare what it searches with a top-level ``target``: ``docs`` (the
 default) or ``sessions``, the past-session collection ``carta recall`` reads. For
 sessions, ``expect`` and ``reject`` substrings are matched against
@@ -36,6 +43,7 @@ the most robust expectation. Example: ``carta/eval/datasets/sessions-example.yam
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date, datetime, time
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -51,6 +59,7 @@ class EvalQuery:
     reject: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
     slices: list[str] = field(default_factory=list)
+    abstain: bool = False
 
 
 def _clean(values) -> list[str]:
@@ -77,6 +86,18 @@ def load_eval_target(path: Path) -> str:
     return target
 
 
+def load_asked_on(path: Path) -> Optional[datetime]:
+    """The set's top-level ``asked_on`` day, at noon local time; None when absent."""
+    raw = (yaml.safe_load(Path(path).read_text()) or {}).get("asked_on")
+    if raw is None:
+        return None
+    try:
+        day = raw if type(raw) is date else date.fromisoformat(str(raw).strip())
+    except ValueError:
+        raise ValueError(f"eval set {path}: asked_on must be YYYY-MM-DD, got {raw!r}") from None
+    return datetime.combine(day, time(12))
+
+
 def load_eval_set(path: Path) -> list[EvalQuery]:
     data = yaml.safe_load(Path(path).read_text()) or {}
     out: list[EvalQuery] = []
@@ -86,7 +107,12 @@ def load_eval_set(path: Path) -> list[EvalQuery]:
         # corrupt recall/MRR (audit CA-26). A query with no usable expectation can
         # never be scored meaningfully, so fail loudly rather than fake a number.
         expect = _clean(row.get("expect"))
-        if not expect:
+        abstain = row.get("abstain") is True
+        if abstain and (expect or _clean(row.get("reject"))):
+            raise ValueError(
+                f"eval query #{i + 1} ({row.get('q', '?')!r}) has both 'abstain: true' and "
+                f"'expect'/'reject' entries: a query with no answer cannot name one.")
+        if not expect and not abstain:
             raise ValueError(
                 f"eval query #{i + 1} ({row.get('q', '?')!r}) has no usable 'expect' "
                 f"entries after dropping blanks — it can never be scored meaningfully."
@@ -96,7 +122,8 @@ def load_eval_set(path: Path) -> list[EvalQuery]:
             raise ValueError(f"eval query #{i + 1} has no 'q' text")
         out.append(EvalQuery(q=q, expect=expect,
                              reject=_clean(row.get("reject")), tags=_clean(row.get("tags")),
-                             slices=parse_slices(row.get("slice"), f"eval query #{i + 1}")))
+                             slices=parse_slices(row.get("slice"), f"eval query #{i + 1}"),
+                             abstain=abstain))
     return out
 
 
@@ -141,22 +168,31 @@ def compute_metrics(eval_queries: list[EvalQuery],
         )
     per_query = []
     for eq, results in zip(eval_queries, results_per_query):
+        if eq.abstain:
+            per_query.append({"q": eq.q, "first_hit_rank": None, "first_reject_rank": None,
+                              "reject_violation": False, "tags": list(eq.tags),
+                              "slices": list(eq.slices), "abstain": True,
+                              "abstained": not results[:k]})
+            continue
         rank = _first_hit_rank(eq.expect, results, k)
         reject_rank = _first_reject_rank(eq, results, k)
         violation = reject_rank is not None and (rank is None or reject_rank < rank)
         per_query.append({"q": eq.q, "first_hit_rank": rank,
                           "first_reject_rank": reject_rank, "reject_violation": violation,
-                          "tags": list(eq.tags), "slices": list(eq.slices)})
-    ranks = [row["first_hit_rank"] for row in per_query]
+                          "tags": list(eq.tags), "slices": list(eq.slices),
+                          "abstain": False})
+    answerable = [row for row in per_query if not row["abstain"]]
+    quiet = [row["abstained"] for row in per_query if row["abstain"]]
+    ranks = [row["first_hit_rank"] for row in answerable]
     recall, mrr = _summarise(ranks)
     by_tag: dict[str, dict] = {}
-    for tag in sorted({t for eq in eval_queries for t in eq.tags}):
-        tag_ranks = [row["first_hit_rank"] for row in per_query if tag in row["tags"]]
+    for tag in sorted({t for eq in eval_queries for t in eq.tags if not eq.abstain}):
+        tag_ranks = [row["first_hit_rank"] for row in answerable if tag in row["tags"]]
         t_recall, t_mrr = _summarise(tag_ranks)
         by_tag[tag] = {"n": len(tag_ranks), "recall_at_k": t_recall, "mrr": t_mrr}
     by_slice: dict[str, dict] = {}
-    for name in sorted({s for eq in eval_queries for s in eq.slices}):
-        s_ranks = [row["first_hit_rank"] for row in per_query if name in row["slices"]]
+    for name in sorted({s for eq in eval_queries for s in eq.slices if not eq.abstain}):
+        s_ranks = [row["first_hit_rank"] for row in answerable if name in row["slices"]]
         s_recall, s_mrr = _summarise(s_ranks)
         by_slice[name] = {"n": len(s_ranks), "recall_at_k": s_recall,
                           "recall_at_1": _summarise([r if r == 1 else None for r in s_ranks])[0],
@@ -164,6 +200,9 @@ def compute_metrics(eval_queries: list[EvalQuery],
     n = len(eval_queries)
     return {
         "n_queries": n,
+        "n_answerable": len(answerable),
+        "abstention": {"n": len(quiet), "correct": sum(quiet),
+                       "rate": sum(quiet) / len(quiet)} if quiet else None,
         "k": k,
         "recall_at_k": recall,
         "recall_at": {c: _summarise([r if r is not None and r <= c else None for r in ranks])[0]
@@ -186,6 +225,23 @@ def format_slices(metrics: dict) -> list[str]:
         f"  {name:<16} n={t['n']:<3}  recall@1={t['recall_at_1']:.3f}  "
         f"recall@{k}={t['recall_at_k']:.3f}  MRR={t['mrr']:.3f}"
         for name, t in metrics["by_slice"].items()]
+
+
+def format_abstention(metrics: dict) -> list[str]:
+    """The abstention report line (none when the set has no ``abstain`` query)."""
+    a = metrics.get("abstention")
+    if not a:
+        return []
+    return [f"abstention: {a['correct']}/{a['n']} queries with no answer came back empty "
+            f"({a['rate']:.3f}); recall and MRR cover the other {metrics['n_answerable']}"]
+
+
+def row_mark(row: dict) -> str:
+    """The bracketed per-query mark: first hit rank, MISS, or for an ``abstain`` query
+    EMPTY (right) / ANSWERED (wrong)."""
+    if row.get("abstain"):
+        return "EMPTY" if row["abstained"] else "ANSWERED"
+    return "MISS" if row["first_hit_rank"] is None else str(row["first_hit_rank"])
 
 
 def run_eval(eval_path: Path,

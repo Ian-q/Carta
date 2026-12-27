@@ -152,7 +152,7 @@ def test_eval_routes_a_sessions_set_to_recall(project, monkeypatch, capsys):
     with patch("carta.search.search.run_search", side_effect=AssertionError("doc search")):
         _main(["eval", str(EXAMPLE_SET), "-k", "3"], monkeypatch)
     out = capsys.readouterr().out
-    assert out.startswith("target=sessions  queries=5")
+    assert out.startswith("target=sessions  queries=8")
 
 
 def test_eval_sessions_flag(project, monkeypatch, capsys, tmp_path):

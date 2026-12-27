@@ -1197,7 +1197,7 @@ def _cmd_eval_substring(args, json_stream=None):
     import copy
     import json
     from carta.config import load_config
-    from carta.eval.harness import format_slices, run_eval
+    from carta.eval.harness import format_abstention, format_slices, row_mark, run_eval
     from carta.search.search import run_search
 
     cfg_path = find_config()
@@ -1253,7 +1253,7 @@ def _cmd_eval_substring(args, json_stream=None):
         print("by tag:")
         for tag, t in metrics["by_tag"].items():
             print(f"  {tag:<16} n={t['n']:<3}  recall@{k}={t['recall_at_k']:.3f}  MRR={t['mrr']:.3f}")
-    for line in format_slices(metrics):
+    for line in format_abstention(metrics) + format_slices(metrics):
         print(line)
     if rerank_requested:
         print(f"rerank: applied on {rerank_applied_count}/{query_count} queries")
@@ -1271,9 +1271,8 @@ def _cmd_eval_substring(args, json_stream=None):
     else:
         print("rerank: not requested")
     for row in metrics["per_query"]:
-        mark = row["first_hit_rank"] if row["first_hit_rank"] is not None else "MISS"
         flag = f"  (reject@{row['first_reject_rank']})" if row["reject_violation"] else ""
-        print(f"  [{mark}] {row['q']}{flag}")
+        print(f"  [{row_mark(row)}] {row['q']}{flag}")
     compare_text = _eval_attach_compare(args, baseline, metrics)
     if compare_text:
         print(compare_text)
