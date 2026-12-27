@@ -485,6 +485,7 @@ def cmd_focus(args):
     if not cfg["modules"].get("doc_search"):
         print("doc_search module is disabled in config.", file=sys.stderr)
         sys.exit(1)
+    from carta.embed.containment import write_problem
     from carta.search.focus import run_focus
     repo_root = cfg_path.parent.parent
     query = " ".join(args.query) if args.query else ""
@@ -520,8 +521,12 @@ def cmd_focus(args):
         print(f"[{r['score']:.2f}] {r['source']} {page_s}{head_s} — {r['excerpt']}")
         if r.get("image_b64"):
             import base64
-            cache_dir.mkdir(parents=True, exist_ok=True)
             img_path = cache_dir / f"{stem}-p{page}.png"
+            why = write_problem(repo_root, img_path, cfg)
+            if why:
+                print(f"        page image not saved: {why}", file=sys.stderr)
+                continue
+            cache_dir.mkdir(parents=True, exist_ok=True)
             img_path.write_bytes(base64.b64decode(r["image_b64"]))
             print(f"        ↳ page image: {img_path}")
     _notify_if_update(cfg_path, cfg)
@@ -1079,6 +1084,7 @@ def cmd_audit(args):
     """
     from carta.audit.audit import run_audit
     from carta.config import load_config
+    from carta.embed.containment import inside_repo, require_writable
     import json
 
     cfg_path = find_config()
@@ -1092,6 +1098,8 @@ def cmd_audit(args):
 
         # Write report to JSON
         output_file = repo_root / output_path
+        if inside_repo(repo_root, output_path):
+            require_writable(repo_root, output_file, cfg)
         output_file.write_text(json.dumps(result, indent=2))
 
         # Print summary
@@ -1669,7 +1677,9 @@ def _maybe_claude_md_nudge(result, scfg, repo_root):
     try:
         if not scfg.get("claude_md_nudge", True):
             return
-        if getattr(result, "scanned", 0) and (repo_root / "CLAUDE.md").exists():
+        from carta.hook.claude_md import claude_md_problem
+        if (getattr(result, "scanned", 0) and (repo_root / "CLAUDE.md").exists()
+                and claude_md_problem(repo_root) is None):
             print(
                 f"  ↪ {result.scanned} doc(s) changed — CLAUDE.md may need a sync; "
                 f"run /claude-md-sync (or `carta claude-md check`).",

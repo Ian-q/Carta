@@ -21,7 +21,7 @@ from carta.embed.embed import (
     UPSERT_CLIENT_TIMEOUT_S,
 )
 from carta.embed.file_embed import _delete_visual_orphans, _split_vision_text
-from carta.embed.containment import SourceGuard
+from carta.embed.containment import SourceGuard, page_image_dir
 from carta.embed.induct import checked_sidecar, read_sidecar, iter_canonical_sidecars
 from carta.embed.lifecycle import delete_other_points
 from carta.embed.sidecar_updates import _update_sidecar
@@ -244,10 +244,6 @@ def _visual_embed_one_page(
 
     # ── (b) ColPali → _visual collection ─────────────────────────────────────
     model_name = embed_cfg.get("colpali_model", "vidore/colqwen2-v1.0-hf")
-    cache_dir_raw = embed_cfg.get("colpali_sidecar_path", ".carta/visual_cache/")
-    cache_dir_path = Path(cache_dir_raw)
-    if not cache_dir_path.is_absolute():
-        cache_dir_path = repo_root / cache_dir_path
 
     scopes = (cfg.get("embed", {}) or {}).get("colpali_scoped_paths", []) or []
     if scopes and not _colpali_path_in_scope(current_path, scopes):
@@ -559,16 +555,12 @@ def run_visual_embed(
     model_name = embed_cfg.get("colpali_model", "vidore/colqwen2-v1.0-hf")
     device = embed_cfg.get("colpali_device", "cpu")
     batch_size = embed_cfg.get("colpali_batch_size", 1)
-    cache_dir_raw = embed_cfg.get("colpali_sidecar_path", ".carta/visual_cache/")
-    cache_dir_path = Path(cache_dir_raw)
-    if not cache_dir_path.is_absolute():
-        cache_dir_path = repo_root / cache_dir_path
     router = SmartRouter(cfg)
     embedder = ColPaliEmbedder(
         model_name=model_name,
         device=device,
         batch_size=batch_size,
-        cache_dir=str(cache_dir_path),
+        cache_dir=str(page_image_dir(repo_root, embed_cfg)),
     )
 
     from carta.config import DEFAULTS

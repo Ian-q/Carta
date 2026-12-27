@@ -9,6 +9,7 @@ from typing import Optional
 import requests
 
 from carta import __version__
+from carta.embed.containment import require_writable
 
 PYPI_URL = "https://pypi.org/pypi/carta-cc/json"
 CACHE_FILENAME = "update-check.json"
@@ -47,6 +48,7 @@ def _write_cache(carta_dir: Path, latest: str, notified: str) -> None:
         "notified": notified,
     }
     try:
+        require_writable(carta_dir.parent, carta_dir / CACHE_FILENAME)
         (carta_dir / CACHE_FILENAME).write_text(json.dumps(data, indent=2))
     except OSError:
         pass

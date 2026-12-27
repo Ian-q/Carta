@@ -9,6 +9,9 @@ import re
 from pathlib import Path
 from typing import Optional
 
+from carta.embed.containment import (
+    SourceGuard, docs_root_problem, inside_repo, project_config,
+)
 from carta.scanner.scanner import parse_frontmatter
 
 
@@ -30,10 +33,13 @@ def _bare_stem(entry: str) -> str:
 
 def _iter_md_paths(repo_root: Path, docs_root: Path) -> list[Path]:
     """All markdown docs: root-level *.md plus everything under docs_root."""
-    paths = [p for p in repo_root.glob("*.md")]
-    if docs_root.exists():
+    paths = list(repo_root.glob("*.md"))
+    if docs_root_problem(repo_root, str(docs_root)) is None and docs_root.exists():
         paths += [p for p in docs_root.rglob("*.md") if ".git" not in p.parts]
-    return paths
+    # Each file is checked, since a link may lead outside. Excluded docs stay: they can
+    # be the target of a ``related:`` entry (``typed``).
+    guard = SourceGuard(repo_root, {**project_config(repo_root), "docs_root": str(docs_root)})
+    return [p for p in paths if guard.problem(p, typed=True) is None]
 
 
 def build_doc_index(repo_root: Path, docs_root: Optional[Path] = None) -> dict[str, str]:
@@ -67,7 +73,7 @@ def resolve_entry(entry: object, doc_index: dict[str, str], repo_root: Path) -> 
     if not isinstance(entry, str) or not entry.strip():
         return None
     e = entry.strip()
-    if ".." in Path(e).parts:
+    if ".." in Path(e).parts or not inside_repo(repo_root, e):
         return None
     if (repo_root / e).exists():
         return Path(e).as_posix()

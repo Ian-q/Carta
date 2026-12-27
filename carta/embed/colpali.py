@@ -51,6 +51,7 @@ try:
 except ImportError:
     fitz = None  # type: ignore
 
+from carta.embed.containment import UnsafeWriteError
 from carta.mupdf_util import mupdf_quiet
 
 # Default render DPI for page images
@@ -386,9 +387,12 @@ class ColPaliEmbedder:
         """
         # Create subdirectory for this PDF
         pdf_cache_dir = self.cache_dir / pdf_path.stem
+        png_path = pdf_cache_dir / f"page_{page_num:04d}.png"
+        # A link in the cache must not take the write elsewhere.
+        if not Path(os.path.realpath(png_path)).is_relative_to(os.path.realpath(self.cache_dir)):
+            raise UnsafeWriteError(f"Not written: {png_path} leads outside {self.cache_dir}")
         pdf_cache_dir.mkdir(parents=True, exist_ok=True)
 
-        png_path = pdf_cache_dir / f"page_{page_num:04d}.png"
         png_path.write_bytes(png_bytes)
 
         return png_path

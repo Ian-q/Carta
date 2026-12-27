@@ -17,7 +17,7 @@ from mcp.server.fastmcp import FastMCP
 from typing import Literal, Optional, Union
 
 from carta.config import find_config, load_config, ConfigError
-from carta.embed.containment import OutsideRepoError
+from carta.embed.containment import OutsideRepoError, read_page_png
 from carta.embed.orchestrator import run_embed_file, run_embed, FILE_TIMEOUT_S
 from carta.search.focus import run_focus
 from carta.search.hybrid import QueryEmbeddingError
@@ -153,9 +153,9 @@ def carta_search(
     formatted = []
     for r in results:
         if r.get("type") == "visual" and not r.get("image_b64") and r.get("png_path"):
-            png = repo_root / r["png_path"]
-            if png.exists():
-                r = {**r, "image_b64": _load_image_as_base64(png)}
+            png = read_page_png(repo_root, cfg.get("embed"), r["png_path"])
+            if png is not None:
+                r = {**r, "image_b64": base64.b64encode(png).decode("ascii")}
         formatted.append(_format_search_result(r))
     return formatted
 
@@ -222,23 +222,6 @@ def carta_focus(source: str, query: str = "", top_k: int = 15) -> list[dict] | d
 # would replace carta_focus with a MagicMock and make it un-unit-testable. Do not "fix"
 # this back to the decorator without first making the carta_focus tests patch the mock.
 mcp_server.add_tool(carta_focus)
-
-
-def _load_image_as_base64(png_path: Path) -> str:
-    """Load a PNG file and return as base64-encoded string.
-
-    Args:
-        png_path: Path to the PNG file.
-
-    Returns:
-        Base64-encoded image data.
-    """
-    try:
-        with open(png_path, "rb") as f:
-            return base64.b64encode(f.read()).decode("utf-8")
-    except Exception as e:
-        _logger.warning("Failed to load image %s: %s", png_path, e)
-        return ""
 
 
 @mcp_server.tool()

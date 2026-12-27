@@ -7,6 +7,7 @@ Design: docs/archive/superpowers/specs/2026-07-29-demand-driven-deep-scan-design
 from datetime import datetime, timezone
 from pathlib import Path
 
+from carta.embed.containment import SourceGuard
 from carta.embed.induct import (
     generate_sidecar_stub,
     iter_canonical_sidecars,
@@ -36,7 +37,8 @@ def flag_file(repo_root: Path, cfg: dict, rel: Path, reason: str) -> dict:
     src = repo_root / rel
     docs_root = cfg.get("docs_root", "docs/")
     docs_root_abs = (repo_root / docs_root).resolve()
-    if not src.is_file() or not src.resolve().is_relative_to(docs_root_abs):
+    if (not src.is_file() or not src.resolve().is_relative_to(docs_root_abs)
+            or SourceGuard(repo_root, cfg).problem(rel, typed=True)):
         raise FileNotFoundError(f"not a tracked source under {docs_root}: {rel}")
     # A missing sidecar gets a fresh stub; an unreadable one raises
     # SidecarUnreadable rather than being replaced by a stub (#182).
