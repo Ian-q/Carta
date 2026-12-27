@@ -11,6 +11,7 @@ import yaml
 
 from carta.embed.filetypes import AUDIO_SUFFIXES, INDUCTION_CHECK_SUFFIXES
 from carta.graph.paths import ALWAYS_EXCLUDED_DIRS, is_excluded_rel
+from carta.embed.containment import SourceGuard, inside_repo
 from carta.embed.sidecar_walk import iter_sidecar_files
 
 
@@ -625,10 +626,13 @@ def _iter_sidecar_files(repo_root: Path, cfg: dict):
     sidecars_root = repo_root / ".carta" / "sidecars"
     if not sidecars_root.exists():
         return
+    guard = SourceGuard(repo_root, cfg)
     for p in iter_sidecar_files(repo_root):  # nested/junk copies skipped
         data = parse_sidecar(p)
         current_path = data.get("current_path") if data else None
         if current_path:
+            if guard.source(current_path) is None:
+                continue
             if is_excluded(repo_root / current_path, cfg, repo_root):
                 continue
             if not is_canonical_sidecar(p, current_path, repo_root):
@@ -676,9 +680,11 @@ def check_sidecar_broken_related(
     """Flag related_docs entries in sidecar that don't resolve to real files."""
     issues = []
     rel_sidecar = str(sidecar_path.relative_to(repo_root))
-    for rel_path in sidecar_data.get("related_docs") or []:
-        target = repo_root / rel_path
-        if not target.exists():
+    related = sidecar_data.get("related_docs")
+    for rel_path in related if isinstance(related, list) else []:
+        if (not isinstance(rel_path, str) or "\0" in rel_path
+                or not inside_repo(repo_root, rel_path)
+                or not (repo_root / rel_path).exists()):
             issues.append({
                 "type": "sidecar_broken_related",
                 "severity": "warning",
@@ -713,6 +719,7 @@ def check_embed_induction_needed(repo_root: Path, cfg: dict = None) -> list:
     from carta.embed.staleness import REPICKABLE_STATUSES
     issues = []
     scan_dirs = _get_embed_scan_dirs(cfg or {})
+    guard = SourceGuard(repo_root, cfg)
     for scan_dir in scan_dirs:
         dir_path = repo_root / scan_dir
         if not dir_path.exists():
@@ -722,6 +729,8 @@ def check_embed_induction_needed(repo_root: Path, cfg: dict = None) -> list:
                 continue
             if f.name.startswith("."):
                 continue
+            if guard.problem(f) is not None:
+                continue  # `carta embed` will not read it
             rel = str(f.relative_to(repo_root))
             sidecar = get_sidecar_path(f, repo_root)
             if not sidecar.exists():
@@ -753,6 +762,7 @@ def check_embed_drift(repo_root: Path, cfg: dict = None) -> list:
     import os
     issues = []
     scan_dirs = _get_embed_scan_dirs(cfg or {})
+    guard = SourceGuard(repo_root, cfg)
     for scan_dir in scan_dirs:
         dir_path = repo_root / scan_dir
         if not dir_path.exists():
@@ -762,6 +772,8 @@ def check_embed_drift(repo_root: Path, cfg: dict = None) -> list:
                 continue
             if f.name.startswith("."):
                 continue
+            if guard.problem(f) is not None:
+                continue  # `carta embed` will not read it
             sidecar = get_sidecar_path(f, repo_root)
             if not sidecar.exists():
                 continue  # no sidecar = pending, not drift

@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from carta.embed.containment import SourceGuard
 from carta.embed.induct import sidecar_path, write_sidecar
 from carta.embed.sidecar_io import load_sidecar_for_update
 from carta.embed.lifecycle import compute_file_hash
@@ -60,6 +61,8 @@ def record_enrichment(repo_root: Path, source_rel: Path, enrichment_rel: Path) -
     with the real value. If the source is unreadable, the sidecar is left
     untouched and a warning is printed to stderr.
     """
+    if SourceGuard(repo_root).source(source_rel) is None:
+        return
     src = repo_root / source_rel
     sc_path = sidecar_path(src, repo_root)
     # Missing → {}; unreadable → SidecarUnreadable, never a rebuilt-from-empty

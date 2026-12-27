@@ -14,6 +14,7 @@ from pathlib import Path
 
 from carta.config import collection_name, find_config
 from carta.embed.cancel import EmbedCancelled
+from carta.embed.containment import OutsideRepoError, SourceGuard, docs_root_problem
 from carta.embed.discovery import (
     _iter_inductable_files, detect_orphaned_sidecars, discover_pending_files, is_lfs_pointer,
 )
@@ -21,7 +22,9 @@ from carta.embed.embed import (
     HybridUnavailableError, dense_only_allowed, ensure_collection, UPSERT_CLIENT_TIMEOUT_S,
 )
 from carta.embed.file_embed import _embed_one_file
-from carta.embed.induct import generate_sidecar_stub, read_sidecar, write_sidecar, sidecar_path
+from carta.embed.induct import (
+    generate_sidecar_stub, read_sidecar, safe_slug, sidecar_path, write_sidecar,
+)
 from carta.embed.lifecycle import needs_rehash, compute_file_hash, check_stale_alert
 from carta.embed.perf import (
     _build_perf_context, _resolve_perf_log_path, _summarize_vision_strategies,
@@ -44,7 +47,8 @@ from carta.qdrant import make_client
 FILE_TIMEOUT_S = 300
 
 
-def run_embed_file(path: Path, cfg: dict, force: bool = False, verbose: bool = False, progress=None) -> dict:
+def run_embed_file(path: Path, cfg: dict, force: bool = False, verbose: bool = False,
+                   progress=None, *, typed: bool = False) -> dict:
     """Embed a single specified file. Returns status dict.
 
     Args:
@@ -52,6 +56,8 @@ def run_embed_file(path: Path, cfg: dict, force: bool = False, verbose: bool = F
         cfg: carta config dict.
         force: if True, re-embed even if file mtime is unchanged.
         verbose: if True, print progress to stdout.
+        typed: a person named this file on the command line, so it may be in
+            excluded_paths or of another type. Only the CLI sets it.
 
     Returns:
         {"status": "ok", "chunks": int} on success.
@@ -59,15 +65,31 @@ def run_embed_file(path: Path, cfg: dict, force: bool = False, verbose: bool = F
 
     Raises:
         FileNotFoundError: if path does not exist.
+        OutsideRepoError: if path is not a source of this repository (SourceGuard).
         RuntimeError: if Qdrant is unreachable.
     """
     # Resolve repo root from find_config
     cfg_path = find_config()
     repo_root = cfg_path.parent.parent
 
+    guard = SourceGuard(repo_root, cfg)
+    why = None
     file_path = Path(path)
+    if file_path.is_absolute() and ".." in file_path.parts:
+        # Typed by the user: name the file the filesystem means.
+        file_path = file_path.parent.resolve() / file_path.name
     if not file_path.is_absolute():
-        file_path = (repo_root / file_path).resolve()
+        named = repo_root / file_path
+        file_path = named.resolve()
+        if ".." not in named.relative_to(repo_root).parts:
+            why = guard.problem(named, typed=typed)  # before the link's name is lost
+        if not why and not file_path.is_relative_to(repo_root) and ".." not in Path(path).parts:
+            # Below a symlinked docs folder: keep the name inside the repository.
+            file_path = Path(os.path.abspath(named))
+
+    why = why or guard.problem(file_path, typed=typed)
+    if why:
+        raise OutsideRepoError(f"Not embedded: {path}: {why}")
 
     if not file_path.exists():
         raise FileNotFoundError(f"Path does not exist: {path}")
@@ -81,6 +103,13 @@ def run_embed_file(path: Path, cfg: dict, force: bool = False, verbose: bool = F
 
     # Read sidecar for file_info
     sidecar_data = read_sidecar(sc_path) or {}
+    # The file was named by the caller, so its own path counts, not the sidecar's.
+    rel = file_path.relative_to(repo_root)
+    sidecar_data["current_path"] = str(rel)
+    sidecar_data["slug"] = safe_slug(sidecar_data.get("slug", file_path.stem), rel)
+    for key in ("doc_type", "status"):
+        if not isinstance(sidecar_data.get(key), str):
+            sidecar_data.pop(key, None)
 
     # A re-pickable status means the last attempt did not finish (#96): stamps
     # left from an EARLIER successful embed must not let the fast paths below
@@ -117,7 +146,7 @@ def run_embed_file(path: Path, cfg: dict, force: bool = False, verbose: bool = F
 
     # Proceed with re-embedding
     file_info = {
-        "slug": sidecar_data.get("slug", file_path.stem),
+        "slug": sidecar_data["slug"],
         "doc_type": sidecar_data.get("doc_type", "unknown"),
         "sidecar_path": sc_path,
         "file_path": file_path,
@@ -221,12 +250,6 @@ def _join_abandoned_workers(abandoned: list, grace_s: float) -> list[str]:
     return still_running
 
 
-def _inside_repo(repo_root: Path, rel: str) -> bool:
-    """True if ``repo_root / rel`` is the repository or a path in it, ``..`` resolved."""
-    root = os.path.abspath(repo_root)
-    return Path(os.path.abspath(os.path.join(root, rel))).is_relative_to(root)
-
-
 def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
               stale_only: bool = False) -> dict:
     """Run the embed pipeline on all pending and changed files under repo_root.
@@ -268,9 +291,9 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
     # not make this command index (and upload) files elsewhere on the machine. A
     # docs/ folder that is itself a symlink is accepted: the path is inside the repo.
     docs_root = str(cfg.get("docs_root") or "docs/")
-    if not _inside_repo(repo_root, docs_root):
-        err = (f"carta embed: ERROR — docs_root {docs_root!r} is outside the repository "
-               f"{repo_root}. Fix docs_root in .carta/config.yaml.")
+    why = docs_root_problem(repo_root, docs_root)
+    if why:
+        err = f"carta embed: ERROR — {why}. Fix docs_root in .carta/config.yaml."
         print(err, file=sys.stderr, flush=True)
         summary["errors"].append(err)
         return summary
@@ -314,7 +337,7 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
     _heal_sidecar_current_paths(repo_root, verbose=verbose)
 
     # Warn about sidecars whose source files no longer exist
-    for orphan in detect_orphaned_sidecars(repo_root):
+    for orphan in detect_orphaned_sidecars(repo_root, cfg):
         orphan_data = read_sidecar(orphan) or {}
         print(
             f"Warning: orphaned sidecar (source not found): {orphan.relative_to(repo_root)}\n"
@@ -325,13 +348,14 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
 
     # Auto-induct any supported files that lack a sidecar (e.g. after sidecar deletion).
     # Extension matching is case-insensitive so uppercase .PDF is inducted like .pdf.
-    docs_root_path = repo_root / docs_root
+    docs_root_path = repo_root / os.path.normpath(docs_root)
+    guard = SourceGuard(repo_root, cfg)
     if docs_root_path.is_dir():
         for file_path in _iter_inductable_files(
                 docs_root_path, repo_root=repo_root,
                 excluded_paths=cfg.get("excluded_paths", [])):
             sc_path = sidecar_path(file_path, repo_root)
-            if not sc_path.exists():
+            if not sc_path.exists() and guard.source(file_path.relative_to(repo_root)):
                 stub = generate_sidecar_stub(file_path, repo_root, cfg)
                 write_sidecar(file_path, stub, repo_root)
                 if verbose:
@@ -349,12 +373,12 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
         repo_root, enabled=cfg.get("embed", {}).get("status_file", True)
     )
 
-    pending = [] if stale_only else discover_pending_files(repo_root)
+    pending = [] if stale_only else discover_pending_files(repo_root, cfg)
     pending_sidecars = {fi["sidecar_path"] for fi in pending}
 
     # Changed-since-embed files (#152). One hashing walk serves both the
     # backfill and the re-embed list; pending files are never double-listed.
-    staleness = scan_staleness(repo_root)
+    staleness = scan_staleness(repo_root, cfg)
     summary["hashes_backfilled"] = _backfill_file_hashes(repo_root, staleness)
     changed = [
         {**e.data, "sidecar_path": e.sidecar_path, "file_path": e.source, "_reembed": True}

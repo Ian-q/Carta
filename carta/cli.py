@@ -263,7 +263,8 @@ def cmd_embed(args):
                 progress.file(idx, file_path.name)
                 t0 = time.monotonic()
                 try:
-                    result = run_embed_file(file_path, cfg, force=True, progress=progress)
+                    result = run_embed_file(
+                        file_path, cfg, force=True, progress=progress, typed=True)
                     elapsed = time.monotonic() - t0
                     progress.done(chunks=result.get("chunks", 0), elapsed=elapsed)
                     embedded += 1

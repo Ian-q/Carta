@@ -116,11 +116,12 @@ def classify(source: Path, data: dict, *, quick: bool = False) -> Optional[str]:
     return CHANGED if compute_file_hash(source) != recorded else None
 
 
-def scan_staleness(repo_root: Path, *, quick: bool = False) -> list[StaleEntry]:
+def scan_staleness(repo_root: Path, cfg: Optional[dict] = None, *,
+                   quick: bool = False) -> list[StaleEntry]:
     """Classify every canonical sidecar whose source exists. Current ones are
     omitted. Order follows the sidecar walk; callers sort if they need to."""
     out: list[StaleEntry] = []
-    for sc_path, data in iter_canonical_sidecars(repo_root):
+    for sc_path, data in iter_canonical_sidecars(repo_root, cfg):
         rel = data["current_path"]
         source = repo_root / rel
         if not source.is_file():

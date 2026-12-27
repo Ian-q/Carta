@@ -21,7 +21,8 @@ from carta.embed.embed import (
     UPSERT_CLIENT_TIMEOUT_S,
 )
 from carta.embed.file_embed import _delete_visual_orphans, _split_vision_text
-from carta.embed.induct import read_sidecar, iter_canonical_sidecars
+from carta.embed.containment import SourceGuard
+from carta.embed.induct import checked_sidecar, read_sidecar, iter_canonical_sidecars
 from carta.embed.lifecycle import delete_other_points
 from carta.embed.sidecar_updates import _update_sidecar
 from carta.embed.sidecar_walk import iter_sidecar_files
@@ -56,7 +57,7 @@ def _discover_visual_pending(repo_root: Path) -> list[tuple]:
         return out
     for sc_path in iter_sidecar_files(repo_root):
         sc = read_sidecar(sc_path)
-        if sc and (sc.get(VISUAL_PENDING_KEY) or []):
+        if isinstance(sc, dict) and (sc.get(VISUAL_PENDING_KEY) or []):
             out.append((sc_path, sc))
     return out
 
@@ -436,17 +437,26 @@ def _run_page_with_timeout(fn, timeout_s, watch: Optional[_PageWatch] = None,
     return holder.get("value")
 
 
-def _skip_missing_sources(repo_root: Path, queued: list[tuple], summary: dict) -> list[tuple]:
+def _skip_missing_sources(repo_root: Path, queued: list[tuple], summary: dict,
+                          cfg: Optional[dict] = None) -> list[tuple]:
     """Drop queued sidecars whose source file is gone, reporting each once (#173).
 
     A sidecar can outlive its source (deleted, or not checked out on this
     branch). Its pages cannot be drained, so they are neither attempted nor
     counted as failures; they stay pending in the sidecar until the source
-    returns or ``carta doctor --fix`` quarantines the orphan sidecar.
+    returns or ``carta doctor --fix`` quarantines the orphan sidecar. A sidecar
+    naming a file outside the repository is dropped too (``SourceGuard`` warns).
     """
     kept = []
+    guard = SourceGuard(repo_root, cfg)
     for sc_path, sc in queued:
         rel = sc.get("current_path") or ""
+        if rel:
+            checked = checked_sidecar(guard, sc)
+            if checked is None:
+                continue
+            sc.update(checked[1])  # in place: the drain records progress on it
+            rel = sc["current_path"]
         if rel and (Path(repo_root) / rel).is_file():
             kept.append((sc_path, sc))
             continue
@@ -518,8 +528,8 @@ def run_visual_embed(
 
     client = make_client(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
     if retry_failed:
-        summary["pages_requeued"] = _requeue_failed_descriptions(repo_root, verbose=verbose)
-    queued = _skip_missing_sources(repo_root, _discover_visual_pending(repo_root), summary)
+        summary["pages_requeued"] = _requeue_failed_descriptions(repo_root, cfg, verbose=verbose)
+    queued = _skip_missing_sources(repo_root, _discover_visual_pending(repo_root), summary, cfg)
     # colpali_scoped_paths is NOT applied here: the drain OCRs every queued file
     # regardless of scope — only the ColPali embed step inside
     # _visual_embed_one_page honors colpali_scoped_paths (via _colpali_path_in_scope).
@@ -689,10 +699,11 @@ def _drain_text_counts(sc: dict, client, cfg: dict, rel_path: str) -> Optional[d
     return counts if isinstance(counts, dict) else None
 
 
-def _requeue_failed_descriptions(repo_root: Path, verbose: bool = False) -> int:
+def _requeue_failed_descriptions(repo_root: Path, cfg: Optional[dict] = None,
+                                 verbose: bool = False) -> int:
     """Move pages with recorded failed descriptions back to visual_pending (#148)."""
     total = 0
-    for sc_path, sc in iter_canonical_sidecars(repo_root):
+    for sc_path, sc in iter_canonical_sidecars(repo_root, cfg):
         if not sc.get(VISUAL_FAILED_KEY):
             continue
         pages = requeue_failed_pages(sc)

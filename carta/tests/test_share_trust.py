@@ -588,7 +588,7 @@ def test_embed_refuses_docs_root_outside_the_repo(tmp_path, outside):
 
 
 def test_docs_root_inside_the_repo_is_accepted(tmp_path):
-    from carta.embed.orchestrator import _inside_repo
+    from carta.embed.containment import inside_repo
     (tmp_path / "docs").symlink_to(tmp_path.parent)
     for ok in ("docs/", ".", "a/../docs", str(tmp_path / "docs")):
-        assert _inside_repo(tmp_path, ok)
+        assert inside_repo(tmp_path, ok)
