@@ -678,7 +678,7 @@ class TestGitHistoryDecides(_Judged):
         _forget(tracked, "docs/pump.md")
         _commit(tracked.repo, "drop the pump doc")
         monkeypatch.setattr(orphans, "_paths_in_history", lambda *a: None)
-        self._assert_left_alone(tracked, "docs/pump.md", "could not search", unverified=True)
+        self._assert_left_alone(tracked, "docs/pump.md", "could not search")
 
 
 @pytest.mark.parametrize("restore", ["source", "sidecar"])

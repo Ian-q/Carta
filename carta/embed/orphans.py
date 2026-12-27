@@ -51,7 +51,8 @@ OTHER_BRANCH = Kept("only in the history of another branch, tag or stash")
 SHALLOW = Kept("not in this shallow clone's history (`git fetch --unshallow` may settle it)",
                unverified=True)
 UNKNOWN_TO_GIT = Kept("git has no record of it (never committed?)", unverified=True)
-GIT_FAILED = Kept("git could not search the history", unverified=True)
+# Never purgeable, even with --include-unverified: a failed check says nothing about the file.
+GIT_FAILED = Kept("git could not search the history")
 
 
 def _git(cwd: Path, *args: str, stdin: Optional[bytes] = None) -> Optional[bytes]:
