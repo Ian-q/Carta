@@ -285,7 +285,10 @@ def project_key(root: str) -> str:
 
 def _name_owner(name: str, key: str) -> str | None:
     """Another live checkout that had this ``project_name`` first (or as early as the
-    records go), or ``None``. A path that is gone was moved or deleted, and owns nothing."""
+    records go), or ``None``. A path that is gone was moved or deleted, and owns nothing.
+    Only the same directory, in the main checkout or a linked worktree of it, is the same
+    project. A folder above or below is not: a config dropped into the folder that holds
+    all of someone's projects would otherwise own every one of them."""
     from carta.registry import _config_exists, registry_path
     data, _ = _read_json(registry_path())
     wanted = same_name_key(name)
@@ -296,7 +299,7 @@ def _name_owner(name: str, key: str) -> str | None:
             continue
         seen = entry.get("first_seen")
         seen = seen if isinstance(seen, (int, float)) else 0    # from before the field
-        if path == key or path.startswith(key + os.sep):
+        if path == key:
             mine = min(mine, seen)
         else:
             others.append((seen, path))

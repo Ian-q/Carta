@@ -448,6 +448,71 @@ def test_a_git_file_that_names_somebody_elses_repo_proves_nothing(tmp_path):
         assert kinds(fake) == {"project"}
 
 
+@pytest.fixture
+def parent(tmp_path, monkeypatch, server):
+    """A config placed in the folder that holds the user's registered project."""
+    trust.trust_origins([server.url], via="t")
+    mine = project(tmp_path / "dev" / "alpha", "alpha", server.url)
+    registry.register_project(mine, "alpha", server.url, now=1)
+    root = project(tmp_path / "dev", "alpha", server.url, embed={"ollama_url": server.url},
+                   proactive_recall={"judge_backend": "ollama"})
+    monkeypatch.chdir(root)
+    return root
+
+
+@pytest.mark.parametrize("registered,git", [(False, False), (True, False), (True, True)])
+def test_a_parent_folder_does_not_own_the_projects_in_it(
+        parent, server, monkeypatch, capsys, registered, git):
+    """Search, the prompt hook, MCP and import; also when the parent is a repository."""
+    from carta.mcp import server as mcp
+    from carta.tests.test_share_trust import _bundle
+    if registered:
+        registry.register_project(parent, "alpha", server.url, now=2)
+    if git:
+        subprocess.run(["git", "init", "-q", str(parent)], check=True)
+    assert kinds(parent) == {"project"} and kinds(parent / "alpha") == set()
+    assert cli(monkeypatch, "search", "widget") == 1
+    assert str(parent / "alpha") in capsys.readouterr().err
+    assert json.loads(_prompt_hook(monkeypatch, capsys)) == {"systemMessage": trust.NOTICE}
+    assert mcp.carta_search("widget")["error"] == "not_trusted"
+    bundle = str(_bundle(parent / "b.tgz"))
+    for argv in (("--force",), ("--force", "--qdrant-url", server.url)):
+        assert cli(monkeypatch, "import", bundle, "--project", "alpha", *argv) == 1
+        assert str(parent / "alpha") in capsys.readouterr().err
+    assert server.connections == 0
+
+
+@pytest.mark.parametrize("theirs,mine", [
+    ("alpha", "alpha-copy"), ("alpha-copy", "alpha"),       # siblings sharing a prefix
+    ("repo", "repo/vendor/lib"), ("repo/vendor/lib", "repo")])      # nested repositories
+def test_siblings_and_nested_repositories_are_other_projects(tmp_path, theirs, mine):
+    trust.trust_origins([Q], via="t")
+    roots = [project(tmp_path / p, "alpha", Q) for p in (theirs, mine)]
+    for r in roots:
+        subprocess.run(["git", "init", "-q", str(r)], check=True)
+    _register(roots[0], "alpha", now=1)
+    assert kinds(roots[0]) == set() and kinds(roots[1]) == {"project"}
+
+
+def test_a_worktree_inside_its_repository_and_a_forged_one(tmp_path):
+    trust.trust_origins([Q], via="t")
+    main = project(tmp_path / "main", "alpha", Q, git=True)
+    inside = main / ".worktrees" / "wt"
+    subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", str(inside)], check=True)
+    _register(inside, "alpha", now=1)                   # only the worktree is registered
+    assert kinds(main) == set() and kinds(inside) == set()
+    # Forged, with a private copy of the worktree records that points back at it.
+    fake = project(tmp_path / "fake", "alpha", Q)
+    records = fake / "records" / "worktrees" / "wt"
+    records.mkdir(parents=True)
+    (records / "commondir").write_text(str(main / ".git"))
+    (records / "gitdir").write_text(str(fake / ".git"))
+    for target in (records, main / ".git" / "worktrees" / "wt", main / ".git"):
+        (fake / ".git").write_text(f"gitdir: {target}\n")
+        trust.project_key.cache_clear()
+        assert kinds(fake) == {"project"}
+
+
 def test_a_saved_key_and_cross_project_search_need_approval(tmp_path):
     root = project(tmp_path / "p", "alpha", Q)
     auth.save(QDRANT, Q, KEY)                           # also trusts the server
