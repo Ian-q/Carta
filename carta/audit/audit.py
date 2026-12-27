@@ -17,6 +17,7 @@ sidecar's ``current_path`` and the payload's ``file_path`` — the same key
 
 import hashlib
 import os
+from collections import Counter, defaultdict
 from pathlib import Path
 from datetime import datetime
 from qdrant_client import QdrantClient
@@ -119,8 +120,8 @@ def _without_sidecar(repo_root: Path, sidecar_registry: dict, qdrant_index: dict
 def detect_orphaned_chunks(client: QdrantClient, cfg: dict, sidecar_registry: dict, qdrant_index: dict, repo_root: Path) -> list[dict]:
     """Detect chunks in Qdrant with neither a sidecar nor a source on disk.
 
-    Files another checkout of this project has are not orphans (#221); run_audit
-    counts them in ``summary.other_checkout_files``.
+    Missing files that another checkout or branch may have are not orphans (#221);
+    run_audit counts them in ``summary.missing_kept_files``.
 
     Args:
         client: Qdrant client (for fetching chunk text if needed)
@@ -136,7 +137,7 @@ def detect_orphaned_chunks(client: QdrantClient, cfg: dict, sidecar_registry: di
     # A missing sidecar whose SOURCE still exists on disk is recoverable by
     # re-embedding — detect_missing_sidecars owns that case. "Orphaned" is
     # reserved for chunks with no live source file (deleted source; purge).
-    gone, _elsewhere = split_missing(
+    gone, _kept = split_missing(
         repo_root, cfg, _without_sidecar(repo_root, sidecar_registry, qdrant_index))
     for rel in sorted(gone):
         chunks = qdrant_index[rel]
@@ -341,9 +342,20 @@ def detect_disconnected_files(repo_root: Path, cfg: dict, sidecar_registry: dict
     discoverable_files = _iter_inductable_files(
         docs_root, repo_root=repo_root, excluded_paths=cfg.get("excluded_paths", []))
 
+    # A folder whose letter case changed is the same folder on a case-insensitive
+    # filesystem, while sidecars and points keep the old spelling.
+    covered_by_folded = defaultdict(list)
+    for covered in covered_files:
+        covered_by_folded[str(covered).casefold()].append(covered)
+
+    def is_covered(path: Path) -> bool:
+        return path in covered_files or any(
+            c.exists() and os.path.samefile(c, path)
+            for c in covered_by_folded.get(str(path).casefold(), ()))
+
     # Find disconnected files
     for file_path in discoverable_files:
-        if file_path not in covered_files:
+        if not is_covered(file_path):
             rel_path = file_path.relative_to(repo_root)
             issue = {
                 "id": _issue_id("disconnected", rel_path.as_posix()),
@@ -511,7 +523,7 @@ def run_audit(cfg: dict, repo_root: Path, verbose: bool = False) -> dict:
     all_issues.extend(detect_qdrant_sidecar_mismatches(client, cfg, sidecar_registry, qdrant_index))
     all_issues.extend(detect_missing_source_sidecars(repo_root, cfg, sidecar_registry))
 
-    _gone, elsewhere = split_missing(
+    _gone, kept = split_missing(
         repo_root, cfg, _without_sidecar(repo_root, sidecar_registry, qdrant_index))
 
     # Tally by category
@@ -529,7 +541,8 @@ def run_audit(cfg: dict, repo_root: Path, verbose: bool = False) -> dict:
             "project_name": cfg.get("project_name", "unknown"),
             "collection_scanned": collections[0],
             "collections_scanned": collections,
-            "other_checkout_files": len(elsewhere),
+            "missing_kept_files": len(kept),
+            "missing_kept_reasons": dict(Counter(k.reason for k in kept.values())),
         },
         "issues": all_issues
     }

@@ -1141,9 +1141,13 @@ data-quality issues — no Ollama calls required:
   points. A queued page that still has its old point is not drift (the re-drain overwrites it).
 - **Deleted files still searchable** — text points with neither a source file nor a sidecar.
   `carta embed --purge-orphans` lists them, asks, and deletes them (`--yes` skips the question);
-  `carta embed`, `--repair` and `doctor --fix` leave them. A file that another git worktree, or another registered project of
-  the same name, still has is left alone. A checkout on another machine that shares the Qdrant
-  server cannot be seen, so read the list first.
+  `carta embed`, `--repair` and `doctor --fix` leave them. In a git repository a missing file counts
+  as deleted only when the current branch's history deleted it. These are left alone, with the
+  reason printed: a file that another git worktree or registered checkout still has, one that only
+  another branch has, one deleted but not committed, and everything while a git worktree is not on
+  disk (mount it, or run `git worktree prune`). Files git has no record of (never committed, or cut
+  off by a shallow clone) are deleted only with `--include-unverified` added. A checkout on another
+  machine that shares the Qdrant server cannot be seen, so read the list first.
 
 Findings are included in `carta doctor`'s JSON output alongside the existing environment checks.
 

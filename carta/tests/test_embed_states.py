@@ -7,6 +7,7 @@ could require a ``sidecar_id`` nothing writes and still pass its tests.
 """
 import hashlib
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -117,6 +118,12 @@ class TestAuditOnPipelineSidecars:
         assert issue["file_path"] == "docs/quirks/gauge.md"
         assert (issue["recorded_chunk_count"], issue["actual_chunk_count"]) == (1, 0)
 
+    def test_folder_case_change_is_not_a_disconnected_file(self, corpus):
+        (corpus.repo / "docs/quirks").rename(corpus.repo / "docs/Quirks")
+        if not (corpus.repo / "docs/quirks").exists():
+            pytest.skip("case-sensitive filesystem")
+        assert corpus.audit()["issues"] == []
+
     def test_missing_sidecar_and_orphan_are_told_apart(self, corpus):
         for rel in ("docs/pump.md", "docs/valve.md"):
             corpus.sidecar(rel).unlink()
@@ -135,7 +142,8 @@ class TestAuditOnPipelineSidecars:
         assert result["issues"] == [] and "connection reset" in result["summary"]["error"]
 
 
-def test_partial_reembed_flags_the_previous_generation_stale(corpus, monkeypatch):
+@pytest.mark.parametrize("batch", [False, True])
+def test_partial_reembed_flags_the_previous_generation_stale(corpus, monkeypatch, batch):
     """A partial upsert keeps the old points; they must be marked stale. The flag
     matched on sidecar_id, so it never was."""
     calls = []
@@ -148,7 +156,10 @@ def test_partial_reembed_flags_the_previous_generation_stale(corpus, monkeypatch
 
     monkeypatch.setattr("carta.embed.embed.get_embedding", flaky)
     _write(corpus.repo / "docs/pump.md", "# Pump\n\n" + "The pump now runs at half flow. " * 40)
-    corpus.embed_file("docs/pump.md")
+    if batch:
+        assert corpus.embed()["partial"] == ["pump.md"]
+    else:
+        corpus.embed_file("docs/pump.md")
     assert corpus.data("docs/pump.md")["status"] == "partial"
     pts, _ = corpus.client.scroll("acme_doc", limit=1000)
     by_gen = {}
@@ -268,9 +279,31 @@ def _repair(c) -> dict:
     return run_repair(c.repo, c.cfg, verbose=False)
 
 
-def _purge(c, confirm=lambda n_files, n_points: True) -> dict:
+def _purge(c, confirm=lambda n_files, n_points: True, **kw) -> dict:
     from carta.embed.repair import purge_orphaned_points
-    return purge_orphaned_points(c.repo, c.cfg, confirm=confirm)
+    return purge_orphaned_points(c.repo, c.cfg, confirm=confirm, **kw)
+
+
+def _git(cwd: Path, *args) -> str:
+    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True,
+                          text=True).stdout
+
+
+def _commit(repo: Path, message: str) -> None:
+    _git(repo, "add", "-A", "docs")
+    _git(repo, "add", "-u")  # tracked sidecars
+    _git(repo, "commit", "-qm", message)
+
+
+def _plant_visual(c, *points) -> None:
+    """``(file_path, page_num or None)`` points in the _visual collection."""
+    from qdrant_client.models import Distance, PointStruct, VectorParams
+    c.client.create_collection(
+        "acme_visual", vectors_config=VectorParams(size=2, distance=Distance.COSINE))
+    c.client.upsert("acme_visual", points=[
+        PointStruct(id=i, vector=[1.0, 0.0],
+                    payload={"file_path": rel, **({"page_num": page} if page else {})})
+        for i, (rel, page) in enumerate(points, 1)])
 
 
 def _forget(c, rel: str) -> None:
@@ -331,7 +364,6 @@ class TestRepairClearsMismatches:
     @pytest.fixture
     def drawing(self, corpus):
         import fitz
-        from qdrant_client.models import Distance, VectorParams
         pdf = corpus.repo / "docs/drawing.pdf"
         doc = fitz.open()
         for i in range(3):
@@ -340,15 +372,9 @@ class TestRepairClearsMismatches:
         doc.close()
         corpus.embed()
         corpus.edit("docs/drawing.pdf", visual_pending=[], visual_done=[])  # record lost
-        corpus.client.create_collection(
-            "acme_visual", vectors_config=VectorParams(size=2, distance=Distance.COSINE))
 
         def plant(*pages):
-            from qdrant_client.models import PointStruct
-            corpus.client.upsert("acme_visual", points=[
-                PointStruct(id=i + 1, vector=[1.0, 0.0], payload={
-                    "file_path": "docs/drawing.pdf", **({"page_num": p} if p else {})})
-                for i, p in enumerate(pages)])
+            _plant_visual(corpus, *(("docs/drawing.pdf", p) for p in pages))
             assert "docs/drawing.pdf" in _scan(corpus)["visual_count_mismatches"]
         return plant
 
@@ -368,6 +394,13 @@ class TestRepairClearsMismatches:
         assert _repair(corpus)["visual_purged"] == 1
         assert _scan(corpus)["visual_count_mismatches"] == {}
 
+    def test_recorded_pages_past_the_end_are_forgotten_with_their_points(self, corpus, drawing):
+        corpus.edit("docs/drawing.pdf", visual_done=[7, 8])
+        drawing(7)
+        assert _repair(corpus)["visual_purged"] == 1
+        assert _scan(corpus)["visual_count_mismatches"] == {}
+        assert corpus.data("docs/drawing.pdf")["visual_done"] == []
+
     def test_unreadable_source_is_reported_not_guessed(self, corpus, drawing, capsys):
         drawing(None)
         (corpus.repo / "docs/drawing.pdf").write_text("not a pdf")
@@ -376,7 +409,29 @@ class TestRepairClearsMismatches:
         assert corpus.points("docs/drawing.pdf", "visual") == 1
 
 
-class TestOrphanedTextPoints:
+class _Judged:
+    def _assert_left_alone(self, c, rel, reason, unverified=False):
+        """Neither --repair nor a confirmed --purge-orphans touches ``rel``."""
+        n = c.points(rel)
+        report = _scan(c)
+        assert report["orphaned_text_files"] == {} and report["affected_files"] == []
+        kept = report["missing_kept_files"]
+        assert list(kept) == [rel] and reason in kept[rel]["reason"]
+        assert kept[rel]["points"] == {"acme_doc": n} and kept[rel]["unverified"] == unverified
+        _repair(c)
+        assert _purge(c)["points"] == 0 and c.points(rel) == n > 0
+        audit = c.audit()
+        assert audit["issues"] == [] and audit["summary"]["missing_kept_files"] == 1
+        if not unverified:
+            assert _purge(c, include_unverified=True)["points"] == 0 and c.points(rel) == n
+
+    def _assert_gone(self, c, rel):
+        report = _scan(c)
+        assert list(report["orphaned_text_files"]) == [rel] and not report["missing_kept_files"]
+        assert _purge(c)["files"] == 1 and c.points(rel) == 0
+
+
+class TestOrphanedTextPoints(_Judged):
     def test_only_the_explicit_purge_removes_them(self, corpus):
         from carta.cli import _doctor_sidecar_hygiene
         n = corpus.points("docs/pump.md")
@@ -421,30 +476,56 @@ class TestOrphanedTextPoints:
         assert c.points(COMPANION) == 1
         assert _scan(c)["orphaned_text_files"] == {}
 
-    def _assert_left_alone(self, c, rel):
-        n = c.points(rel)
-        report = _scan(c)
-        assert report["orphaned_text_files"] == {} and report["affected_files"] == []
-        assert report["other_checkout_files"] == {rel: {"acme_doc": n}}
-        _repair(c)
-        assert _purge(c)["points"] == 0 and c.points(rel) == n > 0
-        audit = c.audit()
-        assert audit["issues"] == [] and audit["summary"]["other_checkout_files"] == 1
-
     def test_doc_of_another_worktree_is_left_alone(self, corpus, tmp_path):
         """Worktrees share the collection: a doc that exists only on another branch
         has points here but neither source nor sidecar."""
-        import subprocess
-
-        def git(*args):
-            subprocess.run(["git", "-C", str(corpus.repo), *args], check=True,
-                           capture_output=True)
-        git("init", "-q")
-        git("add", "docs")
-        git("commit", "-qm", "docs")
-        git("worktree", "add", "-q", str(tmp_path / "wt"), "-b", "feature-x")
+        _git(corpus.repo, "init", "-q")
+        _commit(corpus.repo, "docs")
+        _git(corpus.repo, "worktree", "add", "-q", str(tmp_path / "wt"), "-b", "feature-x")
         _forget(corpus, "docs/pump.md")
-        self._assert_left_alone(corpus, "docs/pump.md")
+        _commit(corpus.repo, "drop the pump doc")
+        self._assert_left_alone(corpus, "docs/pump.md", "another checkout")
+
+    @pytest.mark.parametrize("empty_mount_point", [False, True])
+    def test_a_worktree_that_is_not_on_disk_blocks_the_purge(
+            self, corpus, tmp_path, capsys, empty_mount_point):
+        """An unmounted volume: whether that worktree has the doc cannot be known."""
+        import shutil
+        wt = tmp_path / "volume" / "wt"
+        _git(corpus.repo, "init", "-q")
+        _commit(corpus.repo, "docs")
+        _git(corpus.repo, "worktree", "add", "-q", str(wt), "-b", "feature-x")
+        _forget(corpus, "docs/pump.md")
+        _commit(corpus.repo, "drop the pump doc")
+        shutil.rmtree(wt)
+        if empty_mount_point:
+            wt.mkdir()
+        self._assert_left_alone(corpus, "docs/pump.md", "git worktree prune")
+        assert str(wt) in capsys.readouterr().out
+        _git(corpus.repo, "worktree", "prune")
+        self._assert_gone(corpus, "docs/pump.md")
+
+    def test_visual_points_survive_repair_while_a_worktree_is_not_on_disk(
+            self, corpus, tmp_path):
+        import shutil
+        _git(corpus.repo, "init", "-q")
+        _commit(corpus.repo, "docs")
+        _git(corpus.repo, "worktree", "add", "-q", str(tmp_path / "wt"), "-b", "feature-x")
+        shutil.rmtree(tmp_path / "wt")
+        _plant_visual(corpus, ("docs/sheet.pdf", 1))
+        assert _scan(corpus)["orphaned_visual_files"] == []
+        _repair(corpus)
+        assert corpus.points("docs/sheet.pdf", "visual") == 1
+
+    def test_dead_registry_entries_are_named_but_do_not_block(self, corpus, tmp_path, capsys):
+        from carta.registry import register_project
+        register_project(tmp_path / "old-clone", "acme", "http://unused")
+        register_project(tmp_path / "unrelated", "other", "http://unused")
+        _forget(corpus, "docs/pump.md")
+        shown = []
+        _purge(corpus, lambda *a: shown.append(capsys.readouterr().out) or True)
+        assert "old-clone" in shown[0] and "unrelated" not in shown[0]
+        assert corpus.points("docs/pump.md") == 0
 
     def test_doc_of_a_registered_clone_is_left_alone(self, corpus, tmp_path):
         from carta.registry import register_project
@@ -453,32 +534,165 @@ class TestOrphanedTextPoints:
         _write(clone / "docs/pump.md", "# Pump\n")
         register_project(clone, "acme", "http://unused")
         _forget(corpus, "docs/pump.md")
-        self._assert_left_alone(corpus, "docs/pump.md")
+        self._assert_left_alone(corpus, "docs/pump.md", "another checkout")
 
     def test_unlistable_worktrees_mean_no_purge(self, corpus):
         """A git checkout whose worktrees cannot be listed: unsure, so leave them."""
         _write(corpus.repo / ".git", "gitdir: /nonexistent\n")
         _forget(corpus, "docs/pump.md")
-        self._assert_left_alone(corpus, "docs/pump.md")
+        self._assert_left_alone(corpus, "docs/pump.md", "could not be listed")
 
     def test_visual_points_of_another_checkout_survive_repair(self, corpus, tmp_path):
-        from qdrant_client.models import Distance, PointStruct, VectorParams
         from carta.registry import register_project
         clone = tmp_path / "clone"
         _write(clone / ".carta/config.yaml", "project_name: acme\n")
         _write(clone / "docs/b.pdf", "%PDF")
         register_project(clone, "acme", "http://unused")
-        corpus.client.create_collection(
-            "acme_visual", vectors_config=VectorParams(size=2, distance=Distance.COSINE))
-        corpus.client.upsert("acme_visual", points=[
-            PointStruct(id=1, vector=[1.0, 0.0], payload={"file_path": rel, "page_num": 1})
-            if i == 0 else
-            PointStruct(id=2, vector=[1.0, 0.0], payload={"file_path": rel, "page_num": 1})
-            for i, rel in enumerate(["docs/b.pdf", "docs/gone.pdf"])])
+        _plant_visual(corpus, ("docs/b.pdf", 1), ("docs/gone.pdf", 1))
         assert _scan(corpus)["orphaned_visual_files"] == ["docs/gone.pdf"]
         _repair(corpus)
         assert corpus.points("docs/b.pdf", "visual") == 1
         assert corpus.points("docs/gone.pdf", "visual") == 0
+
+
+class TestGitHistoryDecides(_Judged):
+    """In a git repository a missing doc is gone only if this branch deleted it."""
+
+    @pytest.fixture
+    def tracked(self, corpus):
+        """The corpus committed, sidecars included, on ``main``."""
+        _git(corpus.repo, "init", "-q", "-b", "main")
+        _git(corpus.repo, "add", "-A", "docs", ".carta/sidecars")
+        _git(corpus.repo, "commit", "-qm", "docs")
+        return corpus
+
+    def _add_on_branch(self, c, rel, text="# Fan\n\nThe fan is reversible.\n"):
+        """Embed and commit ``rel`` with its sidecar on ``feature-x``; return to main."""
+        _git(c.repo, "checkout", "-qb", "feature-x")
+        _write(c.repo / rel, text)
+        c.embed()
+        _git(c.repo, "add", "-A", "docs", ".carta/sidecars")
+        _git(c.repo, "commit", "-qm", "add a doc")
+        _git(c.repo, "checkout", "-q", "main")
+        assert not (c.repo / rel).exists() and c.points(rel) > 0
+
+    def test_doc_on_a_branch_not_checked_out_survives(self, tracked):
+        self._add_on_branch(tracked, "docs/fan.md")
+        self._assert_left_alone(tracked, "docs/fan.md", "another branch")
+        _git(tracked.repo, "checkout", "-q", "feature-x")
+        assert tracked.audit()["issues"] == []      # still embedded, still searchable
+
+    def test_doc_deleted_here_is_gone_although_old_branches_have_it(self, tracked):
+        _git(tracked.repo, "branch", "old")
+        _git(tracked.repo, "tag", "v1")
+        _forget(tracked, "docs/pump.md")
+        _commit(tracked.repo, "drop the pump doc")
+        self._assert_gone(tracked, "docs/pump.md")
+
+    def test_doc_added_and_deleted_on_a_merged_branch_is_gone(self, tracked):
+        """Plain `git log -- path` simplifies such a side branch away."""
+        self._add_on_branch(tracked, "docs/fan.md")
+        _git(tracked.repo, "checkout", "-q", "feature-x")
+        _forget(tracked, "docs/fan.md")
+        _commit(tracked.repo, "drop it again")
+        _git(tracked.repo, "checkout", "-q", "main")
+        _git(tracked.repo, "merge", "-q", "--no-ff", "-m", "merge", "feature-x")
+        self._assert_gone(tracked, "docs/fan.md")
+
+    def test_uncommitted_deletion_is_kept(self, tracked):
+        _forget(tracked, "docs/pump.md")
+        self._assert_left_alone(tracked, "docs/pump.md", "current commit")
+
+    def test_renamed_doc_old_path_is_gone(self, tracked):
+        _git(tracked.repo, "config", "diff.renames", "true")
+        tracked.sidecar("docs/pump.md").unlink()
+        _git(tracked.repo, "mv", "docs/pump.md", "docs/pump-v2.md")
+        _commit(tracked.repo, "rename")
+        self._assert_gone(tracked, "docs/pump.md")
+
+    def test_renamed_on_another_branch_keeps_the_new_path(self, tracked):
+        _git(tracked.repo, "checkout", "-qb", "feature-x")
+        _git(tracked.repo, "mv", "docs/pump.md", "docs/pump-v2.md")
+        tracked.embed()
+        _commit(tracked.repo, "rename")
+        _git(tracked.repo, "checkout", "-qf", "main")
+        tracked.sidecar("docs/pump-v2.md").unlink()
+        self._assert_left_alone(tracked, "docs/pump-v2.md", "another branch")
+
+    def test_doc_git_never_saw_needs_include_unverified(self, tracked, capsys):
+        _write(tracked.repo / "docs/draft.md", "# Draft\n\nNever committed.\n")
+        tracked.embed()
+        _plant_visual(tracked, ("docs/draft.md", 1))
+        _forget(tracked, "docs/draft.md")
+        kept = _scan(tracked)["missing_kept_files"]["docs/draft.md"]
+        assert kept["unverified"] and "no record" in kept["reason"]
+        _repair(tracked)
+        assert _purge(tracked)["points"] == 0
+        assert "--include-unverified" in capsys.readouterr().out
+        assert _purge(tracked, include_unverified=True)["points"] == 2
+        assert tracked.points("docs/draft.md") == tracked.points("docs/draft.md", "visual") == 0
+
+    def test_shallow_clone_cannot_tell(self, tracked, tmp_path):
+        _forget(tracked, "docs/pump.md")
+        _commit(tracked.repo, "drop the pump doc")
+        _git(tracked.repo, "commit", "-q", "--allow-empty", "-m", "later")
+        _git(tmp_path, "clone", "-q", "--depth", "1", f"file://{tracked.repo}", "shallow")
+        shallow = Corpus(tmp_path / "shallow", tracked.client, tracked.cfg)
+        self._assert_left_alone(shallow, "docs/pump.md", "shallow", unverified=True)
+
+    @pytest.mark.parametrize("form", ["NFC", "NFD"])
+    def test_non_ascii_and_glob_names(self, tracked, form):
+        import unicodedata
+        rel = unicodedata.normalize(form, "docs/überdruck [v1]*.md")
+        self._add_on_branch(tracked, rel)
+        self._assert_left_alone(tracked, rel, "another branch")
+        _git(tracked.repo, "merge", "-q", "feature-x")
+        _forget(tracked, rel)
+        _commit(tracked.repo, "drop it")
+        self._assert_gone(tracked, rel)
+
+    def test_project_in_a_subdirectory(self, corpus):
+        top = corpus.repo.parent
+        _git(top, "init", "-q")
+        _git(top, "add", "acme/docs")
+        _git(top, "commit", "-qm", "docs")
+        _forget(corpus, "docs/pump.md")
+        self._assert_left_alone(corpus, "docs/pump.md", "current commit")
+        _git(top, "commit", "-qam", "drop the pump doc")
+        self._assert_gone(corpus, "docs/pump.md")
+
+    def test_history_is_read_with_one_call_however_many_paths(self, tracked, monkeypatch):
+        from carta.embed import orphans
+        real, logs = orphans._git, []
+
+        def spy(cwd, *args, **kw):
+            logs.extend(a for a in args if a == "log")
+            return real(cwd, *args, **kw)
+        monkeypatch.setattr(orphans, "_git", spy)
+        rels = [f"docs/{'x' * 100}-{i}.md" for i in range(20000)]
+        gone, kept = orphans.split_missing(tracked.repo, tracked.cfg, rels)
+        assert not gone and len(kept) == 20000 and len(logs) == 2   # HEAD, then --all
+
+    def test_git_failure_is_not_proof(self, tracked, monkeypatch):
+        from carta.embed import orphans
+        _forget(tracked, "docs/pump.md")
+        _commit(tracked.repo, "drop the pump doc")
+        monkeypatch.setattr(orphans, "_paths_in_history", lambda *a: None)
+        self._assert_left_alone(tracked, "docs/pump.md", "could not search", unverified=True)
+
+
+@pytest.mark.parametrize("restore", ["source", "sidecar"])
+def test_a_file_restored_while_the_question_was_open_is_kept(corpus, restore):
+    source, sidecar = corpus.repo / "docs/pump.md", corpus.sidecar("docs/pump.md")
+    saved = {p: p.read_text() for p in (source, sidecar)}
+    n = corpus.points("docs/pump.md")
+    _forget(corpus, "docs/pump.md")
+    back = source if restore == "source" else sidecar
+
+    def answer(*_):
+        back.write_text(saved[back])
+        return True
+    assert _purge(corpus, answer)["points"] == 0 and corpus.points("docs/pump.md") == n
 
 
 def test_doctor_reports_orphans_with_the_command_that_clears_them(
@@ -532,6 +746,6 @@ class TestPurgeOrphansCommand:
     def test_yes_purges(self, corpus, run):
         _forget(corpus, "docs/pump.md")
         code, out = run("--purge-orphans", "--yes")
-        assert code == 0 and "docs/pump.md" in out
+        assert code == 0 and "docs/pump.md" in out and "another machine" in out
         assert corpus.points("docs/pump.md") == 0
         assert run("--purge-orphans", "--yes")[0] == 0

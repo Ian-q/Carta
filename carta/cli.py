@@ -188,19 +188,20 @@ def cmd_embed(args):
         from carta.embed.repair import purge_orphaned_points
 
         def _confirm_purge(n_files: int, n_points: int) -> bool:
+            print("A checkout on another machine that shares this Qdrant may still have them.")
             if args.yes:
                 return True
             if not sys.stdin.isatty():
                 print("Nothing deleted: re-run with --yes to purge them.")
                 return False
-            print("A checkout on another machine that shares this Qdrant may still have them.")
             return input(f"Delete {n_points} point(s) of {n_files} file(s)? [y/N] "
                          ).strip().lower() in ("y", "yes")
 
         asked = []
         summary = purge_orphaned_points(
             cfg_path.parent.parent, cfg,
-            confirm=lambda f, p: asked.append(_confirm_purge(f, p)) or asked[-1])
+            confirm=lambda f, p: asked.append(_confirm_purge(f, p)) or asked[-1],
+            include_unverified=getattr(args, "include_unverified", False) is True)
         _notify_if_update(cfg_path, cfg)
         sys.exit(1 if summary["failed"] or asked == [False] else 0)
 
@@ -1009,11 +1010,16 @@ def cmd_doctor(args):
                             print(f"       … and {len(changed) - 10} more")
                         print("  → run `carta embed` to re-embed them")
                 # Informational, not failures: printed whatever the verdict above.
-                elsewhere = report.get("other_checkout_files", {})
-                if elsewhere:
-                    print(f"  ℹ️  {len(elsewhere)} file(s) with points are missing here but present "
-                          f"in another checkout of this project (or its worktrees could not "
-                          f"be listed); left alone")
+                kept = report.get("missing_kept_files", {})
+                if kept:
+                    from carta.embed.orphans import kept_lines
+                    print(f"  ℹ️  {len(kept)} file(s) with points are missing here but not known "
+                          f"to be deleted; left alone:")
+                    for line in kept_lines(k["reason"] for k in kept.values()):
+                        print(f"       {line}")
+                    if any(k["unverified"] for k in kept.values()):
+                        print("     → `carta embed --purge-orphans --include-unverified` deletes "
+                              "those git has no record of")
                 unhashed = report.get("unhashed_sidecars", [])
                 if unhashed:
                     print(
@@ -2009,7 +2015,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--purge-orphans",
         action="store_true",
         help="List the text points of deleted documents (no source and no sidecar, "
-             "here or in another checkout on this machine), ask, delete them, then exit.",
+             "deleted on this branch's history), ask, delete them, then exit.",
+    )
+    embed_p.add_argument(
+        "--include-unverified",
+        action="store_true",
+        help="With --purge-orphans: also delete the points of missing files git has no "
+             "record of (never committed, or cut off by a shallow clone).",
     )
     embed_p.add_argument("--yes", "-y", action="store_true",
                          help="With --purge-orphans: delete without asking.")

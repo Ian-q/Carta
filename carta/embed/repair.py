@@ -34,8 +34,10 @@ from carta.config import collection_for_doc_type, collection_name
 from carta.embed.induct import read_sidecar, sidecar_path
 from carta.embed.integrity import scan_corpus_integrity
 from carta.embed.orchestrator import run_embed_file
+from carta.embed.orphans import has_sidecar, kept_lines, split_missing
 from carta.embed.visual_queue import VISUAL_TEXT_CHUNKS_KEY
 from carta.qdrant import make_client
+from carta.registry import unavailable_projects
 
 
 def _delete_file_points(client, coll: str, rel_path: str) -> None:
@@ -66,20 +68,30 @@ def _pages_to_requeue(src: Path, sc: dict, mismatch: dict) -> list[int] | None:
 
 
 def purge_orphaned_points(repo_root: Path, cfg: dict,
-                          confirm: Callable[[int, int], bool]) -> dict:
+                          confirm: Callable[[int, int], bool],
+                          include_unverified: bool = False) -> dict:
     """Delete the text points of documents with neither a source nor a sidecar (#221).
 
-    Prints the files, then deletes only if ``confirm(n_files, n_points)`` is true.
+    Prints the files, then deletes only if ``confirm(n_files, n_points)`` is true,
+    checking each file again after the answer. ``include_unverified`` adds the files
+    git knows nothing about, with their ``_visual`` points (``--repair`` leaves those).
     Returns ``{"files", "points", "failed"}`` for what was deleted.
     """
     client = make_client(url=cfg["qdrant_url"], timeout=30)
     report = scan_corpus_integrity(cfg, repo_root, client=client)
-    orphans = report["orphaned_text_files"]
+    orphans = dict(report["orphaned_text_files"])
+    kept = report["missing_kept_files"]
+    if include_unverified:
+        orphans |= {rel: k["points"] for rel, k in kept.items()
+                    if k["unverified"] and not has_sidecar(repo_root, rel)}
+        kept = {rel: k for rel, k in kept.items() if rel not in orphans}
     out = {"files": 0, "points": 0, "failed": 0}
-    n_other = len(report["other_checkout_files"])
-    if n_other:
-        print(f"Leaving {n_other} file(s) alone: missing here, but another checkout of "
-              f"this project has them (or its worktrees could not be listed).", flush=True)
+    if kept:
+        print(f"Leaving {len(kept)} missing file(s) alone:")
+        for line in kept_lines(k["reason"] for k in kept.values()):
+            print(f"  {line}")
+        if any(k["unverified"] and not has_sidecar(repo_root, rel) for rel, k in kept.items()):
+            print("  Those git cannot vouch for are deleted only with --include-unverified.")
     if not orphans:
         print("No orphaned text points.", flush=True)
         return out
@@ -87,12 +99,25 @@ def purge_orphaned_points(repo_root: Path, cfg: dict,
     print(f"{len(orphans)} file(s) with no source and no sidecar, {n_points} point(s):")
     for rel, counts in orphans.items():
         print(f"  {rel}  ({', '.join(f'{n} in {coll}' for coll, n in counts.items())})")
+    dead = unavailable_projects(cfg["project_name"])
+    if dead:
+        print(f"Registered checkouts of this project that are not on disk now, so not "
+              f"checked ({len(dead)}):")
+        for path in dead[:10]:
+            print(f"  {path}")
+        if len(dead) > 10:
+            print(f"  … and {len(dead) - 10} more")
     sys.stdout.flush()
     if not confirm(len(orphans), n_points):
         return out
+    # The question can stay open for hours: a file, its sidecar or a worktree may be back.
+    gone, kept_now = split_missing(repo_root, cfg, orphans)
+    if include_unverified:
+        gone |= {rel for rel, k in kept_now.items() if k.unverified}
     for rel, counts in orphans.items():
-        if (repo_root / rel).exists():
-            continue  # restored while we were asking
+        if rel not in gone or has_sidecar(repo_root, rel):
+            print(f"  kept {rel}: no longer orphaned", flush=True)
+            continue
         try:
             for coll in counts:
                 _delete_file_points(client, coll, rel)
@@ -247,6 +272,8 @@ def run_repair(repo_root: Path, cfg: dict, verbose: bool = True) -> dict:
             if not pages:
                 from carta.embed.file_embed import _delete_visual_orphans
                 _delete_visual_orphans(client, cfg, rel, [])
+                # The record names those pages too: kept, it is a mismatch forever.
+                _update_sidecar(sc_path, {"visual_pending": [], "visual_done": []})
                 visual_purged += 1
                 if verbose:
                     print(f"  purged _visual points for pages {rel} no longer has", flush=True)

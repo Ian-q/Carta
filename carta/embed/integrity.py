@@ -119,10 +119,13 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
                               points with neither a source nor a sidecar: a
                               deleted document that is still searchable (#221).
                               Only `carta embed --purge-orphans` removes them.
-        other_checkout_files: {file_path: {collection: n_points}} — points whose
-                              source is missing here but present in another
-                              checkout of this project (or whose checkouts could
-                              not be listed); left out of every bucket above
+        missing_kept_files:   {file_path: {"points": {collection: n}, "reason": str,
+                              "unverified": bool}} — points whose source is
+                              missing here but not known to be deleted: another
+                              checkout or branch has it, or that could not be
+                              settled (carta/embed/orphans.py). Left out of every
+                              bucket above. "unverified" ones git knows nothing
+                              about: `--purge-orphans --include-unverified`
         stale_enrichments:    [file_path] — source files whose enrichment_source_hash
                               no longer matches their current file_hash (source
                               still exists — a missing source is orphaned instead)
@@ -205,12 +208,12 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
         for payload in _scroll_all(client, notes_coll):
             notes_per_file_counts[payload.get("file_path", "")] += 1
 
-    # Files with points but no source here: really gone, or another checkout's (#221).
-    # The latter are not this checkout's to judge, so no bucket that `--repair` or
-    # `--purge-orphans` deletes from may list them.
+    # Files with points but no source here: deleted, or kept because another checkout
+    # or branch may have them (#221). No bucket that `--repair` or `--purge-orphans`
+    # deletes from may list a kept one.
     text_tallies = {coll: per_file_counts, notes_coll: notes_per_file_counts}
     all_tallies = {**text_tallies, visual_coll: visual_per_file_counts}
-    gone, elsewhere = split_missing(
+    gone, kept = split_missing(
         repo_root, cfg, {fp for tally in all_tallies.values() for fp in tally})
 
     def by_collection(fp: str, tallies: dict) -> dict[str, int]:
@@ -221,12 +224,16 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
         fp: counts for fp in sorted(gone)
         if (counts := by_collection(fp, text_tallies)) and not has_sidecar(repo_root, fp)
     }
-    other_checkout_files = {fp: by_collection(fp, all_tallies) for fp in sorted(elsewhere)}
+    missing_kept_files = {
+        fp: {"points": by_collection(fp, all_tallies), "reason": kept[fp].reason,
+             "unverified": kept[fp].unverified}
+        for fp in sorted(kept)
+    }
     # A deleted document's points hold real text too: `--repair` must not take them.
     # All-empty files stay with `--repair`, which has always purged them.
-    empty_files = [fp for fp in empty_files if fp not in elsewhere]
+    empty_files = [fp for fp in empty_files if fp not in kept]
     partial_empty_files = {fp: n for fp, n in partial_empty_files.items()
-                           if fp not in elsewhere and fp not in orphaned_text_files}
+                           if fp not in kept and fp not in orphaned_text_files}
 
     # Sidecar-side checks. iter_canonical_sidecars skips corrupt/non-dict
     # sidecars, those without a current_path, and misplaced/nested junk copies
@@ -299,7 +306,7 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
         if (
             (status == "embedded" or is_stuck)
             and sidecar_count is not None
-            and rel not in elsewhere
+            and rel not in kept
             and (sidecar_count != qdrant_text or sidecar_drain != qdrant_drain)
         ):
             entry = {"sidecar": sidecar_count + sidecar_drain, "qdrant": qdrant_count}
@@ -357,7 +364,7 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
         "visual_count_mismatches": visual_count_mismatches,
         "orphaned_visual_files": orphaned_visual_files,
         "orphaned_text_files": orphaned_text_files,
-        "other_checkout_files": other_checkout_files,
+        "missing_kept_files": missing_kept_files,
         "visual_text_untracked": visual_text_untracked,
         "visual_failed_pages": visual_failed_pages,
         "stale_enrichments": sorted(stale_enrichments),
