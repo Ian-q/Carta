@@ -553,6 +553,21 @@ def test_upgrade_answer_no_falls_back_to_the_current_project(tmp_path, monkeypat
     assert trust.is_trusted(Q) and not trust.is_trusted(G)
 
 
+def test_upgrade_question_is_offered_again_when_nobody_answered(tmp_path, monkeypatch):
+    a, b = project(tmp_path / "a", "alpha", Q), project(tmp_path / "b", "beta", G)
+    _register(a, "alpha"), _register(b, "beta")
+    monkeypatch.setattr(trust, "interactive", lambda: True)
+
+    def eof(*_a):
+        raise EOFError
+    monkeypatch.setattr("builtins.input", eof)
+    trust.gate(None, fatal=False)
+    assert not trust.store_path().exists()
+    monkeypatch.chdir(a)
+    assert cli(monkeypatch, "scan", answers=["y"]) == 0
+    assert trust.is_trusted(Q) and trust.is_trusted(G)
+
+
 def test_automatic_paths_never_use_the_environment_variable(tmp_path, monkeypatch, capsys):
     root = project(tmp_path / "p", "alpha", Q)
     monkeypatch.setenv(trust.ENV_VAR, f"{Q}, https://no-port.example nonsense")

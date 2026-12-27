@@ -448,12 +448,14 @@ def interactive() -> bool:
         return False
 
 
-def _confirm(question: str) -> bool:
+def _confirm(question: str) -> bool | None:
+    """The answer; ``None`` (as good as no) when the input ended without one."""
     print(f"{question} [y/N] ", end="", file=sys.stderr, flush=True)
     try:
         return input().strip().lower() in ("y", "yes")
     except (EOFError, OSError):
-        return False
+        _say("")
+        return None
 
 
 def _server_lines(rows) -> list[str]:
@@ -543,7 +545,6 @@ def offer_registered() -> None:
         if reasons:
             key = project_key(entry["path"])
             projects[f"{key}\0{cfg['project_name']}"] = (cfg, reasons, key)
-    yes = False
     if servers or projects:
         _say("Carta now asks before it uses a server on another machine, because a cloned "
              "repo's config\ncan name any server. This is asked once for the projects you "
@@ -562,6 +563,8 @@ def offer_registered() -> None:
         _say("\nAnswer n if you do not recognise one of these; Carta then asks project by "
              "project.")
         yes = _confirm("Trust all of these on this machine?")
+        if yes is None:
+            return                      # nobody answered: offer it again next time
         if yes:
             trust_origins(servers, via="upgrade question")
             for cfg, _reasons, _key in projects.values():
