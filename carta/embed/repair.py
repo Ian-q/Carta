@@ -278,12 +278,12 @@ def run_repair(repo_root: Path, cfg: dict, verbose: bool = True) -> dict:
                 from carta.embed.file_embed import _delete_visual_orphans
                 _delete_visual_orphans(client, cfg, rel, [])
                 # The record names those pages too: kept, it is a mismatch forever.
-                _update_sidecar(sc_path, {"visual_pending": [], "visual_done": []})
+                _update_sidecar(sc_path, {"visual_pending": [], "visual_done": [], "visual_redo": []})
                 visual_purged += 1
                 if verbose:
                     print(f"  purged _visual points for pages {rel} no longer has", flush=True)
                 continue
-            _update_sidecar(sc_path, {"visual_pending": pages, "visual_done": []})
+            _update_sidecar(sc_path, {"visual_pending": pages, "visual_done": [], "visual_redo": []})
             visual_requeued += 1
             if verbose:
                 print(

@@ -28,8 +28,9 @@ from carta.embed.sidecar_updates import _update_sidecar
 from carta.embed.sidecar_walk import iter_sidecar_files
 from carta.embed.status import StatusWriter
 from carta.embed.visual_queue import (
-    move_to_done, requeue_failed_pages, VISUAL_PENDING_KEY, VISUAL_DONE_KEY,
-    VISUAL_TEXT_CHUNKS_KEY, VISUAL_FAILED_KEY,
+    move_to_done, requeue_failed_pages, requeue_for_redo, set_text_only, text_only_pages,
+    VISUAL_PENDING_KEY, VISUAL_DONE_KEY, VISUAL_TEXT_CHUNKS_KEY, VISUAL_FAILED_KEY,
+    VISUAL_REDO_KEY, VISUAL_TEXT_ONLY_KEY,
 )
 from carta.qdrant import make_client
 
@@ -90,6 +91,7 @@ def _visual_embed_one_page(
     verbose: bool = False,
     deep: bool = False,
     watch: Optional["_PageWatch"] = None,
+    redo: bool = False,
 ) -> bool:
     """OCR text + ColPali for a single 1-indexed page. Raise on failure.
 
@@ -103,6 +105,7 @@ def _visual_embed_one_page(
     (b) ColPali for the page via ColPaliEmbedder.embed_pdf_pages(page_nums=[page])
         → upsert_visual_pages (_visual collection). Gated by colpali_scoped_paths
         (_colpali_path_in_scope) — the only step in this function that scope gates.
+        Skipped when ``embedder`` is None: ColPali is off or not installed (#226).
 
     ``router`` and ``embedder`` are constructed ONCE by run_visual_embed and
     passed in; this function must NOT re-construct them.
@@ -118,6 +121,10 @@ def _visual_embed_one_page(
     write or model step, raising ``_PageCancelled``, so an abandoned page never
     runs alongside the next one.
 
+    ``redo`` (#229): the page is redone because its stored text repeats itself.
+    That text stays unless a replacement is stored: a failed model call raises
+    (the page stays pending), and a redo without any text only records that.
+
     Returns ``{"text_chunks": n, "failed_descriptions": [...]}`` (#147, #148):
     ``text_chunks`` is the number of OCR/vision text points this page now has in
     the text collection — or None when every model call for the page failed and
@@ -132,7 +139,6 @@ def _visual_embed_one_page(
     current_path = sidecar.get("current_path", "")
     file_path = repo_root / current_path
     slug = sidecar.get("slug", file_path.stem)
-    embed_cfg = cfg.get("embed", {}) or {}
     chunking = cfg.get("embed", {}).get("chunking", {}) or {}
     max_tokens = chunking.get("max_tokens", 400)
 
@@ -170,6 +176,17 @@ def _visual_embed_one_page(
     if watch is not None:
         watch.check()  # timed out during OCR: write nothing for this page
         watch.beat()
+
+    if redo:
+        broken = [f for f in failed_descriptions if not f.get("degraded")]
+        if broken:
+            raise RuntimeError(f"redo incomplete ({len(broken)} model call(s) failed: "
+                               f"{broken[0].get('error')}); its stored text is kept")
+        if not any((c.get("text") or "").strip() for c in chunks):
+            chunks = []
+            failed_descriptions = failed_descriptions or [{
+                "model": "", "image_index": 0, "degraded": "no_text",
+                "error": "the redo found no text; the old repeated text is kept"}]
 
     text_coll = collection_for_doc_type(cfg, "image_description")
     text_chunks: Optional[int] = None
@@ -243,47 +260,62 @@ def _visual_embed_one_page(
             )
 
     # ── (b) ColPali → _visual collection ─────────────────────────────────────
-    model_name = embed_cfg.get("colpali_model", "vidore/colqwen2-v1.0-hf")
-
-    scopes = (cfg.get("embed", {}) or {}).get("colpali_scoped_paths", []) or []
-    if scopes and not _colpali_path_in_scope(current_path, scopes):
-        pass  # out of ColPali scope: OCR chunks above still upserted
-    else:
-        if watch is not None:
-            watch.check()
-        page_results = embedder.embed_pdf_pages(file_path, page_nums=[page])
-        if watch is not None:
-            watch.check()  # timed out during the ColPali pass: do not upsert
-            watch.beat()
-        if page_results:
-            result = page_results[0]
-            png_path = embedder.save_page_cache(file_path, page, result["png_bytes"])
-            try:
-                png_rel = str(png_path.relative_to(repo_root))
-            except ValueError:
-                png_rel = str(png_path)
-            visual_pages = [{
-                "slug": slug,
-                "file_path": current_path,
-                "page_num": page,
-                "vectors": result["vectors"],
-                "png_path": png_rel,
-                "doc_type": "visual_page",
-                "extraction_model": model_name,
-                "source": "visual_drainer",
-            }]
-            # ColPali vectors are the expensive, irreplaceable artifact of this pass;
-            # a short upsert must raise so the page is retried, not marked done empty.
-            stored_visual = upsert_visual_pages(visual_pages, cfg, client=client)
-            if stored_visual < len(visual_pages):
-                raise RuntimeError(
-                    f"ColPali upsert incomplete for page {page} of {current_path}: "
-                    f"stored {stored_visual}/{len(visual_pages)} page(s) — leaving page pending"
-                )
-            if verbose:
-                print(f"    visual: page {page} ColPali → upserted", flush=True)
+    if embedder is not None and _in_colpali_scope(cfg, current_path):
+        _colpali_one_page(sidecar, page, cfg, client, repo_root, embedder, verbose, watch)
 
     return {"text_chunks": text_chunks, "failed_descriptions": failed_descriptions}
+
+
+def _in_colpali_scope(cfg: dict, rel_path: str) -> bool:
+    scopes = (cfg.get("embed", {}) or {}).get("colpali_scoped_paths", []) or []
+    return _colpali_path_in_scope(rel_path, scopes)
+
+
+def _colpali_one_page(sidecar: dict, page: int, cfg: dict, client, repo_root: Path,
+                      embedder, verbose: bool = False,
+                      watch: Optional["_PageWatch"] = None) -> None:
+    """ColPali-embed one page into ``_visual``. Raises on a short upsert.
+
+    Also run on its own for pages drained earlier without ColPali (#226).
+    """
+    embed_cfg = cfg.get("embed", {}) or {}
+    model_name = embed_cfg.get("colpali_model", "vidore/colqwen2-v1.0-hf")
+    current_path = sidecar.get("current_path", "")
+    file_path = repo_root / current_path
+    if watch is not None:
+        watch.check()
+    page_results = embedder.embed_pdf_pages(file_path, page_nums=[page])
+    if watch is not None:
+        watch.check()  # timed out during the ColPali pass: do not upsert
+        watch.beat()
+    if not page_results:
+        return
+    result = page_results[0]
+    png_path = embedder.save_page_cache(file_path, page, result["png_bytes"])
+    try:
+        png_rel = str(png_path.relative_to(repo_root))
+    except ValueError:
+        png_rel = str(png_path)
+    visual_pages = [{
+        "slug": sidecar.get("slug", file_path.stem),
+        "file_path": current_path,
+        "page_num": page,
+        "vectors": result["vectors"],
+        "png_path": png_rel,
+        "doc_type": "visual_page",
+        "extraction_model": model_name,
+        "source": "visual_drainer",
+    }]
+    # ColPali vectors are the expensive, irreplaceable artifact of this pass;
+    # a short upsert must raise so the page is retried, not marked done empty.
+    stored_visual = upsert_visual_pages(visual_pages, cfg, client=client)
+    if stored_visual < len(visual_pages):
+        raise RuntimeError(
+            f"ColPali upsert incomplete for page {page} of {current_path}: "
+            f"stored {stored_visual}/{len(visual_pages)} page(s) — leaving page pending"
+        )
+    if verbose:
+        print(f"    visual: page {page} ColPali → upserted", flush=True)
 
 
 VISUAL_DRAIN_SOURCE = "visual_drainer"  # payload `source` of every drain point
@@ -467,12 +499,76 @@ def _skip_missing_sources(repo_root: Path, queued: list[tuple], summary: dict,
     return kept
 
 
+def _colpali_mode(cfg: dict) -> str:
+    """``"on"``, ``"off"`` or ``"unavailable"``, from the tri-state setting (#226).
+
+    ``embed.colpali_enabled``: False = off; None (auto) = on when the extra is
+    installed; True = the same, with a warning when it is not.
+    """
+    enabled = (cfg.get("embed", {}) or {}).get("colpali_enabled", None)
+    if enabled is False:
+        print("carta embed --visual: ColPali is off (embed.colpali_enabled: false) — "
+              "OCR and descriptions only.", flush=True)
+        return "off"
+    from carta.embed.colpali import is_colpali_available
+    if is_colpali_available():
+        return "on"
+    print(
+        ("Warning: embed.colpali_enabled is true, but the" if enabled is True
+         else "carta embed --visual: the")
+        + " [visual] extra (torch+transformers) is not installed — OCR and descriptions "
+        "only. To add page vectors: pip install 'carta-cc[visual]' (may require a Python "
+        "3.12 venv), then run this again.",
+        flush=True,
+    )
+    return "unavailable"
+
+
+def _make_colpali_embedder(cfg: dict, repo_root: Path):
+    """The drain's one ColPaliEmbedder (its model loads on first use)."""
+    from carta.embed.colpali import ColPaliEmbedder
+    # Pin torch to one thread: ColPali matmuls otherwise crash Apple's multithreaded
+    # Accelerate BLAS on macOS (belt-and-suspenders with the env-var pin in carta._compat).
+    try:
+        import torch
+        torch.set_num_threads(1)
+    except Exception:
+        pass
+    embed_cfg = cfg.get("embed", {}) or {}
+    return ColPaliEmbedder(
+        model_name=embed_cfg.get("colpali_model", "vidore/colqwen2-v1.0-hf"),
+        device=embed_cfg.get("colpali_device", "cpu"),
+        batch_size=embed_cfg.get("colpali_batch_size", 1),
+        cache_dir=str(page_image_dir(repo_root, embed_cfg)),
+    )
+
+
+def _has_visual_collection(client, cfg: dict) -> bool:
+    """False when no page vector was ever stored, so there is nothing to sweep (#226)."""
+    try:
+        return bool(client.collection_exists(f"{cfg.get('project_name')}_visual"))
+    except Exception:
+        return False
+
+
+def _discover_missing_vectors(repo_root: Path, cfg: dict) -> list[tuple]:
+    """[(sidecar_path, sidecar, [page])] for done pages still without a vector (#226)."""
+    out = []
+    for sc_path, sc in iter_canonical_sidecars(repo_root, cfg):
+        rel = sc.get("current_path") or ""
+        pages = text_only_pages(sc)
+        if pages and (repo_root / rel).is_file() and _in_colpali_scope(cfg, rel):
+            out.append((sc_path, sc, pages))
+    return out
+
+
 def run_visual_embed(
     repo_root: Path,
     cfg: dict,
     verbose: bool = False,
     progress=None,
     retry_failed: bool = False,
+    redo_repeated: bool = False,
 ) -> dict:
     """Drain the visual_pending queue: OCR text + ColPali per page, one at a time.
 
@@ -491,6 +587,9 @@ def run_visual_embed(
         progress: Optional Progress UI object (unused; reserved for future TUI).
         retry_failed: Re-queue every page whose sidecar records failed image
             descriptions (``visual_failed``, #148) before draining.
+        redo_repeated: Re-queue every page whose stored OCR text is a runaway
+            repetition (#229) before draining. Nothing is deleted for matching:
+            a page's old text goes only once its replacement is stored.
 
     Each drained page also writes its OCR text-chunk count to the sidecar's
     ``visual_text_chunks`` map (#147) and its failed model calls, if any, to
@@ -499,32 +598,30 @@ def run_visual_embed(
     Returns:
         Summary dict: ``{"pages_embedded": int, "pages_failed": int, "files": int,
         "descriptions_failed": int, "pages_with_failed_descriptions": int,
-        "pages_requeued": int, "files_missing": [rel], "pages_timed_out":
+        "pages_requeued": int, "pages_degraded": int (text kept from a call that
+        did not finish, #229), "files_missing": [rel], "pages_timed_out":
         ["rel:page"]}``, plus ``"stopped_early": reason`` when a timed-out
         page did not stop in time and the drain ended early. ``descriptions_failed`` counts failed model
         calls on pages that were otherwise stored (so still marked done).
-        When ColPali is unavailable the dict also contains ``"status": "visual_unavailable"``.
+        ``colpali`` says whether page vectors were made: ``"on"``, ``"off"``
+        (``embed.colpali_enabled: false``) or ``"unavailable"`` (the ``visual``
+        extra is not installed). Without ColPali the drain still does OCR and
+        descriptions, never loads the model, and lists the pages in
+        ``visual_text_only``; the next drain with ColPali on adds their vectors
+        (``"vectors_added"``) without redoing the OCR (#226).
     """
     summary: dict = {"pages_embedded": 0, "pages_failed": 0, "files": 0,
                      "descriptions_failed": 0, "pages_with_failed_descriptions": 0,
-                     "pages_requeued": 0, "files_missing": [], "pages_timed_out": []}
+                     "pages_requeued": 0, "files_missing": [], "pages_timed_out": [], "vectors_added": 0,
+                     "pages_degraded": 0}
 
-    from carta.embed.colpali import is_colpali_available
-
-    if not is_colpali_available():
-        print(
-            "carta embed --visual: the [visual] extra (torch+transformers) is not "
-            "installed. Install with: pip install 'carta-cc[visual]'  (may require a "
-            "Python 3.12 venv if torch wheels are unavailable for the current "
-            "interpreter).",
-            flush=True,
-        )
-        summary["status"] = "visual_unavailable"
-        return summary
+    colpali = summary["colpali"] = _colpali_mode(cfg)
 
     client = make_client(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
     if retry_failed:
         summary["pages_requeued"] = _requeue_failed_descriptions(repo_root, cfg, verbose=verbose)
+    if redo_repeated:
+        summary["pages_requeued"] += _requeue_repeated_ocr(client, cfg, repo_root)
     queued = _skip_missing_sources(repo_root, _discover_visual_pending(repo_root), summary, cfg)
     # colpali_scoped_paths is NOT applied here: the drain OCRs every queued file
     # regardless of scope — only the ColPali embed step inside
@@ -535,7 +632,10 @@ def run_visual_embed(
     queued.sort(key=lambda it: _drain_sort_key(it, triage_paths))
 
     summary["files"] = len(queued)
-    total_pages = sum(len(sc.get(VISUAL_PENDING_KEY, []) or []) for _, sc in queued)
+    # Listed before the queue is drained: pages finished by this run need no backfill.
+    backfill = _discover_missing_vectors(repo_root, cfg) if colpali == "on" else []
+    total_pages = (sum(len(sc.get(VISUAL_PENDING_KEY, []) or []) for _, sc in queued)
+                   + sum(len(pages) for _, _, pages in backfill))
 
     # Status-line widget: track the --visual drain too (not just `carta embed`).
     status = StatusWriter(repo_root, enabled=cfg.get("embed", {}).get("status_file", True))
@@ -543,25 +643,9 @@ def run_visual_embed(
 
     # Construct router and embedder ONCE for the entire drain — not per page.
     from carta.vision.router import SmartRouter
-    from carta.embed.colpali import ColPaliEmbedder
-    # Pin torch to one thread: ColPali matmuls otherwise crash Apple's multithreaded
-    # Accelerate BLAS on macOS (belt-and-suspenders with the env-var pin in carta._compat).
-    try:
-        import torch
-        torch.set_num_threads(1)
-    except Exception:
-        pass
     embed_cfg = cfg.get("embed", {}) or {}
-    model_name = embed_cfg.get("colpali_model", "vidore/colqwen2-v1.0-hf")
-    device = embed_cfg.get("colpali_device", "cpu")
-    batch_size = embed_cfg.get("colpali_batch_size", 1)
     router = SmartRouter(cfg)
-    embedder = ColPaliEmbedder(
-        model_name=model_name,
-        device=device,
-        batch_size=batch_size,
-        cache_dir=str(page_image_dir(repo_root, embed_cfg)),
-    )
+    embedder = _make_colpali_embedder(cfg, repo_root) if colpali == "on" else None
 
     from carta.config import DEFAULTS
     page_timeout_s = embed_cfg.get("visual_timeout_s", DEFAULTS["embed"]["visual_timeout_s"])
@@ -570,6 +654,28 @@ def run_visual_embed(
     cancel_grace_s = float(embed_cfg.get(
         "vision_call_timeout_s", DEFAULTS["embed"].get("vision_call_timeout_s", 300))
     ) + _CANCEL_GRACE_EXTRA_S
+
+    def timed_out(exc: Exception, rel_path: str, page: int, left: str) -> None:
+        """Report a page that hung; re-raise when its worker is still running."""
+        summary["pages_failed"] += 1
+        summary["pages_timed_out"].append(f"{rel_path}:{page}")
+        status.file_done(errors=1)
+        print(
+            f"  visual: page {page} of {rel_path} timed out: no progress for "
+            f"{page_timeout_s}s (embed.visual_timeout_s) — {left}",
+            flush=True,
+        )
+        if isinstance(exc, _DrainStopped):
+            summary["stopped_early"] = (
+                f"page {page} of {rel_path} did not stop within "
+                f"{cancel_grace_s:g}s of timing out")
+            print(
+                f"  visual: that page is still running after "
+                f"{cancel_grace_s:g}s; stopping the drain so two pages never "
+                f"run at once (the remaining pages stay pending)",
+                flush=True,
+            )
+            raise exc
 
     idx = 0
     try:
@@ -582,12 +688,19 @@ def run_visual_embed(
                 idx += 1
                 status.file_start(idx, f"page {page} of {rel_path}")
                 watch = _PageWatch()
+                redo = page in (sc.get(VISUAL_REDO_KEY) or [])
+                # A redo replaces text only: the page image has not changed, so its
+                # ColPali vector stands unless it never had one.
+                has_vector = redo and page not in (sc.get(VISUAL_TEXT_ONLY_KEY) or [])
+                page_kwargs = {"deep": deep, "watch": watch}
+                if redo:
+                    page_kwargs.update(redo=True, deep=deep or sc.get("deep_scan") == "done")
                 try:
                     result = _run_page_with_timeout(
                         functools.partial(
                             _visual_embed_one_page,
-                            sc, page, cfg, client, repo_root, router, embedder,
-                            verbose, deep=deep, watch=watch),
+                            sc, page, cfg, client, repo_root, router,
+                            None if has_vector else embedder, verbose, **page_kwargs),
                         page_timeout_s, watch=watch, grace_s=cancel_grace_s,
                     )
                     move_to_done(sc, page)
@@ -608,37 +721,26 @@ def run_visual_embed(
                     prior_failed = dict(sc.get(VISUAL_FAILED_KEY) or {})
                     if failed_calls:
                         prior_failed[page] = failed_calls
-                        summary["descriptions_failed"] += len(failed_calls)
-                        summary["pages_with_failed_descriptions"] += 1
+                        n_failed = sum(1 for f in failed_calls if not f.get("degraded"))
+                        summary["descriptions_failed"] += n_failed
+                        summary["pages_with_failed_descriptions"] += bool(n_failed)
+                        summary["pages_degraded"] += n_failed < len(failed_calls)
                     else:
                         prior_failed.pop(page, None)
                     if failed_calls or VISUAL_FAILED_KEY in sc:
                         sc[VISUAL_FAILED_KEY] = dict(sorted(prior_failed.items()))
                         updates[VISUAL_FAILED_KEY] = sc[VISUAL_FAILED_KEY]
+                    if redo:
+                        sc[VISUAL_REDO_KEY] = [p for p in sc[VISUAL_REDO_KEY] if p != page]
+                        updates[VISUAL_REDO_KEY] = sc[VISUAL_REDO_KEY]
+                    if not has_vector and set_text_only(sc, page, embedder is None):
+                        updates[VISUAL_TEXT_ONLY_KEY] = sc[VISUAL_TEXT_ONLY_KEY]
                     _update_sidecar(sc_path, updates)
                     summary["pages_embedded"] += 1
                     status.file_done(embedded=1)
                 except (_PageTimeout, _DrainStopped) as e:
                     file_failed = True
-                    summary["pages_failed"] += 1
-                    summary["pages_timed_out"].append(f"{rel_path}:{page}")
-                    status.file_done(errors=1)
-                    print(
-                        f"  visual: page {page} of {rel_path} timed out: no progress for "
-                        f"{page_timeout_s}s (embed.visual_timeout_s) — left pending",
-                        flush=True,
-                    )
-                    if isinstance(e, _DrainStopped):
-                        summary["stopped_early"] = (
-                            f"page {page} of {rel_path} did not stop within "
-                            f"{cancel_grace_s:g}s of timing out")
-                        print(
-                            f"  visual: that page is still running after "
-                            f"{cancel_grace_s:g}s; stopping the drain so two pages never "
-                            f"run at once (the remaining pages stay pending)",
-                            flush=True,
-                        )
-                        raise
+                    timed_out(e, rel_path, page, "left pending")
                 except Exception as e:
                     file_failed = True
                     summary["pages_failed"] += 1
@@ -652,9 +754,34 @@ def run_visual_embed(
             # delete a page that's going to be retried (mirrors the text lane's
             # "clean up only after complete success" guard after upsert_chunks).
             if rel_path and not file_failed and sc.get(VISUAL_DONE_KEY):
-                _delete_visual_orphans(client, cfg, rel_path, list(sc[VISUAL_DONE_KEY]))
+                if embedder is not None or _has_visual_collection(client, cfg):
+                    _delete_visual_orphans(client, cfg, rel_path, list(sc[VISUAL_DONE_KEY]))
                 if sc.get("deep_scan") == "requested":
                     _update_sidecar(sc_path, {"deep_scan": "done"})
+        # Pages drained while ColPali was off or missing: add only their vectors (#226).
+        for sc_path, sc, pages in backfill:
+            rel_path = sc["current_path"]
+            for page in pages:
+                idx += 1
+                status.file_start(idx, f"page {page} of {rel_path}")
+                watch = _PageWatch()
+                try:
+                    _run_page_with_timeout(
+                        functools.partial(_colpali_one_page, sc, page, cfg, client,
+                                          repo_root, embedder, verbose, watch),
+                        page_timeout_s, watch=watch, grace_s=cancel_grace_s,
+                    )
+                    set_text_only(sc, page, False)
+                    _update_sidecar(sc_path, {VISUAL_TEXT_ONLY_KEY: sc[VISUAL_TEXT_ONLY_KEY]})
+                    summary["vectors_added"] += 1
+                    status.file_done(embedded=1)
+                except (_PageTimeout, _DrainStopped) as e:
+                    timed_out(e, rel_path, page, "its page vector is still missing")
+                except Exception as e:
+                    summary["pages_failed"] += 1
+                    status.file_done(errors=1)
+                    print(f"  visual: page vector for page {page} of {rel_path} failed: {e} "
+                          f"(retried by the next --visual)", flush=True)
     except _DrainStopped:
         status.finish("failed")
         return summary
@@ -689,6 +816,26 @@ def _drain_text_counts(sc: dict, client, cfg: dict, rel_path: str) -> Optional[d
         )
         return None
     return counts if isinstance(counts, dict) else None
+
+
+def _requeue_repeated_ocr(client, cfg: dict, repo_root: Path) -> int:
+    """Re-queue the done pages whose stored OCR text repeats itself (#229)."""
+    from carta.embed.integrity import find_repeated_ocr_pages
+    found = find_repeated_ocr_pages(client, cfg)
+    total = files = 0
+    for sc_path, sc in iter_canonical_sidecars(repo_root, cfg):
+        rel = sc.get("current_path") or ""
+        if rel not in found or not (repo_root / rel).is_file():
+            continue
+        moved = requeue_for_redo(sc, found[rel])
+        if moved:
+            _update_sidecar(sc_path, {k: sc[k] for k in (
+                VISUAL_PENDING_KEY, VISUAL_DONE_KEY, VISUAL_REDO_KEY)})
+            total += len(moved)
+            files += 1
+    print(f"  visual: re-queued {total} page(s) in {files} file(s) whose stored OCR text "
+          f"repeats itself; each keeps its old text until the new text is stored", flush=True)
+    return total
 
 
 def _requeue_failed_descriptions(repo_root: Path, cfg: Optional[dict] = None,

@@ -163,18 +163,23 @@ def _call_vision_model(
     Raises:
         RuntimeError: if Ollama returns a non-200 status.
     """
+    from carta.config import vision_call_limits
     from carta.vision.router import vision_request_body
     b64 = base64.b64encode(image_png_bytes).decode("utf-8")
     resp = backend.ollama(
         "post", ollama_url, "/api/generate",
-        json=vision_request_body(model, VISION_PROMPT, b64, stream=False, num_ctx=num_ctx),
+        json=vision_request_body(model, VISION_PROMPT, b64, stream=False, num_ctx=num_ctx,
+                                 max_tokens=vision_call_limits({})[0]),
         timeout=timeout,
     )
     if resp.status_code != 200:
         raise RuntimeError(
             f"Ollama vision model returned {resp.status_code}: {resp.text[:200]}"
         )
-    return resp.json()["response"].strip()
+    data = resp.json()
+    if data.get("done_reason") == "length":  # never store a runaway answer (#229)
+        raise RuntimeError("the description did not finish within the output cap")
+    return data["response"].strip()
 
 
 # ---------------------------------------------------------------------------

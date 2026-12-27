@@ -15,6 +15,7 @@ timeout. Nothing is pulled, written or embedded.
 """
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import time
@@ -414,6 +415,47 @@ def _resolve_tag(name: str, tags: dict[str, str]) -> Optional[str]:
     return None
 
 
+# glm-ocr needs this metadata to stop under Ollama 0.30+ (its llama.cpp runner).
+_EOT_KEY = "tokenizer.ggml.eot_token_id"
+_LLAMACPP_RUNNER_SINCE = (0, 30)
+
+
+def check_ocr_build(url: str, model: str, timeout: float = 5) -> Optional[HealthItem]:
+    """Warn about a glm-ocr build that never stops on this Ollama (#229).
+
+    Builds pulled before the model was republished (October 2026) do not name
+    their end-of-turn token. Ollama 0.30+ then runs past the end of every page:
+    the call is aborted, or the page is repeated until the output cap. None when
+    the model is not a glm-ocr one, or the host does not answer these requests.
+    """
+    try:
+        shown = backend.ollama("post", url, "/api/show", json={"model": model}, timeout=timeout)
+        shown.raise_for_status()
+        info = shown.json()
+        version = backend.ollama("get", url, "/api/version", timeout=timeout).json()["version"]
+        numbers = tuple(int(n) for n in re.findall(r"\d+", version)[:2])
+        is_glm = ("glm-ocr" in model or info.get("renderer") == "glm-ocr"
+                  or (info.get("details") or {}).get("family") == "glmocr")
+        has_eot = _EOT_KEY in (info.get("model_info") or {})
+    except Exception:
+        return None
+    if not is_glm:
+        return None
+    name = "endpoint_ingest_ocr_build"
+    details = {"url": url, "model": model, "ollama": version}
+    if has_eot or numbers < _LLAMACPP_RUNNER_SINCE:
+        return HealthItem(name, "pass", f"'{model}' can end a page on Ollama {version}",
+                          details=details)
+    return HealthItem(
+        name, "warn",
+        f"this '{model}' build does not tell Ollama {version} where a page ends: OCR calls "
+        "are aborted or repeat themselves, and Carta marks those pages for a retry",
+        suggestion=f"ollama pull {model} (on the host at {url}; the current build needs "
+                   "Ollama 0.30+), then carta embed --visual --retry-failed; for pages "
+                   "stored earlier, carta embed --visual --redo-repeated",
+        details=details)
+
+
 def _latency_note(ms: int, url: str, budget_s: float, key: str) -> Optional[str]:
     """A warning when a remote round trip eats a large share of the hook's budget."""
     if is_loopback_url(url) or not budget_s:
@@ -599,6 +641,11 @@ def check_endpoints(cfg: dict) -> list[HealthItem]:
         ):
             _need(f"endpoint_ingest_{key}", i_ollama, i_tags,
                   embed.get(key, default), role, "warn")
+        ocr_tag = _resolve_tag(embed.get("ocr_model", "glm-ocr:latest"), i_tags)
+        if ocr_tag:
+            build = check_ocr_build(i_ollama, ocr_tag)
+            if build is not None:
+                items.append(build)
 
     # The LLM reranker on its own host (#192). It fails open, so this is a warning.
     # The stale-scan judge's host is checked by check_stale_scan_judge.

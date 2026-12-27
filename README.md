@@ -1100,6 +1100,8 @@ Drains the visual queue. For each pending page it runs:
 1. glm-ocr text extraction → ingested into the hybrid text index
 2. ColPali page-image embedding → stored in the `_visual` collection
 
+With `embed.colpali_enabled: false`, or without the `visual` extra, step 2 is skipped: the ColPali model is never loaded, and pages are marked done after step 1. Their numbers are kept in the sidecar (`visual_text_only`), so the first `carta embed --visual` after you turn ColPali on adds the missing page vectors without repeating the OCR.
+
 Each page is checkpointed (`visual_pending → visual_done`) as it completes, so the pass is resumable — interrupt at any time and re-run; only unfinished pages are retried. A page that makes no progress for `embed.visual_timeout_s` (a hung vision model, or a generation that never ends) is cancelled, counted as failed and left pending, and the drain moves on. The limit is on inactivity, not total time: every finished model call counts as progress, so a deep-tier page that needs dozens of tiles is not cut off while its tiles keep finishing. A cancelled page stops at its next streamed line or step and writes nothing; if it has not stopped within `vision_call_timeout_s` + 60 s, the drain ends early rather than run two pages at once (the rest stay pending). A sidecar whose source file is gone is skipped with one line per file and not counted as a failure; `carta doctor` lists such orphan sidecars and `carta doctor --fix` moves them to `.carta/quarantine/` (their Qdrant points are left alone; `carta embed --repair` purges orphaned `_visual` points).
 
 The sidecar also records, per page, how many OCR text chunks the drain stored (`visual_text_chunks`), so `carta doctor` can compare the text pass and the drain against Qdrant separately. An image description that fails (a timeout, or a request larger than `vision_num_ctx`) does not hold the page back: the page is marked done with what did succeed, the failed call is recorded under `visual_failed`, and the end-of-run summary counts them. Re-run those pages with:
@@ -1107,6 +1109,18 @@ The sidecar also records, per page, how many OCR text chunks the drain stored (`
 ```bash
 carta embed --visual --retry-failed
 ```
+
+**OCR that never finishes.** Every OCR and description call has an output cap (`embed.vision_max_tokens`, default 8192) and a time limit (`embed.vision_call_max_s`, default 600), and is stopped early once its output repeats itself. When a call is aborted or hits a limit, Carta keeps the text it read, trims the repeated end, and records the page under `visual_failed` with a `degraded` reason, so `--retry-failed` can redo it.
+
+The usual cause is an old copy of `glm-ocr`. Copies pulled before the model was republished in October 2026 lack the metadata that tells Ollama 0.30 and later where a page ends, so nearly every call is aborted or repeats the page. `carta doctor` warns about this; the fix is `ollama pull glm-ocr:latest` on the Ollama host.
+
+Text stored by earlier Carta versions may already contain such repetitions. `carta doctor` counts the affected pages and `carta audit` lists them; both only read. To redo just those pages:
+
+```bash
+carta embed --visual --redo-repeated
+```
+
+A page's old text is replaced only once its new text has been stored, and its ColPali page vector is kept. The check looks for one phrase, cell or page repeated back to back over at least 600 characters; it does not catch repetitions that count upwards ("Row 1", "Row 2", ...).
 
 **Deep scan on demand.** When search keeps missing a document whose answer sits in its line art
 or fine print, flag it:
