@@ -348,7 +348,8 @@ def cmd_search(args):
     trace_stages = {} if getattr(args, "trace", None) else None
     try:
         results = run_search(query, cfg, verbose=True, trace_stages=trace_stages,
-                             hypothetical=getattr(args, "hypothetical", None))
+                             hypothetical=getattr(args, "hypothetical", None),
+                             hyde_sparse=getattr(args, "hyde_sparse", None))
     except RuntimeError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
@@ -1243,7 +1244,7 @@ def _cmd_eval_substring(args, json_stream=None):
     import copy
     import json
     from carta.config import load_config
-    from carta.eval.harness import format_slices, run_eval
+    from carta.eval.harness import format_abstention, format_slices, row_mark, run_eval
     from carta.search.search import run_search
 
     cfg_path = find_config()
@@ -1299,7 +1300,7 @@ def _cmd_eval_substring(args, json_stream=None):
         print("by tag:")
         for tag, t in metrics["by_tag"].items():
             print(f"  {tag:<16} n={t['n']:<3}  recall@{k}={t['recall_at_k']:.3f}  MRR={t['mrr']:.3f}")
-    for line in format_slices(metrics):
+    for line in format_abstention(metrics) + format_slices(metrics):
         print(line)
     if rerank_requested:
         print(f"rerank: applied on {rerank_applied_count}/{query_count} queries")
@@ -1317,9 +1318,8 @@ def _cmd_eval_substring(args, json_stream=None):
     else:
         print("rerank: not requested")
     for row in metrics["per_query"]:
-        mark = row["first_hit_rank"] if row["first_hit_rank"] is not None else "MISS"
         flag = f"  (reject@{row['first_reject_rank']})" if row["reject_violation"] else ""
-        print(f"  [{mark}] {row['q']}{flag}")
+        print(f"  [{row_mark(row)}] {row['q']}{flag}")
     compare_text = _eval_attach_compare(args, baseline, metrics)
     if compare_text:
         print(compare_text)
@@ -2087,7 +2087,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="A short passage phrased the way the docs would state the answer (your best "
              "guess; it need not be correct). Blended into the semantic match (HyDE) to "
              "find documents worded differently from the question; keywords still match "
-             "on the query.",
+             "on the query unless --hyde-sparse.",
+    )
+    search_p.add_argument(
+        "--hyde-sparse", action=argparse.BooleanOptionalAction, default=None,
+        help="Also add the --hypothetical to the keyword (BM25) query, with the query "
+             "weighted search.hyde.sparse_query_repeat times (default 1). Overrides "
+             "search.hyde.sparse (default off). No effect without --hypothetical.",
     )
     search_p.add_argument(
         "--trace", metavar="SUBSTRING",

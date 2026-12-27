@@ -161,11 +161,14 @@ def ensure_sessions_collection(client: QdrantClient, coll: str, *,
 def session_filter(*, since_ts: int | None = None, until_ts: int | None = None,
                    repo: str | None = None, worktree: str | None = None,
                    session_id: str | None = None, date: str | None = None,
-                   branch: str | None = None) -> Filter | None:
+                   branch: str | None = None, active_since_ts: int | None = None,
+                   active_until_ts: int | None = None) -> Filter | None:
     """A Qdrant filter over session payloads; ``None`` when nothing is constrained.
 
     ``since_ts`` / ``until_ts`` bound the session's start time (epoch seconds,
     ``until_ts`` exclusive); ``date`` is the local calendar date of the start.
+    ``active_since_ts`` / ``active_until_ts`` keep sessions *running* at some point in
+    that window: a session resumed for weeks belongs to every week it was used in.
     """
     must = []
     for key, value in (("repo", repo), ("worktree", worktree), ("session_id", session_id),
@@ -175,6 +178,10 @@ def session_filter(*, since_ts: int | None = None, until_ts: int | None = None,
     if since_ts is not None or until_ts is not None:
         must.append(FieldCondition(key="start_ts", range=Range(
             gte=since_ts, lt=until_ts)))
+    if active_since_ts is not None:
+        must.append(FieldCondition(key="end_ts", range=Range(gte=active_since_ts)))
+    if active_until_ts is not None:
+        must.append(FieldCondition(key="start_ts", range=Range(lt=active_until_ts)))
     return Filter(must=must) if must else None
 
 
