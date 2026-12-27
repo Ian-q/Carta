@@ -30,6 +30,7 @@ from carta.embed.induct import iter_canonical_sidecars
 from carta.embed.lifecycle import compute_file_hash
 from carta.scanner.scanner import is_excluded
 from carta.embed.orphans import has_sidecar, split_missing
+from carta.embed.containment import SourceGuard
 from carta.embed.sidecar_walk import iter_sidecar_files
 from carta.embed.visual_queue import VISUAL_TEXT_CHUNKS_KEY
 from carta.qdrant import make_client
@@ -57,7 +58,7 @@ def _build_sidecar_registry(repo_root: Path, cfg: dict) -> dict:
         }
     """
     registry = {}
-    for sc_path, data in iter_canonical_sidecars(repo_root):
+    for sc_path, data in iter_canonical_sidecars(repo_root, cfg):
         rel = data["current_path"]
         source_file = repo_root / rel
         if is_excluded(source_file, cfg, repo_root):
@@ -339,8 +340,11 @@ def detect_disconnected_files(repo_root: Path, cfg: dict, sidecar_registry: dict
                 covered_files.add(repo_root / file_path_str)
 
     # The files auto-induction would pick up: same suffixes (#97), same exclusions.
-    discoverable_files = _iter_inductable_files(
-        docs_root, repo_root=repo_root, excluded_paths=cfg.get("excluded_paths", []))
+    guard = SourceGuard(repo_root, cfg)
+    discoverable_files = [
+        f for f in _iter_inductable_files(
+            docs_root, repo_root=repo_root, excluded_paths=cfg.get("excluded_paths", []))
+        if guard.problem(f) is None]
 
     # A folder whose letter case changed is the same folder on a case-insensitive
     # filesystem, while sidecars and points keep the old spelling.
@@ -433,6 +437,7 @@ def detect_missing_source_sidecars(repo_root: Path, cfg: dict, sidecar_registry:
     sidecars_root = repo_root / ".carta" / "sidecars"
     if not sidecars_root.exists():
         return issues
+    guard = SourceGuard(repo_root, cfg)
     for sc_path in iter_sidecar_files(repo_root):
         try:
             sidecar_data = yaml.safe_load(sc_path.read_text())
@@ -443,6 +448,8 @@ def detect_missing_source_sidecars(repo_root: Path, cfg: dict, sidecar_registry:
         current_path = sidecar_data.get("current_path")
         if not current_path:
             continue  # pre-lifecycle sidecar — skip
+        if guard.source(current_path) is None:
+            continue
         if is_excluded(repo_root / current_path, cfg, repo_root):
             continue
         if not (repo_root / current_path).exists():

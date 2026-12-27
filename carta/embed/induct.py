@@ -8,6 +8,7 @@ from typing import Iterator, Optional
 import yaml
 
 from carta.config import collection_name, collection_for_doc_type
+from carta.embed.containment import SourceGuard
 from carta.embed.filetypes import MARKDOWN_SUFFIXES, SPREADSHEET_SUFFIXES
 from carta.embed.sidecar_io import write_yaml_atomic
 from carta.embed.sidecar_walk import iter_sidecar_files
@@ -295,7 +296,8 @@ def read_sidecar(sidecar_path: Path) -> Optional[dict]:
         return None
 
 
-def iter_canonical_sidecars(repo_root: Path) -> Iterator[tuple[Path, dict]]:
+def iter_canonical_sidecars(repo_root: Path, cfg: Optional[dict] = None
+                            ) -> Iterator[tuple[Path, dict]]:
     """Yield ``(sidecar_path, data)`` for every canonically-located sidecar.
 
     Walks ``.carta/sidecars/`` and yields only sidecars that:
@@ -303,18 +305,23 @@ def iter_canonical_sidecars(repo_root: Path) -> Iterator[tuple[Path, dict]]:
       - carry a ``current_path``, and
       - sit at the canonical location their ``current_path`` maps to (see
         :func:`is_canonical_sidecar`: the extension-preserving name, or the
-        legacy name while no extension-preserving one exists).
+        legacy name while no extension-preserving one exists), and
+      - name a source this repository may read (:class:`SourceGuard`, which warns
+        about the others; ``cfg`` gives it ``docs_root``).
 
     This skips misplaced/nested junk copies (e.g. an accidental
     ``.carta/sidecars/.worktrees/x/.carta/sidecars/foo.embed-meta.yaml`` whose
     ``current_path`` resolves to a real repo file it does not own), which would
     otherwise produce phantom duplicate entries in any sidecar scan.
     """
+    guard = SourceGuard(repo_root, cfg)
     for sc_path in iter_sidecar_files(repo_root):
         data = read_sidecar(sc_path)
         if not isinstance(data, dict):
             continue
         current_path = data.get("current_path")
-        if not current_path or not is_canonical_sidecar(sc_path, current_path, repo_root):
+        if current_path is None or current_path == "" or guard.source(current_path) is None:
+            continue
+        if not is_canonical_sidecar(sc_path, current_path, repo_root):
             continue
         yield sc_path, data

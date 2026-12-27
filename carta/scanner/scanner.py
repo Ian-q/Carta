@@ -11,6 +11,7 @@ import yaml
 
 from carta.embed.filetypes import AUDIO_SUFFIXES, INDUCTION_CHECK_SUFFIXES
 from carta.graph.paths import ALWAYS_EXCLUDED_DIRS, is_excluded_rel
+from carta.embed.containment import SourceGuard
 from carta.embed.sidecar_walk import iter_sidecar_files
 
 
@@ -625,10 +626,13 @@ def _iter_sidecar_files(repo_root: Path, cfg: dict):
     sidecars_root = repo_root / ".carta" / "sidecars"
     if not sidecars_root.exists():
         return
+    guard = SourceGuard(repo_root, cfg)
     for p in iter_sidecar_files(repo_root):  # nested/junk copies skipped
         data = parse_sidecar(p)
         current_path = data.get("current_path") if data else None
         if current_path:
+            if guard.source(current_path) is None:
+                continue
             if is_excluded(repo_root / current_path, cfg, repo_root):
                 continue
             if not is_canonical_sidecar(p, current_path, repo_root):

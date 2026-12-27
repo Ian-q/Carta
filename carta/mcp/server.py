@@ -17,6 +17,7 @@ from mcp.server.fastmcp import FastMCP
 from typing import Literal, Optional, Union
 
 from carta.config import find_config, load_config, ConfigError
+from carta.embed.containment import OutsideRepoError
 from carta.embed.orchestrator import run_embed_file, run_embed, FILE_TIMEOUT_S
 from carta.search.focus import run_focus
 from carta.search.hybrid import QueryEmbeddingError
@@ -313,6 +314,8 @@ def _carta_embed_scoped(scope, path, force, cfg) -> dict:
             return result
         except FileNotFoundError as e:
             return {"error": "file_not_found", "detail": str(e)}
+        except OutsideRepoError as e:
+            return {"error": "invalid_request", "detail": str(e)}
         except concurrent.futures.TimeoutError:
             return {"error": "timeout", "detail": f"Embed exceeded {FILE_TIMEOUT_S}s timeout for {path}"}
         except RuntimeError as e:

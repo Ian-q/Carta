@@ -315,6 +315,11 @@ exists. `carta embed` (at start) and `carta doctor --fix` rename them in place
 overwrites); ambiguous ones are left and listed by `carta doctor`. `carta import` writes legacy-named
 bundled sidecars under the new name. Spreadsheets (`.csv`/`.xlsx`) never had a stripped name.
 
+Never open a sidecar's `current_path` directly: sidecars are often committed, so check it with
+`carta/embed/containment.py::SourceGuard` (`iter_canonical_sidecars` already does). It allows files
+that resolve inside the repo or inside the folder `docs_root` resolves to (a symlinked `docs/`
+works), and skips anything else with one warning.
+
 Walk sidecars only through `carta/embed/sidecar_walk.py::iter_sidecar_files` — never
 `rglob` `.carta/sidecars/`. It skips **nested junk** (any `.carta` segment below
 `sidecars/` except a root-level `.carta/companions/`, which holds the sidecars of Carta's own
