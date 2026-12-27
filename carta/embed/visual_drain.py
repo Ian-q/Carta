@@ -22,7 +22,7 @@ from carta.embed.embed import (
 )
 from carta.embed.file_embed import _delete_visual_orphans, _split_vision_text
 from carta.embed.containment import SourceGuard
-from carta.embed.induct import read_sidecar, iter_canonical_sidecars
+from carta.embed.induct import checked_sidecar, read_sidecar, iter_canonical_sidecars
 from carta.embed.lifecycle import delete_other_points
 from carta.embed.sidecar_updates import _update_sidecar
 from carta.embed.sidecar_walk import iter_sidecar_files
@@ -451,8 +451,12 @@ def _skip_missing_sources(repo_root: Path, queued: list[tuple], summary: dict,
     guard = SourceGuard(repo_root, cfg)
     for sc_path, sc in queued:
         rel = sc.get("current_path") or ""
-        if rel and guard.source(rel) is None:
-            continue
+        if rel:
+            checked = checked_sidecar(guard, sc)
+            if checked is None:
+                continue
+            sc.update(checked[1])  # in place: the drain records progress on it
+            rel = sc["current_path"]
         if rel and (Path(repo_root) / rel).is_file():
             kept.append((sc_path, sc))
             continue

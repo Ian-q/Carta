@@ -10,7 +10,7 @@ from typing import Iterator, Optional
 
 from carta.embed.containment import SourceGuard
 from carta.embed.filetypes import EMBEDDABLE_SUFFIXES, EMBEDDABLE_SUFFIXES_ORDERED
-from carta.embed.induct import read_sidecar, iter_canonical_sidecars
+from carta.embed.induct import checked_sidecar, read_sidecar, iter_canonical_sidecars
 from carta.embed.sidecar_walk import iter_sidecar_files
 from carta.embed.staleness import REPICKABLE_STATUSES
 from carta.graph.paths import is_excluded_rel
@@ -90,13 +90,17 @@ def discover_pending_files(repo_root: Path, cfg: Optional[dict] = None) -> list[
     guard = SourceGuard(repo_root, cfg)
     for sc_path in iter_sidecar_files(repo_root):
         data = read_sidecar(sc_path)
-        if not isinstance(data, dict) or data.get("status") not in REPICKABLE_STATUSES:
+        if (not isinstance(data, dict) or not isinstance(data.get("status"), str)
+                or data["status"] not in REPICKABLE_STATUSES):
             continue
         current_path = data.get("current_path")
         if current_path is None or current_path == "":
             continue
-        source_file = guard.source(current_path)
-        if source_file is not None and source_file.exists():
+        checked = checked_sidecar(guard, data)
+        if checked is None:
+            continue
+        source_file, data = checked
+        if source_file.exists():
             results.append({**data, "sidecar_path": sc_path, "file_path": source_file})
     return results
 

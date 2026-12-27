@@ -16,6 +16,8 @@ import sys
 from pathlib import Path
 from typing import Iterator, Optional
 
+from carta.embed.containment import inside_carta_dir
+
 # --- Tuning surface (pinned by tests) ---------------------------------------
 NUMERIC_THRESHOLD = 0.8   # >= this fraction of non-empty cells numeric -> numeric column
 FREE_TEXT_MIN_LEN = 60    # any cell this long promotes a text column to notes
@@ -224,8 +226,14 @@ def companion_rel_path(rel_path: Path) -> Path:
 
 
 def write_companion(repo_root: Path, rel_path: Path, content: str) -> Optional[Path]:
-    """Write the transparency artifact. Fail-open: it is not load-bearing."""
+    """Write the transparency artifact. Fail-open: it is not load-bearing.
+
+    Written only if it resolves to a place inside ``.carta/companions``."""
     target = repo_root / companion_rel_path(rel_path)
+    if not inside_carta_dir(repo_root, "companions", target):
+        print(f"Warning: companion note not written: {target} is not inside "
+              f".carta/companions", file=sys.stderr, flush=True)
+        return None
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")

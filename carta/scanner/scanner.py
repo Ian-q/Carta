@@ -11,7 +11,7 @@ import yaml
 
 from carta.embed.filetypes import AUDIO_SUFFIXES, INDUCTION_CHECK_SUFFIXES
 from carta.graph.paths import ALWAYS_EXCLUDED_DIRS, is_excluded_rel
-from carta.embed.containment import SourceGuard
+from carta.embed.containment import SourceGuard, inside_repo
 from carta.embed.sidecar_walk import iter_sidecar_files
 
 
@@ -680,9 +680,11 @@ def check_sidecar_broken_related(
     """Flag related_docs entries in sidecar that don't resolve to real files."""
     issues = []
     rel_sidecar = str(sidecar_path.relative_to(repo_root))
-    for rel_path in sidecar_data.get("related_docs") or []:
-        target = repo_root / rel_path
-        if not target.exists():
+    related = sidecar_data.get("related_docs")
+    for rel_path in related if isinstance(related, list) else []:
+        if (not isinstance(rel_path, str) or "\0" in rel_path
+                or not inside_repo(repo_root, rel_path)
+                or not (repo_root / rel_path).exists()):
             issues.append({
                 "type": "sidecar_broken_related",
                 "severity": "warning",
