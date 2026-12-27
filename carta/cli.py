@@ -211,15 +211,16 @@ def cmd_embed(args):
         from carta.embed.visual_drain import run_visual_embed
         repo_root = cfg_path.parent.parent
         retry_failed = getattr(args, "retry_failed", False) is True
-        summary = run_visual_embed(repo_root, cfg, verbose=True, retry_failed=retry_failed)
-        status = summary.get("status", "")
-        if status == "visual_unavailable":
-            sys.exit(1)
+        summary = run_visual_embed(repo_root, cfg, verbose=True, retry_failed=retry_failed,
+                                   redo_repeated=getattr(args, "redo_repeated", False) is True)
         print(
             f"carta embed --visual: {summary['pages_embedded']} page(s) embedded, "
             f"{summary['pages_failed']} failed, across {summary['files']} file(s).",
             flush=True,
         )
+        if summary.get("vectors_added"):
+            print(f"  {summary['vectors_added']} page vector(s) added to pages drained "
+                  f"earlier without ColPali.", flush=True)
         missing = summary.get("files_missing") or []
         if missing:
             print(
@@ -233,6 +234,15 @@ def cmd_embed(args):
             print(
                 f"  {len(timed_out)} page(s) timed out (embed.visual_timeout_s) and "
                 f"stay pending for the next run.",
+                flush=True,
+            )
+        n_degraded = summary.get("pages_degraded", 0)
+        if n_degraded:
+            print(
+                f"  {n_degraded} page(s) kept text from a model call that never finished "
+                f"properly; repeated endings were trimmed. `carta doctor` tells you when the "
+                f"OCR model build is the cause. After fixing it, redo them with "
+                f"`carta embed --visual --retry-failed`.",
                 flush=True,
             )
         n_desc = summary.get("descriptions_failed", 0)
@@ -950,7 +960,8 @@ def cmd_doctor(args):
                 orphan_text = report.get("orphaned_text_files", {})
                 if (not report["affected_files"] and not report["stuck_stale"]
                         and not visual_mm and not orphan_vis and not stale_enr
-                        and not orphan_enr and not changed and not orphan_text):
+                        and not orphan_enr and not changed and not orphan_text
+                        and not report.get("repeated_ocr_pages")):
                     print("  ✅ no issues found")
                 else:
                     for slug, files in report["slug_collisions"].items():
@@ -1040,11 +1051,19 @@ def cmd_doctor(args):
                         f"  ℹ️  {len(untracked)} sidecar(s) predate per-page OCR chunk "
                         f"counts; `carta embed --repair` records them (no re-embed)"
                     )
+                repeated = report.get("repeated_ocr_pages", {})
+                if repeated:
+                    print(
+                        f"  ⚠️  {sum(len(p) for p in repeated.values())} page(s) in "
+                        f"{len(repeated)} file(s) have stored OCR text that repeats itself; "
+                        f"redo them with `carta embed --visual --redo-repeated` "
+                        f"(`carta audit` lists the pages)"
+                    )
                 failed_desc = report.get("visual_failed_pages", {})
                 if failed_desc:
                     print(
                         f"  ℹ️  {sum(failed_desc.values())} page(s) in {len(failed_desc)} "
-                        f"file(s) have failed image descriptions; retry with "
+                        f"file(s) have failed or unfinished OCR/description calls; retry with "
                         f"`carta embed --visual --retry-failed`"
                     )
         except Exception as e:
@@ -2038,6 +2057,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="With --visual: first re-queue pages whose image descriptions failed "
              "in an earlier drain (recorded as visual_failed in the sidecar).",
+    )
+    embed_p.add_argument(
+        "--redo-repeated",
+        action="store_true",
+        help="With --visual: first re-queue pages whose stored OCR text is one phrase "
+             "repeated over and over. A page's old text is replaced only once its new "
+             "text is stored.",
     )
     embed_p.add_argument(
         "--repair",

@@ -155,6 +155,8 @@ DEFAULTS = {
         "colpali_scoped_paths": [],  # restrict ColPali to these repo-relative globs/dirs; [] = all PDFs
         "visual_triage_paths": [],  # repo-relative prefixes prioritized in visual drain; [] = no triage
         "vision_call_timeout_s": 300,  # seconds per Ollama vision/OCR call (was hardcoded 120)
+        "vision_call_max_s": 600,  # total seconds per OCR/vision call; the text so far is kept and the page marked for a retry (0 = no limit) (#229)
+        "vision_max_tokens": 8192,  # output cap per OCR/vision call (options.num_predict), a thinking model's hidden thinking included; 0 = send none (#229)
         "vision_render_dpi": 150,  # full-page pixmap render DPI (structured/text-with-images-fallback/flattened+vector-drawing routes)
         # Ollama context window (options.num_ctx) for every OCR/vision call (#148).
         # Ollama's server default (often 4096) is smaller than one full-page image
@@ -492,6 +494,22 @@ def vision_num_ctx(cfg: dict) -> int:
     except (TypeError, ValueError):
         return 0
     return max(n, 0)
+
+
+def vision_call_limits(cfg: dict) -> tuple[int, float]:
+    """``(vision_max_tokens, vision_call_max_s)`` for one OCR/vision call (#229).
+
+    0 means no limit; a missing or invalid value falls back to the default.
+    """
+    embed = cfg.get("embed") or {}
+    out = []
+    for key in ("vision_max_tokens", "vision_call_max_s"):
+        default = DEFAULTS["embed"][key]
+        try:
+            out.append(max(0, int(embed.get(key, default))))
+        except (TypeError, ValueError):
+            out.append(default)
+    return out[0], float(out[1])
 
 
 def is_split_ollama(cfg: dict) -> bool:

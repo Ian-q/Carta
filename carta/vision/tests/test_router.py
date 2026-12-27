@@ -1431,7 +1431,7 @@ class TestVisionNumCtx:
             mock_requests.post.return_value = _ok_stream()
             router._call_ollama_vision(b"png", model="qwen3-vl:8b", prompt="describe")
         body = mock_requests.post.call_args[1]["json"]
-        assert body["options"] == {"num_ctx": DEFAULTS["embed"]["vision_num_ctx"]}
+        assert body["options"]["num_ctx"] == DEFAULTS["embed"]["vision_num_ctx"]
         assert DEFAULTS["embed"]["vision_num_ctx"] >= 12288  # one ~8.4k-token page + answer
 
     def test_configured_num_ctx_wins(self):
@@ -1439,10 +1439,10 @@ class TestVisionNumCtx:
         with patch("carta.vision.router.requests") as mock_requests:
             mock_requests.post.return_value = _ok_stream()
             router._call_ollama_vision(b"png", model="glm-ocr:latest", prompt="extract")
-        assert mock_requests.post.call_args[1]["json"]["options"] == {"num_ctx": 32768}
+        assert mock_requests.post.call_args[1]["json"]["options"]["num_ctx"] == 32768
 
     def test_zero_sends_no_options(self):
-        router = SmartRouter(_cfg(vision_num_ctx=0))
+        router = SmartRouter(_cfg(vision_num_ctx=0, vision_max_tokens=0))
         with patch("carta.vision.router.requests") as mock_requests:
             mock_requests.post.return_value = _ok_stream()
             router._call_ollama_vision(b"png", model="glm-ocr:latest", prompt="extract")
@@ -1454,7 +1454,7 @@ class TestVisionNumCtx:
         resp.json.return_value = {"response": "a caption"}
         with patch.object(vision.requests, "post", return_value=resp) as post:
             vision._call_vision_model(b"png", "http://x", "m", num_ctx=16384)
-        assert post.call_args[1]["json"]["options"] == {"num_ctx": 16384}
+        assert post.call_args[1]["json"]["options"]["num_ctx"] == 16384
 
 
 class TestFailureRecording:

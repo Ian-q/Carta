@@ -32,7 +32,7 @@ from carta.embed.sidecar_io import SidecarUnreadable
 from carta.embed.tabular import (
     extract_spreadsheet_text, write_companion, companion_rel_path, OpenpyxlMissing,
 )
-from carta.embed.visual_queue import add_pending_pages, VISUAL_PENDING_KEY, VISUAL_TEXT_CHUNKS_KEY
+from carta.embed.visual_queue import add_pending_pages, VISUAL_FAILED_KEY, VISUAL_PENDING_KEY, VISUAL_TEXT_CHUNKS_KEY
 from carta.vision.classifier import PageClass, PageAnalyzer
 
 
@@ -113,6 +113,8 @@ class _VisualOutcome:
     visual_pages_count: int = 0  # pages embedded via ColPali
     # Two-pass visual pass-1 sidecar updates (visual_pending pages) for PDFs.
     visual_queue_updates: dict = field(default_factory=dict)
+    # {page: [record]} of inline OCR/description calls that failed or never finished (#229).
+    failed_pages: dict = field(default_factory=dict)
 
 
 def _embed_one_file(
@@ -574,6 +576,7 @@ def _inline_image_descriptions(
             file_path, cfg, progress_callback=_vision_progress_callback(page_events, progress),
             cancel_event=cancel_event,
             checkpoint_path=checkpoint_path,
+            failures=visual.failed_pages,
         )
         visual.image_count = len(img_descs)
 
@@ -678,6 +681,11 @@ def _file_sidecar_updates(file_path: Path, generation: int, count: int,
             "enabled": True,
             "visual_pages_embedded": visual.visual_pages_count,
         }
+
+    # Pages with a failed or unfinished OCR/description call (#229):
+    # `carta embed --visual --retry-failed` redoes them.
+    if visual.failed_pages:
+        sidecar_updates[VISUAL_FAILED_KEY] = dict(visual.failed_pages)
 
     # Merge deferred visual-queue updates (two_pass_visual pass-1: visual_pending pages)
     if visual.visual_queue_updates:

@@ -255,6 +255,13 @@ def _tags(*models, digest="sha-a"):
     return r
 
 
+@pytest.fixture(autouse=True)
+def _no_real_posts(monkeypatch):
+    """The OCR build check POSTs to the ingest host: never let it reach a network."""
+    monkeypatch.setattr("carta.hook.health.requests.post",
+                        MagicMock(side_effect=requests.ConnectionError("no network in tests")))
+
+
 def _fake_get(routes):
     """routes: {url prefix: response or exception}."""
     def get(url, **kw):
@@ -443,3 +450,30 @@ def test_doctor_phase3_defers_model_checks_to_phase5(tmp_path):
         checker._phase3_models()
     models = [c for c in checker.checks if getattr(c, "name", "") == "ollama_models"]
     assert models and models[0].status == "skip"
+
+
+# --- #229: a glm-ocr build that never ends a page ----------------------------
+
+@pytest.mark.parametrize("version,model_info,renderer,status", [
+    ("0.40.17", {}, "glm-ocr", "warn"),
+    ("0.24.0", {}, "glm-ocr", "pass"),            # the older runner knew the token
+    ("0.40.17", {"tokenizer.ggml.eot_token_id": 59253}, "glm-ocr", "pass"),
+    ("0.40.17", {}, "", None),                    # another OCR model: no opinion
+])
+def test_ocr_build_check(version, model_info, renderer, status):
+    from carta.hook import health
+    shown, ver = MagicMock(), MagicMock()
+    shown.json.return_value = {"model_info": model_info, "renderer": renderer, "details": {}}
+    ver.json.return_value = {"version": version}
+    with patch("carta.hook.health.requests.post", return_value=shown), \
+         patch("carta.hook.health.requests.get", return_value=ver):
+        item = health.check_ocr_build("http://ollama.example:11434", "my-ocr:latest")
+    assert (item and item.status) == status
+    if status == "warn":
+        assert "ollama pull" in item.suggestion and "--retry-failed" in item.suggestion
+
+
+def test_ocr_build_check_is_silent_when_the_host_does_not_answer():
+    from carta.hook import health
+    with patch("carta.hook.health.requests.post", side_effect=requests.ConnectionError("x")):
+        assert health.check_ocr_build("http://ollama.example:11434", "glm-ocr:latest") is None

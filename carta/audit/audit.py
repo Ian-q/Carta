@@ -1,12 +1,13 @@
 """Audit pipeline: detect inconsistencies across files, sidecars, and Qdrant.
 
-This module provides structured detection of seven issue categories:
+This module provides structured detection of eight issue categories:
 - orphaned_chunks: chunks in Qdrant with no matching sidecar
 - missing_sidecars: files without .embed-meta.yaml but have chunks
 - stale_sidecars: sidecars with mtime older than actual file
 - hash_mismatches: file hash differs from sidecar record
 - disconnected_files: files with no sidecar and no chunks
 - qdrant_sidecar_mismatches: chunks don't align with sidecar metadata
+- repeated_ocr_text: pages whose stored OCR text is one phrase repeated (#229)
 - missing_source_sidecars: sidecars with no corresponding source file on disk
 
 A sidecar and its points are matched by the repo-relative source path — the
@@ -27,6 +28,7 @@ import yaml
 from carta.config import collection_for_doc_type, collection_name
 from carta.embed.discovery import _iter_inductable_files
 from carta.embed.induct import iter_canonical_sidecars
+from carta.embed.integrity import is_repeated_ocr
 from carta.embed.lifecycle import compute_file_hash
 from carta.scanner.scanner import is_excluded
 from carta.embed.orphans import has_sidecar, split_missing
@@ -463,6 +465,27 @@ def detect_missing_source_sidecars(repo_root: Path, cfg: dict, sidecar_registry:
     return issues
 
 
+def detect_repeated_ocr(qdrant_index: dict) -> list[dict]:
+    """Detect pages whose stored OCR text is a runaway repetition (#229).
+
+    Only reported: `carta embed --visual --redo-repeated` redoes the pages.
+    """
+    issues = []
+    for rel, chunks in sorted(qdrant_index.items()):
+        bad = [c["payload"] for c in chunks if is_repeated_ocr(c.get("payload") or {})]
+        if bad:
+            issues.append({
+                "id": _issue_id("repeated_ocr", rel),
+                "category": "repeated_ocr_text",
+                "severity": "warning",
+                "file_path": rel,
+                "chunk_count": len(bad),
+                "pages": sorted({p["page_num"] for p in bad if isinstance(p.get("page_num"), int)}),
+                "suggestion": "carta embed --visual --redo-repeated",
+            })
+    return issues
+
+
 def run_audit(cfg: dict, repo_root: Path, verbose: bool = False) -> dict:
     """Run full audit and return results dict matching JSON schema.
 
@@ -529,6 +552,7 @@ def run_audit(cfg: dict, repo_root: Path, verbose: bool = False) -> dict:
     all_issues.extend(detect_disconnected_files(repo_root, cfg, sidecar_registry, qdrant_index))
     all_issues.extend(detect_qdrant_sidecar_mismatches(client, cfg, sidecar_registry, qdrant_index))
     all_issues.extend(detect_missing_source_sidecars(repo_root, cfg, sidecar_registry))
+    all_issues.extend(detect_repeated_ocr(qdrant_index))
 
     _gone, kept = split_missing(
         repo_root, cfg, _without_sidecar(repo_root, sidecar_registry, qdrant_index))
