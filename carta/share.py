@@ -36,7 +36,9 @@ import yaml
 
 from carta import __version__
 from carta.embed.induct import legacy_sidecar_rel, sidecar_rel
-from carta.embed.sidecar_walk import SIDECAR_SUFFIX, iter_sidecar_files, junk_reason
+from carta.embed.sidecar_walk import (
+    SIDECAR_SUFFIX, is_nested, is_nested_dir, iter_sidecar_files, junk_reason,
+)
 from carta.config import DEFAULTS, collection_name, is_loopback_url
 from carta.qdrant import make_client
 from carta.search.scoped import COLLECTION_TYPES, RETIRED_COLLECTION_TYPES
@@ -299,7 +301,8 @@ def run_export(cfg: dict, carta_dir: Path, *, output_path=None,
         sidecars_src = carta_dir / "sidecars"
         if sidecars_src.exists():
             # Nested worktree copies and junk-name sidecars stay behind.
-            shutil.copytree(sidecars_src, staging / "sidecars", ignore=_ignore_junk_sidecars)
+            shutil.copytree(sidecars_src, staging / "sidecars",
+                            ignore=_ignore_junk_sidecars(sidecars_src))
         # Spreadsheet companion notes: chunk payloads carry a companion_path into
         # .carta/companions/, so ship them too or the receiver's paths dangle (#99).
         companions_src = carta_dir / "companions"
@@ -557,10 +560,17 @@ def _check_destination(carta_dir: Path) -> None:
         raise RuntimeError(f"{config} is a broken symlink. Remove it before importing.")
 
 
-def _ignore_junk_sidecars(directory, names):
-    """``shutil.copytree`` ignore hook: nested ``.carta`` trees and junk-name sidecars."""
-    return {n for n in names
-            if n == ".carta" or (n.endswith(SIDECAR_SUFFIX) and junk_reason(Path(n)))}
+def _ignore_junk_sidecars(root: Path):
+    """A ``shutil.copytree`` ignore hook for the sidecars tree at ``root``: nested
+    ``.carta`` trees and junk-name sidecars. Companion notes' sidecars, under the
+    root-level ``.carta/companions/``, are copied (#220)."""
+    def ignore(directory, names):
+        here = Path(directory).relative_to(root)
+        return {n for n in names
+                if (is_nested_dir(here / n) if (Path(directory) / n).is_dir()
+                    else is_nested(here / n)
+                    or (n.endswith(SIDECAR_SUFFIX) and junk_reason(here / n)))}
+    return ignore
 
 
 def _import_rel(src: Path, rel: Path) -> Path:
@@ -614,7 +624,7 @@ def _copy_sidecars_non_destructive(src_dir: Path, dst_dir: Path,
         if src.is_symlink() or not src.is_file():
             continue
         rel = src.relative_to(src_dir)
-        if ".carta" in rel.parts or (src.name.endswith(SIDECAR_SUFFIX) and junk_reason(rel)):
+        if is_nested(rel) or (src.name.endswith(SIDECAR_SUFFIX) and junk_reason(rel)):
             continue
         dst = dst_dir / rel
         if os.path.lexists(dst):

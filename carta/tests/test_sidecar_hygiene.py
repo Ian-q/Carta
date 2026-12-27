@@ -261,7 +261,7 @@ class TestReadersIgnoreJunk:
         from carta.audit.audit import _build_sidecar_registry
         _plant_nested_junk(repo)
         reg = _build_sidecar_registry(repo, {"excluded_paths": []})
-        assert reg["sid-a"]["path"] == repo / ".carta" / "sidecars" / "docs" / f"a{SC}"
+        assert reg["docs/a.md"]["path"] == repo / ".carta" / "sidecars" / "docs" / f"a{SC}"
 
     def test_scanner_sidecar_walk(self, repo):
         from carta.scanner.scanner import _iter_sidecar_files
