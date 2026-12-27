@@ -124,7 +124,7 @@ repository you have not read.
 
 **When something is damaged.** If `trust.json` cannot be read or other users can access it, Carta
 contacts no server for any project and says how to fix the file. You may also delete it: Carta
-notices, forgets every server, and asks once for each project whose name it no longer knows.
+notices, forgets every server, and asks once for each project.
 `registry.json` (the list behind `carta status`) matters only until the names have been copied
 from it, right after the upgrade. If it is damaged or deleted before that, each project is asked
 about once.

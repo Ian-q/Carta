@@ -65,8 +65,11 @@ def _lock_path(path: Path) -> Path:
 
 
 def mark_seen(path: Path) -> None:
-    """Note, in the lock file beside it, that ``path`` has existed (see ``deleted``)."""
+    """Note, in the lock file beside it, that ``path`` has existed (see ``deleted``).
+    Writes once; does nothing where it cannot."""
     try:
+        if _lock_path(path).exists() and _lock_path(path).stat().st_size > 0:
+            return
         with open(_lock_path(path), "a") as f:
             if f.tell() == 0:
                 f.write("1")
@@ -75,7 +78,8 @@ def mark_seen(path: Path) -> None:
 
 
 def deleted(path: Path) -> bool:
-    """Whether ``path`` existed and was removed, which must not read as a fresh install."""
+    """Whether ``path`` existed and was removed, which must not read as a fresh install.
+    An empty lock file does not count: a first writer has one before it writes."""
     try:
         return not path.exists() and _lock_path(path).stat().st_size > 0
     except OSError:

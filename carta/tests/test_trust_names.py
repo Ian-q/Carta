@@ -120,10 +120,49 @@ def test_deleting_the_store_does_not_free_the_names(tmp_path, registered):
     trust.store_path().write_text("{")
     assert "delete it" in text(clone)
     trust.store_path().unlink()
-    assert kinds(clone) == {"project"}
-    assert kinds(mine) == (set() if registered else {"project"})
+    assert kinds(clone) == kinds(mine) == {"project"}   # the registry lists refused ones too
+    assert "deleted" in text(clone) or str(mine) in text(clone)
     trust.approve_project(cfg_of(mine))
     assert kinds(mine) == set() and kinds(clone) == {"project"}
+
+
+@pytest.mark.parametrize("writable", [True, False])
+def test_a_listed_clone_does_not_become_owner_when_the_store_was_deleted(
+        tmp_path, monkeypatch, writable):
+    """`carta status` lists refused projects; the real owner may never have been listed."""
+    mine, clone = project(tmp_path / "mine", "alpha"), project(tmp_path / "clone", "alpha")
+    trust.claim(cfg_of(mine))
+    registry.register_project(clone, "alpha", LOCAL)
+    trust.store_path().unlink()
+    if not writable:
+        monkeypatch.setattr(trust, "seed_names", lambda: None)
+    assert kinds(clone) == kinds(mine) == {"project"}
+    assert "deleted" in text(clone) and "withdrawn" not in text(clone)
+    trust.approve_project(cfg_of(mine))
+    assert kinds(mine) == set() and kinds(clone) == {"project"}
+
+
+@pytest.mark.parametrize("content", [
+    '{"version": 1, "origins": {}, "projects": {}, "names": {}, "names_seeded": true}', "{"])
+def test_a_store_that_was_only_read_is_missed_when_deleted(tmp_path, content):
+    """Restored from a backup, say: this Carta has not written it."""
+    root = project(tmp_path / "p", "alpha")
+    trust.store_path().write_text(content)
+    lock = trust.store_path().with_name("trust.json.lock")
+    trust.problems(cfg_of(root))
+    before = lock.stat().st_mtime_ns
+    trust.problems(cfg_of(root))
+    assert lock.stat().st_mtime_ns == before            # marked once, not per prompt
+    trust.store_path().unlink()
+    assert kinds(root) == {"project"}
+
+
+def test_a_first_run_is_not_a_deletion(tmp_path):
+    """An empty lock file is what a first writer has open before it writes."""
+    root = project(tmp_path / "p", "alpha")
+    old_registry((root, "alpha"))
+    trust.store_path().with_name("trust.json.lock").touch()
+    assert kinds(root) == set() and owner("alpha") == str(root)
 
 
 def test_deleting_the_store_does_not_bring_back_a_revoked_server(tmp_path):
