@@ -41,69 +41,91 @@ def test_questions_and_requests_are_not_skipped(prompt):
 
 
 @pytest.mark.parametrize("prompt", [
-    "/commit", "/review-pr 42", "/myplugin:deploy staging", "  /clear",
+    "looks like we had an api error, please continue",
+    "looks like we had an api error, please continue as you were",
+    "Sorry, accidental interruption. Please continue",
 ])
-def test_slash_commands_are_skipped(prompt):
+def test_resuming_after_an_interruption_is_skipped(prompt):
+    assert skip_reason(prompt) == "confirmation"
+
+
+@pytest.mark.parametrize("prompt", [
+    "api error",
+    "we had an error",
+    "sorry there was a connection error again",
+    "read the sprocket notes and continue",
+    "looks like the sprocket had an error, please continue",
+    "why does it reboot?",
+    "why does it reboot",
+    "it stopped again",
+    "still broken",
+    "which port",
+    "\u4e3a\u4ec0\u4e48\u91cd\u542f",
+    "ok \u4e3a\u4ec0\u4e48",
+])
+def test_short_needs_are_not_skipped(prompt):
+    assert skip_reason(prompt) is None
+
+
+@pytest.mark.parametrize("prompt", [
+    "/commit", "/review-pr 42", "/review-pr #42 --comment", "/myplugin:deploy", "  /clear",
+])
+def test_bare_slash_commands_are_skipped(prompt):
     assert skip_reason(prompt) == "slash_command"
 
 
 @pytest.mark.parametrize("prompt", [
     "/brainstorm how should the sprocket cache expire?",
+    "/plan the sprocket cache rework",
+    "/deploy staging",
+    "/etc/widget.conf",
     "/etc/widget.conf is not being read, any idea why",
     "/home/alice/widget.py fails on startup",
 ])
-def test_slash_command_with_a_question_and_file_paths_are_not_skipped(prompt):
+def test_slash_command_arguments_and_file_paths_are_not_skipped(prompt):
     assert skip_reason(prompt) is None
 
 
-_DIFF = """diff --git a/widget/core.py b/widget/core.py
-index 1a2b3c4..5d6e7f8 100644
---- a/widget/core.py
-+++ b/widget/core.py
-@@ -10,7 +10,7 @@ def spin(rate):
-     x = rate * 2
--    return x
-+    return x + 1
-     # end
-"""
+def _notice(status="completed", extra="", summary='Background command "Build the widget" ended'):
+    return (f"<task-notification>\n<task-id>abc123</task-id>\n<status>{status}</status>\n"
+            f"<summary>{summary}</summary>\n{extra}</task-notification>")
 
-_TRACEBACK = """Traceback (most recent call last):
-  File "widget/core.py", line 12, in spin
-    return frob(x)
-  File "widget/frob.py", line 3, in frob
-    raise ValueError("bad sprocket")
-ValueError: bad sprocket
-"""
+
+@pytest.mark.parametrize("prompt", [
+    _notice(),
+    _notice("killed", "<note>If the work still needs it, start it again.</note>\n"),
+    _notice() + "\n" + _notice("killed"),
+    # A description is not the user asking.
+    _notice(summary='Background command "Check why the widget stalls" completed'),
+])
+def test_finished_background_commands_are_skipped(prompt):
+    assert skip_reason(prompt) == "task_notification"
+
+
+@pytest.mark.parametrize("prompt", [
+    _notice("failed"),
+    _notice("unheard-of"),
+    _notice(extra="<result>The sprocket spacing is not recorded anywhere.</result>\n"),
+    _notice(extra="<event>ERROR sprocket 7 timed out</event>\n"),
+    _notice() + "\n" + _notice("failed"),
+    _notice() + "\nnow wire the sprocket",
+    "about this: " + _notice(),
+    "<task-notification>\n<status>completed</status>",
+])
+def test_notifications_with_content_are_not_skipped(prompt):
+    assert skip_reason(prompt) is None
+
 
 _LOG = """2026-01-02 03:04:05 INFO starting widget service
-2026-01-02 03:04:06 INFO loaded 12 sprockets
-2026-01-02 03:04:07 WARN sprocket 7 slow
 2026-01-02 03:04:08 ERROR sprocket 7 timed out
 2026-01-02 03:04:09 INFO retrying
-2026-01-02 03:04:10 INFO done
 """
 
 
-@pytest.mark.parametrize("prompt", [_DIFF, _LOG, _TRACEBACK, _TRACEBACK + _LOG,
-                                    "```\n" + _LOG + "```"])
-def test_pasted_diffs_logs_and_tracebacks_are_skipped(prompt):
-    assert skip_reason(prompt) == "pasted_log"
-
-
-def test_paste_with_a_question_is_not_skipped():
-    assert skip_reason("why does this fail?\n" + _LOG) is None
-    assert skip_reason(_DIFF + "\nwhat does this change break") is None
-
-
-def test_markdown_bullets_are_not_a_diff():
-    prompt = "\n".join(f"- step {i}: wire the sprocket" for i in range(10))
-    assert skip_reason(prompt) is None
-
-
-def test_short_or_prose_prompts_are_not_pastes():
-    assert skip_reason("2026-01-02 03:04:05 INFO one line") is None
-    prose = "\n".join(["Please refactor the sprocket module."] * 8)
-    assert skip_reason(prose) is None
+def test_pasted_logs_and_diffs_are_not_skipped():
+    """A pasted failure is an implicit "why?"; a diff can match docs on that code."""
+    assert skip_reason(_LOG) is None
+    assert skip_reason("diff --git a/w.py b/w.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n") is None
 
 
 def test_empty_prompt_is_not_skipped():
@@ -158,7 +180,7 @@ def _run_hook(prompt, cfg, tmp_path, extra_patches=None):
     return buf.getvalue(), code, search, embed, post
 
 
-@pytest.mark.parametrize("prompt", ["go ahead", "/commit", _LOG])
+@pytest.mark.parametrize("prompt", ["go ahead", "/commit", _notice()])
 def test_skipped_prompt_never_embeds_or_searches(prompt, tmp_path, monkeypatch):
     monkeypatch.setenv("CARTA_HOME", str(tmp_path / "home"))
     out, code, search, embed, post = _run_hook(prompt, _cfg(), tmp_path)
@@ -195,10 +217,9 @@ def test_question_still_searches_and_injects_with_flag_on(tmp_path, monkeypatch)
     assert "skip" not in rec, "records of prompts that were not skipped keep today's fields"
 
 
-@pytest.mark.parametrize("skip", [False, None])
-def test_flag_off_or_absent_changes_nothing(skip, tmp_path, monkeypatch):
+def test_flag_off_searches_every_prompt(tmp_path, monkeypatch):
     monkeypatch.setenv("CARTA_HOME", str(tmp_path / "home"))
-    out, code, search, _, _ = _run_hook("go ahead", _cfg(skip=skip), tmp_path)
+    out, code, search, _, _ = _run_hook("go ahead", _cfg(skip=False), tmp_path)
     assert code == 0
     search.assert_called_once()
     assert "context" in json.loads(out.strip())
@@ -217,6 +238,26 @@ def test_pre_gate_error_fails_open_and_runs_recall(tmp_path, monkeypatch):
     assert "context" in json.loads(out.strip())
 
 
-def test_default_is_off():
+def test_default_is_on():
     from carta.config import DEFAULTS
-    assert DEFAULTS["proactive_recall"]["skip_non_questions"] is False
+    assert DEFAULTS["proactive_recall"]["skip_non_questions"] is True
+
+
+@pytest.mark.parametrize("prompt,reason", [("go ahead", "confirmation"),
+                                           ("why does the sprocket fail?", None)])
+def test_explain_shows_the_skip_and_its_reason(prompt, reason, tmp_path, capsys):
+    from carta.hook.explain import explain
+    with (patch("carta.hook.health.check_recall_hook", return_value=[]),
+          patch("carta.hook.hook.run_search", return_value=_HITS)):
+        assert explain(prompt, _cfg(), tmp_path) == 0
+        text = capsys.readouterr().out
+        assert explain(prompt, _cfg(), tmp_path, as_json=True) == 0
+        doc = json.loads(capsys.readouterr().out)
+    assert doc["skip"] == reason
+    assert doc["would_inject"] is (reason is None)
+    if reason:
+        assert f"SKIPPED by the skip_non_questions pre-gate: {reason}" in text
+        assert "Result: no injection" in text
+    else:
+        assert "SKIPPED" not in text
+        assert "Result: INJECT" in text

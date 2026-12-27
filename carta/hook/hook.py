@@ -114,7 +114,7 @@ def _run() -> None:
         _debug(lambda: "carta-hook: proactive_recall disabled in config — nothing to do")
         sys.exit(0)
 
-    # 4. Pre-gate (#166, opt-in): prompts that ask nothing skip recall before any
+    # 4. Pre-gate (#166): prompts that ask nothing skip recall before any
     # model or network call. The trace still gets a record, tagged with the reason.
     skip = _prefilter_skip(prompt, cfg)
     if skip:
@@ -159,11 +159,11 @@ def _run() -> None:
 
 
 def _prefilter_skip(prompt: str, cfg: dict) -> str | None:
-    """The pre-gate's skip reason, or None. Off unless
-    `proactive_recall.skip_non_questions` is true; any error means "do not skip",
-    so a broken rule can only cost latency, never block or silence a prompt."""
+    """The pre-gate's skip reason, or None. Runs when
+    `proactive_recall.skip_non_questions` is true (the default); any error means "do
+    not skip", so a broken rule can only cost latency, never block or silence a prompt."""
     try:
-        if (cfg.get("proactive_recall", {}) or {}).get("skip_non_questions", False) is not True:
+        if (cfg.get("proactive_recall", {}) or {}).get("skip_non_questions", True) is not True:
             return None
         from carta.hook.prefilter import skip_reason
         return skip_reason(prompt)

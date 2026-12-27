@@ -56,6 +56,9 @@ def explain(prompt: str, cfg: dict, repo_root: Path, *, as_json: bool = False,
     d = decision
     t = d.thresholds
     print("\nDecision for this prompt")
+    if skip:
+        print(f"  SKIPPED by the skip_non_questions pre-gate: {skip}")
+        print("  (the hook stops there; the rest shows what recall would have done)")
     src = {"prompt": "prompt as-is", "ollama": "compressed by the LLM",
            "fallback": "last 500 chars (LLM compression failed)"}[d.query_source]
     print(f"  query ({src}): {d.query[:160]!r}")
