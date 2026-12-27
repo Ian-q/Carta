@@ -14,7 +14,7 @@ from carta.embed.induct import (
     write_sidecar,
 )
 from carta.embed.sidecar_io import load_sidecar_for_update
-from carta.embed.visual_queue import VISUAL_DONE_KEY, VISUAL_PENDING_KEY
+from carta.embed.visual_queue import VISUAL_DONE_KEY, VISUAL_PENDING_KEY, VISUAL_REDO_KEY
 
 FLAG_FIELDS = ("priority", "deep_scan", "deep_scan_reason", "deep_scan_requested_at")
 
@@ -49,6 +49,7 @@ def flag_file(repo_root: Path, cfg: dict, rel: Path, reason: str) -> dict:
     sc["deep_scan_requested_at"] = datetime.now(timezone.utc).isoformat()
     if src.suffix.lower() == ".pdf":
         sc[VISUAL_DONE_KEY] = []
+        sc.pop(VISUAL_REDO_KEY, None)
         sc[VISUAL_PENDING_KEY] = list(range(1, _pdf_page_count(src) + 1))
     write_sidecar(src, sc, repo_root)
     return sc

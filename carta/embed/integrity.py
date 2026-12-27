@@ -20,23 +20,45 @@ from carta.embed.staleness import (
 )
 from carta.embed.visual_queue import VISUAL_FAILED_KEY, VISUAL_TEXT_CHUNKS_KEY, text_only_pages
 from carta.qdrant import make_client
+from carta.vision.repetition import looks_runaway
 
 # Payload `source` of the points the `--visual` drain writes (visual_drain.VISUAL_DRAIN_SOURCE;
 # not imported from there — integrity must not pull in the embed pipeline).
 _DRAIN_SOURCE = "visual_drainer"
 
 
-def _scroll_all(client, coll: str):
+def _scroll_all(client, coll: str, scroll_filter=None):
     """Yield every point payload in a collection (no vectors)."""
     offset = None
+    extra = {"scroll_filter": scroll_filter} if scroll_filter is not None else {}
     while True:
         points, offset = client.scroll(
-            coll, limit=1000, offset=offset, with_payload=True, with_vectors=False
+            coll, limit=1000, offset=offset, with_payload=True, with_vectors=False, **extra
         )
         for p in points:
             yield p.payload or {}
         if offset is None:
             return
+
+
+def is_repeated_ocr(payload: dict) -> bool:
+    """True for a visual-drain text point whose text is a runaway repetition (#229)."""
+    return payload.get("source") == _DRAIN_SOURCE and looks_runaway(payload.get("text") or "")
+
+
+def find_repeated_ocr_pages(client, cfg: dict) -> dict[str, list[int]]:
+    """{file_path: [page]} whose stored OCR text repeats itself. Read-only."""
+    from qdrant_client.models import FieldCondition, Filter, MatchValue
+    coll = collection_name(cfg, "doc")
+    if not client.collection_exists(coll):
+        return {}
+    pages: dict[str, set] = defaultdict(set)
+    only_drain = Filter(must=[
+        FieldCondition(key="source", match=MatchValue(value=_DRAIN_SOURCE))])
+    for payload in _scroll_all(client, coll, only_drain):
+        if isinstance(payload.get("page_num"), int) and is_repeated_ocr(payload):
+            pages[payload.get("file_path", "")].add(payload["page_num"])
+    return {fp: sorted(p) for fp, p in sorted(pages.items())}
 
 
 def _visual_page_drift(sc: dict, rel: str, n_points: int, point_pages: set,
@@ -101,6 +123,9 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
         visual_failed_pages:  {file_path: n_pages} — pages whose drain recorded
                               failed image descriptions (#148); retried by
                               `carta embed --visual --retry-failed`
+        repeated_ocr_pages:   {file_path: [page]} — pages whose stored OCR text is
+                              a runaway repetition (#229); redone only by
+                              `carta embed --visual --redo-repeated`
         stuck_stale:          [rel_path] — status="stale" but file hash matches disk
         affected_files:       sorted union of _doc files needing re-embed/purge
                               (empty + partial + count mismatches; slug collisions
@@ -154,6 +179,7 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
     # Visual-drain OCR points, per file and per page (#147).
     per_file_drain: dict[str, int] = defaultdict(int)
     per_file_drain_pages: dict[str, dict[int, int]] = defaultdict(lambda: defaultdict(int))
+    repeated_ocr: dict[str, set] = defaultdict(set)
 
     if client.collection_exists(coll):
         for payload in _scroll_all(client, coll):
@@ -166,6 +192,8 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
                 page = payload.get("page_num")
                 if isinstance(page, int):
                     per_file_drain_pages[fp][page] += 1
+                    if is_repeated_ocr(payload):
+                        repeated_ocr[fp].add(page)
             if not (payload.get("text") or "").strip():
                 per_file_empty[fp] += 1
 
@@ -368,6 +396,7 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
         "missing_kept_files": missing_kept_files,
         "visual_text_untracked": visual_text_untracked,
         "visual_failed_pages": visual_failed_pages,
+        "repeated_ocr_pages": {fp: sorted(p) for fp, p in sorted(repeated_ocr.items())},
         "stale_enrichments": sorted(stale_enrichments),
         "changed_since_embed": changed_since_embed,
         "unhashed_sidecars": unhashed_sidecars,

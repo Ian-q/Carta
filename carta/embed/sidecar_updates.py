@@ -21,7 +21,7 @@ from carta.embed.lifecycle import compute_file_hash, mark_sidecar_stale
 from carta.embed.sidecar_io import SidecarUnreadable, load_sidecar_for_update, write_yaml_atomic
 from carta.embed.sidecar_walk import find_junk_sidecars, iter_sidecar_files
 from carta.embed.staleness import UNHASHED_UNCHANGED
-from carta.embed.visual_queue import VISUAL_DONE_KEY
+from carta.embed.visual_queue import VISUAL_DONE_KEY, VISUAL_REDO_KEY
 from carta.graph.paths import is_excluded_rel
 
 
@@ -66,6 +66,7 @@ def _reembed_lifecycle_updates(file_path: Path, sidecar_data: dict, cfg: dict,
         "last_hash_check_at": now.isoformat(),
         "version_history": version_history,
         VISUAL_DONE_KEY: [],
+        VISUAL_REDO_KEY: [],  # the page content changed: redo everything (#229)
     }
 
 

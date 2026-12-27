@@ -1076,6 +1076,18 @@ The sidecar also records, per page, how many OCR text chunks the drain stored (`
 carta embed --visual --retry-failed
 ```
 
+**OCR that never finishes.** Every OCR and description call has an output cap (`embed.vision_max_tokens`, default 8192) and a time limit (`embed.vision_call_max_s`, default 600), and is stopped early once its output repeats itself. When a call is aborted or hits a limit, Carta keeps the text it read, trims the repeated end, and records the page under `visual_failed` with a `degraded` reason, so `--retry-failed` can redo it.
+
+The usual cause is an old copy of `glm-ocr`. Copies pulled before the model was republished in October 2026 lack the metadata that tells Ollama 0.30 and later where a page ends, so nearly every call is aborted or repeats the page. `carta doctor` warns about this; the fix is `ollama pull glm-ocr:latest` on the Ollama host.
+
+Text stored by earlier Carta versions may already contain such repetitions. `carta doctor` counts the affected pages and `carta audit` lists them; both only read. To redo just those pages:
+
+```bash
+carta embed --visual --redo-repeated
+```
+
+A page's old text is replaced only once its new text has been stored, and its ColPali page vector is kept. The check looks for one phrase, cell or page repeated back to back over at least 600 characters; it does not catch repetitions that count upwards ("Row 1", "Row 2", ...).
+
 **Deep scan on demand.** When search keeps missing a document whose answer sits in its line art
 or fine print, flag it:
 

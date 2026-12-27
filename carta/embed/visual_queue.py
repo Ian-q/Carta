@@ -17,12 +17,19 @@ VISUAL_TEXT_CHUNKS_KEY = "visual_text_chunks"
 # {page: [{"model", "image_index", "error"}]} — image descriptions / OCR calls that
 # failed while the page was drained (#148). The page is still marked done (its
 # other output was stored); `carta embed --visual --retry-failed` re-queues it.
+# An entry with "degraded": <reason> is a call whose text was stored although it
+# never finished properly (#229, carta/vision/stream_guard.py).
 VISUAL_FAILED_KEY = "visual_failed"
 
 # [page] — done pages that got OCR text but no ColPali page vector, because ColPali
 # was off or not installed (#226). A later drain with ColPali on adds the vectors
 # without redoing the OCR. Only entries also in visual_done count.
 VISUAL_TEXT_ONLY_KEY = "visual_text_only"
+
+# [page] — pages re-queued because their stored OCR text repeats itself (#229).
+# Until the replacement is stored, their old text stays. Cleared by anything that
+# re-queues the page for another reason (re-embed, `carta flag`, `--repair`).
+VISUAL_REDO_KEY = "visual_redo"
 
 
 def text_only_pages(sidecar: dict) -> list[int]:
@@ -75,6 +82,20 @@ def requeue_failed_pages(sidecar: dict) -> list[int]:
     ]
     add_pending_pages(sidecar, failed)
     return failed
+
+
+def requeue_for_redo(sidecar: dict, pages: list[int]) -> list[int]:
+    """Re-queue done ``pages`` and mark them visual_redo (#229). Returns those moved.
+
+    A page that is not done is left alone: it is already queued, or not tracked.
+    """
+    done = set(sidecar.get(VISUAL_DONE_KEY, []) or [])
+    moved = sorted(set(pages) & done)
+    if moved:
+        sidecar[VISUAL_DONE_KEY] = sorted(done - set(moved))
+        add_pending_pages(sidecar, moved)
+        sidecar[VISUAL_REDO_KEY] = sorted(set(sidecar.get(VISUAL_REDO_KEY) or []) | set(moved))
+    return moved
 
 
 def queue_summary(sidecars: list[dict]) -> dict:

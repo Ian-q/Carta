@@ -28,8 +28,9 @@ from carta.embed.sidecar_updates import _update_sidecar
 from carta.embed.sidecar_walk import iter_sidecar_files
 from carta.embed.status import StatusWriter
 from carta.embed.visual_queue import (
-    move_to_done, requeue_failed_pages, set_text_only, text_only_pages, VISUAL_PENDING_KEY, VISUAL_DONE_KEY,
-    VISUAL_TEXT_CHUNKS_KEY, VISUAL_FAILED_KEY, VISUAL_TEXT_ONLY_KEY,
+    move_to_done, requeue_failed_pages, requeue_for_redo, set_text_only, text_only_pages, VISUAL_PENDING_KEY, VISUAL_DONE_KEY,
+    VISUAL_TEXT_CHUNKS_KEY, VISUAL_FAILED_KEY, VISUAL_REDO_KEY,
+    VISUAL_TEXT_ONLY_KEY,
 )
 from carta.qdrant import make_client
 
@@ -90,6 +91,7 @@ def _visual_embed_one_page(
     verbose: bool = False,
     deep: bool = False,
     watch: Optional["_PageWatch"] = None,
+    redo: bool = False,
 ) -> bool:
     """OCR text + ColPali for a single 1-indexed page. Raise on failure.
 
@@ -118,6 +120,10 @@ def _visual_embed_one_page(
     step), and once its cancel event is set the page stops before its next
     write or model step, raising ``_PageCancelled``, so an abandoned page never
     runs alongside the next one.
+
+    ``redo`` (#229): the page is redone because its stored text repeats itself.
+    That text stays unless a replacement is stored: a failed model call raises
+    (the page stays pending), and a redo without any text only records that.
 
     Returns ``{"text_chunks": n, "failed_descriptions": [...]}`` (#147, #148):
     ``text_chunks`` is the number of OCR/vision text points this page now has in
@@ -170,6 +176,17 @@ def _visual_embed_one_page(
     if watch is not None:
         watch.check()  # timed out during OCR: write nothing for this page
         watch.beat()
+
+    if redo:
+        broken = [f for f in failed_descriptions if not f.get("degraded")]
+        if broken:
+            raise RuntimeError(f"redo incomplete ({len(broken)} model call(s) failed: "
+                               f"{broken[0].get('error')}); its stored text is kept")
+        if not any((c.get("text") or "").strip() for c in chunks):
+            chunks = []
+            failed_descriptions = failed_descriptions or [{
+                "model": "", "image_index": 0, "degraded": "no_text",
+                "error": "the redo found no text; the old repeated text is kept"}]
 
     text_coll = collection_for_doc_type(cfg, "image_description")
     text_chunks: Optional[int] = None
@@ -540,7 +557,7 @@ def _has_visual_collection(client, cfg: dict) -> bool:
 def _discover_missing_vectors(repo_root: Path, cfg: dict) -> list[tuple]:
     """[(sidecar_path, sidecar, [page])] for done pages still without a vector (#226)."""
     out = []
-    for sc_path, sc in iter_canonical_sidecars(repo_root):
+    for sc_path, sc in iter_canonical_sidecars(repo_root, cfg):
         rel = sc.get("current_path") or ""
         pages = text_only_pages(sc)
         if pages and (repo_root / rel).is_file() and _in_colpali_scope(cfg, rel):
@@ -554,6 +571,7 @@ def run_visual_embed(
     verbose: bool = False,
     progress=None,
     retry_failed: bool = False,
+    redo_repeated: bool = False,
 ) -> dict:
     """Drain the visual_pending queue: OCR text + ColPali per page, one at a time.
 
@@ -572,6 +590,9 @@ def run_visual_embed(
         progress: Optional Progress UI object (unused; reserved for future TUI).
         retry_failed: Re-queue every page whose sidecar records failed image
             descriptions (``visual_failed``, #148) before draining.
+        redo_repeated: Re-queue every page whose stored OCR text is a runaway
+            repetition (#229) before draining. Nothing is deleted for matching:
+            a page's old text goes only once its replacement is stored.
 
     Each drained page also writes its OCR text-chunk count to the sidecar's
     ``visual_text_chunks`` map (#147) and its failed model calls, if any, to
@@ -580,7 +601,8 @@ def run_visual_embed(
     Returns:
         Summary dict: ``{"pages_embedded": int, "pages_failed": int, "files": int,
         "descriptions_failed": int, "pages_with_failed_descriptions": int,
-        "pages_requeued": int, "files_missing": [rel], "pages_timed_out":
+        "pages_requeued": int, "pages_degraded": int (text kept from a call that
+        did not finish, #229), "files_missing": [rel], "pages_timed_out":
         ["rel:page"]}``, plus ``"stopped_early": reason`` when a timed-out
         page did not stop in time and the drain ended early. ``descriptions_failed`` counts failed model
         calls on pages that were otherwise stored (so still marked done).
@@ -593,13 +615,16 @@ def run_visual_embed(
     """
     summary: dict = {"pages_embedded": 0, "pages_failed": 0, "files": 0,
                      "descriptions_failed": 0, "pages_with_failed_descriptions": 0,
-                     "pages_requeued": 0, "files_missing": [], "pages_timed_out": [], "vectors_added": 0}
+                     "pages_requeued": 0, "files_missing": [], "pages_timed_out": [], "vectors_added": 0,
+                     "pages_degraded": 0}
 
     colpali = summary["colpali"] = _colpali_mode(cfg)
 
     client = make_client(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
     if retry_failed:
         summary["pages_requeued"] = _requeue_failed_descriptions(repo_root, cfg, verbose=verbose)
+    if redo_repeated:
+        summary["pages_requeued"] += _requeue_repeated_ocr(client, cfg, repo_root)
     queued = _skip_missing_sources(repo_root, _discover_visual_pending(repo_root), summary, cfg)
     # colpali_scoped_paths is NOT applied here: the drain OCRs every queued file
     # regardless of scope — only the ColPali embed step inside
@@ -666,12 +691,19 @@ def run_visual_embed(
                 idx += 1
                 status.file_start(idx, f"page {page} of {rel_path}")
                 watch = _PageWatch()
+                redo = page in (sc.get(VISUAL_REDO_KEY) or [])
+                # A redo replaces text only: the page image has not changed, so its
+                # ColPali vector stands unless it never had one.
+                has_vector = redo and page not in (sc.get(VISUAL_TEXT_ONLY_KEY) or [])
+                page_kwargs = {"deep": deep, "watch": watch}
+                if redo:
+                    page_kwargs.update(redo=True, deep=deep or sc.get("deep_scan") == "done")
                 try:
                     result = _run_page_with_timeout(
                         functools.partial(
                             _visual_embed_one_page,
-                            sc, page, cfg, client, repo_root, router, embedder,
-                            verbose, deep=deep, watch=watch),
+                            sc, page, cfg, client, repo_root, router,
+                            None if has_vector else embedder, verbose, **page_kwargs),
                         page_timeout_s, watch=watch, grace_s=cancel_grace_s,
                     )
                     move_to_done(sc, page)
@@ -692,14 +724,19 @@ def run_visual_embed(
                     prior_failed = dict(sc.get(VISUAL_FAILED_KEY) or {})
                     if failed_calls:
                         prior_failed[page] = failed_calls
-                        summary["descriptions_failed"] += len(failed_calls)
-                        summary["pages_with_failed_descriptions"] += 1
+                        n_failed = sum(1 for f in failed_calls if not f.get("degraded"))
+                        summary["descriptions_failed"] += n_failed
+                        summary["pages_with_failed_descriptions"] += bool(n_failed)
+                        summary["pages_degraded"] += n_failed < len(failed_calls)
                     else:
                         prior_failed.pop(page, None)
                     if failed_calls or VISUAL_FAILED_KEY in sc:
                         sc[VISUAL_FAILED_KEY] = dict(sorted(prior_failed.items()))
                         updates[VISUAL_FAILED_KEY] = sc[VISUAL_FAILED_KEY]
-                    if set_text_only(sc, page, embedder is None):
+                    if redo:
+                        sc[VISUAL_REDO_KEY] = [p for p in sc[VISUAL_REDO_KEY] if p != page]
+                        updates[VISUAL_REDO_KEY] = sc[VISUAL_REDO_KEY]
+                    if not has_vector and set_text_only(sc, page, embedder is None):
                         updates[VISUAL_TEXT_ONLY_KEY] = sc[VISUAL_TEXT_ONLY_KEY]
                     _update_sidecar(sc_path, updates)
                     summary["pages_embedded"] += 1
@@ -782,6 +819,26 @@ def _drain_text_counts(sc: dict, client, cfg: dict, rel_path: str) -> Optional[d
         )
         return None
     return counts if isinstance(counts, dict) else None
+
+
+def _requeue_repeated_ocr(client, cfg: dict, repo_root: Path) -> int:
+    """Re-queue the done pages whose stored OCR text repeats itself (#229)."""
+    from carta.embed.integrity import find_repeated_ocr_pages
+    found = find_repeated_ocr_pages(client, cfg)
+    total = files = 0
+    for sc_path, sc in iter_canonical_sidecars(repo_root, cfg):
+        rel = sc.get("current_path") or ""
+        if rel not in found or not (repo_root / rel).is_file():
+            continue
+        moved = requeue_for_redo(sc, found[rel])
+        if moved:
+            _update_sidecar(sc_path, {k: sc[k] for k in (
+                VISUAL_PENDING_KEY, VISUAL_DONE_KEY, VISUAL_REDO_KEY)})
+            total += len(moved)
+            files += 1
+    print(f"  visual: re-queued {total} page(s) in {files} file(s) whose stored OCR text "
+          f"repeats itself; each keeps its old text until the new text is stored", flush=True)
+    return total
 
 
 def _requeue_failed_descriptions(repo_root: Path, cfg: Optional[dict] = None,
