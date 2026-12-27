@@ -1,14 +1,16 @@
 """When a project was last embedded, and whether it is time to do it again (#194).
 
-``run_embed`` stamps every completed run here, so three things can ask how old the
+``run_embed`` stamps every completed full run here, so three things can ask how old the
 index is: ``carta embed --if-due`` (for launchd, systemd or cron), ``carta status``
 and the SessionStart brief. A scheduled check that finds nothing to embed counts as
 a run: the index was confirmed current.
 
 The stamp is machine-level state, one small file per checkout under
 ``<carta home>/embed-runs/``: when *this machine* last embedded a checkout does not
-belong in the repository. Projects embedded before stamps existed fall back to
-``.carta/embed-status.json``.
+belong in the repository. Only a stamp makes a run "not due". ``.carta/embed-status.json``
+is not evidence of one: visual drains, imports, changed-only runs and runs in which
+every file timed out write the same "done". A project with no stamp yet shows the
+age of its newest embedded document instead.
 
 Stdlib only at import time: ``--if-due`` answers "not yet" without loading the
 embed pipeline.
@@ -18,11 +20,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 from pathlib import Path
 
 DEFAULT_INTERVAL_HOURS = 20
 DEFAULT_STALE_DAYS = 14
+
+_INDEXED_AT = re.compile(r"""^indexed_at:\s*['"]?([^'"\n]+)""", re.M)
 
 
 def _number(cfg: dict | None, key: str, default: float) -> float:
@@ -65,21 +70,31 @@ def record_run(repo_root: Path | str, *, now: float | None = None) -> None:
 
 
 def last_run(repo_root: Path | str, *, now: float | None = None) -> float | None:
-    """When this checkout was last embedded from this machine, or ``None``."""
+    """When this checkout last completed a full embed on this machine (its stamp),
+    or ``None``."""
     now = time.time() if now is None else now
-    found = []
     try:
-        found.append(json.loads(stamp_path(repo_root).read_text())["at"])
+        return _as_time(json.loads(stamp_path(repo_root).read_text())["at"], now)
     except (OSError, ValueError, KeyError, TypeError):
-        pass
-    try:
-        st = json.loads((Path(repo_root) / ".carta" / "embed-status.json").read_text())
-        if st.get("phase") == "done" and not st.get("errors"):
-            found.append(st.get("finished_at"))
-    except (OSError, ValueError, AttributeError):
-        pass
-    times = [t for t in (_as_time(v, now) for v in found) if t is not None]
-    return max(times, default=None)
+        return None
+
+
+def newest_indexed_at(repo_root: Path | str, *, now: float | None = None) -> float | None:
+    """When the newest embedded document was embedded, from the sidecars. A line scan,
+    not a YAML parse: the SessionStart brief may call it."""
+    from carta.embed.sidecar_walk import iter_sidecar_files
+    from carta.embed.staleness import _parse_ts
+    now = time.time() if now is None else now
+    newest = None
+    for path in iter_sidecar_files(Path(repo_root)):
+        try:
+            m = _INDEXED_AT.search(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        t = _as_time(_parse_ts(m.group(1).strip()), now) if m else None
+        if t is not None and (newest is None or t > newest):
+            newest = t
+    return newest
 
 
 def completed(summary: dict) -> bool:
@@ -116,15 +131,15 @@ def has_work(repo_root: Path, cfg: dict) -> bool:
                                         excluded_paths=cfg.get("excluded_paths", [])))
 
 
-def index_age(repo_root: Path | str, cfg: dict | None = None, *, now: float | None = None,
-              fallback: float | None = None) -> dict | None:
-    """``{"last_embed_at", "age_s", "threshold_days", "old"}``, or ``None`` when the
-    project was never embedded or does not embed docs.
+def index_age(repo_root: Path | str, cfg: dict | None = None, *,
+              now: float | None = None) -> dict | None:
+    """``{"last_embed_at", "age_s", "threshold_days", "old", "this_machine"}``, or
+    ``None`` when the project was never embedded or does not embed docs.
 
     A linked worktree shares its main checkout's collections, so the newer of the two
     counts. ``cfg`` may be the merged config or the raw YAML (default: read it).
-    ``fallback`` is used when nothing recorded a run (``carta status`` passes the
-    newest sidecar ``indexed_at``).
+    With no run recorded, the newest sidecar ``indexed_at`` is used and
+    ``this_machine`` is false: committed or imported sidecars may come from another one.
     """
     now = time.time() if now is None else now
     if cfg is None:
@@ -142,25 +157,31 @@ def index_age(repo_root: Path | str, cfg: dict | None = None, *, now: float | No
     def old(t: float | None) -> bool:
         return t is None or (days > 0 and now - t > days * 86400)
 
+    roots = [repo_root]
     last = last_run(repo_root, now=now)
     if old(last):                       # only then is the git call worth it
         from carta.sessions.project import main_checkout
         main = main_checkout(repo_root)
         if os.path.realpath(main) != os.path.realpath(repo_root):
+            roots.append(main)
             last = max((t for t in (last, last_run(main, now=now)) if t is not None),
                        default=None)
-    if last is None:
-        last = _as_time(fallback, now)
+    stamped = last is not None
+    if not stamped:
+        last = max((t for t in (newest_indexed_at(r, now=now) for r in roots)
+                    if t is not None), default=None)
     if last is None:
         return None
     return {"last_embed_at": last, "age_s": now - last, "threshold_days": days,
-            "old": old(last)}
+            "old": old(last), "this_machine": stamped}
 
 
 def age_text(age: dict) -> str:
-    """``last embed 93 days ago (threshold 14)``."""
+    """``last embed 93 days ago on this machine (threshold 14)``. Stamps are per
+    machine, so another one may have embedded into a shared Qdrant since."""
     n = int(age["age_s"] // 86400)
     return (f"last embed {n} day{'s' if n != 1 else ''} ago "
+            f"{'on this machine ' if age.get('this_machine') else ''}"
             f"(threshold {age['threshold_days']:g})")
 
 

@@ -109,7 +109,7 @@ def _line(head: dict, payload: dict, width: int, show_worktree: bool) -> str:
 
 def _index_note(cfg: dict, repo_root: Path | None) -> list[str]:
     """One line when the docs index is older than ``embed.index_stale_days`` (#194),
-    from this machine's own run stamps; else nothing."""
+    from this machine's run stamps or, with none, the sidecars; else nothing."""
     if repo_root is None:
         return []
     try:
@@ -176,9 +176,10 @@ def build_brief(cfg: dict, cwd: str | Path, *, repo_root: Path | None = None,
     if rest:
         sections.append((f"Elsewhere in {repo}:" if mine else f"Recent in {repo}:", rest, True))
 
-    # Fit the cap: one title line (and the index note), then each section's header and entries. Each step
-    # trims the longer section (the repo one on a tie), so both stay visible while
-    # there is room and this worktree's section is the last to go.
+    # Fit the cap: one title line (and the index note), then each section's header
+    # and entries. Each step trims the longer section (the repo one on a tie), so
+    # both stay visible while there is room and this worktree's section is the last
+    # to go.
     budget = max_lines - 1 - len(stale_note)
     sizes = [len(items) for _, items, _ in sections]
 

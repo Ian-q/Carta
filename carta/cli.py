@@ -135,6 +135,11 @@ def _cmd_embed_if_due(args):
         sys.exit(1)
     if args.timeout is not None:
         cfg["embed"]["file_timeout_s"] = args.timeout
+    try:  # as `carta embed` does, so `carta status` lists a scheduler-only project
+        from carta.registry import register_project
+        register_project(cfg_path.parent.parent, cfg["project_name"], cfg.get("qdrant_url"))
+    except Exception:
+        pass
     sys.exit(run_if_due(cfg_path.parent.parent, cfg, cfg_path.parent / "embed.lock"))
 
 

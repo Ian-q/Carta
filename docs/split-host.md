@@ -136,9 +136,10 @@ connection at once. Set `connect_timeout_s: 0` to turn the probe off.
 
 After a failed probe, the hook remembers that origin for `proactive_recall.down_cache_s` (default 60
 seconds, at most 300, `0` = off) and skips recall at once, so only about one prompt a minute pays
-for the probe. The memory is shared by every project on the machine. It clears as soon as the
-backend answers a later probe or another Carta command such as `carta search` or `carta doctor`, so
-after reconnecting a VPN either of those brings recall back immediately.
+for the probe. The memory is shared by every project on the machine, except that a project
+with a longer `connect_timeout_s` than the probe that failed still probes for itself. It clears as
+soon as the backend answers a later probe or another Carta command such as `carta search` or
+`carta doctor`, so after reconnecting a VPN either of those brings recall back immediately.
 
 The whole hook also has a hard ceiling. By default it is the sum of its budgets (connect, search,
 judge, plus 4 s to shorten prompts over 500 characters) plus 1 s. Set

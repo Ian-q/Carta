@@ -70,6 +70,30 @@ def test_second_prompt_skips_the_probe(cfg, probes):
     assert not second.inject and second.search_error
 
 
+def test_a_short_timeout_in_one_project_does_not_silence_another(cfg, monkeypatch):
+    """The backend is healthy and takes 80 ms to connect."""
+    probed = []
+
+    def fake(endpoints, timeout_s, **kw):
+        probed.append(timeout_s)
+        return [Unreachable("Qdrant", REMOTE_Q, "timed out")] if timeout_s < 0.08 else []
+
+    monkeypatch.setattr("carta.hook.reach.probe", fake)
+    monkeypatch.setattr(hook_mod, "run_search", lambda *a, **k: [])
+    hasty = {**cfg, "proactive_recall": {**cfg["proactive_recall"], "connect_timeout_s": 0.001}}
+    assert hook_mod.decide("hello", hasty).backends_down
+    assert hook_mod.decide("hello", hasty).backends_down and probed == [0.001]   # its own entry
+    assert not hook_mod.decide("hello", cfg).backends_down                       # default 1 s
+    assert not down_cache.cache_path().exists()                                  # it answered
+
+
+def test_a_longer_probe_covers_a_shorter_one():
+    down_cache.record("qdrant", REMOTE_Q, "down", 1.0)
+    assert down_cache.recent("qdrant", REMOTE_Q, 60, 0.05)
+    assert down_cache.recent("qdrant", REMOTE_Q, 60, 1.0)
+    assert down_cache.recent("qdrant", REMOTE_Q, 60, 3.0) is None
+
+
 def test_entry_expires_and_a_success_clears_it(cfg, probes):
     hook_mod.decide("hello", cfg)
     old = json.loads(down_cache.cache_path().read_text())
@@ -98,10 +122,10 @@ def test_zero_turns_it_off_and_repo_config_cannot_make_it_long(cfg, probes):
 
 
 def test_keyed_by_origin():
-    down_cache.record("qdrant", "http://gpu-box.example", "down")
-    assert down_cache.recent("qdrant", REMOTE_Q + "/", 60)           # same port by default
-    assert down_cache.recent("ollama", "http://gpu-box.example", 60) is None
-    assert down_cache.recent("qdrant", "http://other.example:6333", 60) is None
+    down_cache.record("qdrant", "http://gpu-box.example", "down", 1)
+    assert down_cache.recent("qdrant", REMOTE_Q + "/", 60, 1)           # same port by default
+    assert down_cache.recent("ollama", "http://gpu-box.example", 60, 1) is None
+    assert down_cache.recent("qdrant", "http://other.example:6333", 60, 1) is None
 
 
 @pytest.mark.parametrize("content", ["", "[]", '{"origins": 3}', '{"origins": {"x": {"at": "y"}}}'])
@@ -113,17 +137,17 @@ def test_corrupt_cache_means_nothing_known(cfg, probes, content):
 
 
 def test_future_timestamp_is_ignored():
-    down_cache.record("qdrant", REMOTE_Q, "down", now=time.time() + 1000)
-    assert down_cache.recent("qdrant", REMOTE_Q, 60) is None
+    down_cache.record("qdrant", REMOTE_Q, "down", 1, now=time.time() + 1000)
+    assert down_cache.recent("qdrant", REMOTE_Q, 60, 1) is None
 
 
 def test_any_answer_from_the_origin_clears_it(monkeypatch):
     import requests
     from carta import backend
-    down_cache.record("ollama", "http://gpu-box.example:11434", "down")
+    down_cache.record("ollama", "http://gpu-box.example:11434", "down", 1)
     monkeypatch.setattr(requests, "get", lambda *a, **k: object())
     backend.ollama("get", "http://gpu-box.example:11434", "/api/tags")
-    assert down_cache.recent("ollama", "http://gpu-box.example:11434", 60) is None
+    assert down_cache.recent("ollama", "http://gpu-box.example:11434", 60, 1) is None
 
 
 def test_probe_uses_qdrants_default_port(monkeypatch):

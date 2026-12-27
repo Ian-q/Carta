@@ -23,6 +23,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -58,6 +59,12 @@ class Credential:
     def sendable(self) -> bool:
         """False for a non-loopback plain-http origin nobody opted in to."""
         return self.allow_http or _is_private_channel(self.origin)
+
+    def redact(self, body: bytes) -> bytes:
+        """``body`` without the key, also where JSON escaped it (``\\"``, ``\\/``,
+        ``\\u003c``)."""
+        pattern = "".join(rf"(?:\\u00(?i:{ord(ch):02x})|\\?{re.escape(ch)})" for ch in self.key)
+        return re.sub(pattern.encode(), b"[redacted]", body)
 
 
 def credentials_path() -> Path:

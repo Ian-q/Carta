@@ -15,14 +15,12 @@ cheap for light callers such as the status line.
 """
 
 
-def _scrubber(key: str):
+def _scrubber(cred):
     """An httpx response hook: an error body that echoes the key is redacted, since
     qdrant-client puts error bodies in its exception messages."""
-    raw = key.encode()
-
     def hook(response):
-        if response.status_code >= 300 and raw in response.read():
-            response._content = response.content.replace(raw, b"[redacted]")
+        if response.status_code >= 300:
+            response._content = cred.redact(response.read())
     return hook
 
 
@@ -43,7 +41,7 @@ def client_kwargs(*, url: str | None, timeout: float) -> dict:
         # The version probe is one more request carrying the key, and it would skip
         # the settings here.
         check_compatibility=False,
-        event_hooks={"response": [_scrubber(cred.key)]},
+        event_hooks={"response": [_scrubber(cred)]},
     )
     if cred.origin.startswith("http://"):
         kwargs["trust_env"] = False     # no proxy: it would see the key in the clear

@@ -122,9 +122,13 @@ cron mails whatever a job prints, so with a working mail setup you hear only abo
 `carta status` shows the last run and flags an index past the threshold:
 
 ```
-  age     last embed 93 days ago (threshold 14) — run carta embed, or schedule carta embed --if-due
+  age     last embed 93 days ago on this machine (threshold 14) — run carta embed, or schedule carta embed --if-due
 ```
 
 The time of the last run is kept per checkout under `~/.carta/embed-runs/` (`$CARTA_HOME`), outside
-the repository. Git worktrees also count their main checkout's runs. With session memory on and
-approved, the SessionStart brief carries the same warning as one line, inside its 15-line limit.
+the repository. Only a full `carta embed` counts: `--visual`, a single file or an import does not.
+If another machine embeds the project into a shared Qdrant, this one does not know, so its flag can
+be wrong; set `embed.index_stale_days: 0` there. A project with no recorded run yet shows the age of
+its newest embedded document instead. Git worktrees also count their main checkout's runs. With
+session memory on and approved, the SessionStart brief carries the same warning as one line, inside
+its 15-line limit.

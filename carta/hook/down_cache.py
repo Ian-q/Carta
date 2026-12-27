@@ -9,8 +9,11 @@ that window skip recall at once.
 One machine-local file, ``<carta home>/backend-down.json``, keyed by origin, so
 projects that share a backend share the memory. Only failed connects are recorded,
 never slow answers. Any answer from the origin clears it: a later probe, or any
-other Carta command that reaches it. Everything here is best-effort: an unreadable
-or unwritable file means "nothing known", and the hook probes as before.
+other Carta command that reaches it. Each entry keeps the connect timeout that
+failed, and a project that allows more time than that ignores it: the timeout comes
+from repo config, so one project's tiny budget must not turn recall off in another.
+Everything here is best-effort: an unreadable or unwritable file means "nothing
+known", and the hook probes as before.
 """
 from __future__ import annotations
 
@@ -77,14 +80,18 @@ def _save(entries: dict) -> None:
                 pass
 
 
-def recent(service: str, url, ttl: float, *, now: float | None = None) -> str | None:
+def recent(service: str, url, ttl: float, timeout_s: float, *,
+           now: float | None = None) -> str | None:
     """Why ``url`` is known to be down, when that was learned under ``ttl`` seconds
-    ago; else ``None``."""
+    ago by a probe that waited at least ``timeout_s``; else ``None``."""
     if ttl <= 0 or not cache_path().exists():
         return None
     key = _key(service, url)
     entry = _load().get(key) if key else None
     if entry is None:
+        return None
+    waited = entry.get("timeout_s")
+    if not isinstance(waited, (int, float)) or not waited >= timeout_s:
         return None
     age = (time.time() if now is None else now) - entry["at"]
     if not 0 <= age < ttl:              # expired, or the clock moved back
@@ -92,14 +99,16 @@ def recent(service: str, url, ttl: float, *, now: float | None = None) -> str | 
     return f"{entry.get('reason') or 'no answer'}, {age:.0f}s ago; next try in {ttl - age:.0f}s"
 
 
-def record(service: str, url, reason: str, *, now: float | None = None) -> None:
-    """Remember that ``url`` did not answer."""
+def record(service: str, url, reason: str, timeout_s: float, *,
+           now: float | None = None) -> None:
+    """Remember that ``url`` did not answer a probe that allowed ``timeout_s``."""
     key = _key(service, url)
     if key is None:
         return
     now = time.time() if now is None else now
     entries = {k: v for k, v in _load().items() if 0 <= now - v["at"] < MAX_TTL_S}
-    entries[key] = {"at": now, "reason": str(reason)[:200]}
+    entries[key] = {"at": now, "reason": str(reason)[:200],
+                    "timeout_s": timeout_s}
     _save(entries)
 
 

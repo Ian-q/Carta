@@ -16,8 +16,6 @@ import requests
 from carta import auth
 from carta.sessions.consent import OLLAMA, QDRANT
 
-REDACTED = b"[redacted]"
-
 
 class _KeyAuth(requests.auth.AuthBase):
     """Sets the header as an ``auth`` hook: ``requests`` replaces a plain
@@ -47,8 +45,8 @@ def request(service: str, method: str, base_url: str, path: str, **kwargs):
         if cred.origin.startswith("http://"):
             kwargs["proxies"] = {"http": None, "all": None}
         resp = send(f"{cred.origin}{path}", **kwargs)
-        if resp.status_code >= 300 and cred.key.encode() in resp.content:
-            resp._content = resp.content.replace(cred.key.encode(), REDACTED)
+        if resp.status_code >= 300:
+            resp._content = cred.redact(resp.content)
     from carta.hook import down_cache
     down_cache.clear(service, base)     # it answered
     return resp

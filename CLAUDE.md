@@ -302,9 +302,9 @@ agent drafts → human approves → `carta claude-md record`); metadata lives ou
 `.carta/sidecars/CLAUDE.md.sync.yaml`.
 
 A remote backend that fails the hook's connect probe is remembered for
-`proactive_recall.down_cache_s` (60; max 300) in `<carta home>/backend-down.json`, keyed by origin,
-so later prompts skip recall without probing; any answer from it clears the entry
-(`carta/hook/down_cache.py`).
+`proactive_recall.down_cache_s` (60; max 300) in `<carta home>/backend-down.json`, keyed by origin
+with the timeout that failed (a project allowing more time ignores it), so later prompts skip
+recall without probing; any answer from it clears the entry (`carta/hook/down_cache.py`).
 
 ### Requests to Qdrant and Ollama
 

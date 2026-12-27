@@ -1,4 +1,5 @@
 """`carta embed --if-due` and the index-age flag (#194)."""
+import json
 import os
 import subprocess
 import sys
@@ -62,9 +63,11 @@ def test_due_with_a_new_doc_runs_quietly(repo, monkeypatch, capsys):
 
 
 def test_nothing_changed_stamps_and_contacts_nothing(repo, monkeypatch):
+    from carta.registry import load_registry
     code, m = _if_due(monkeypatch)
     assert code == 0 and not m.called
     assert not schedule.is_due(repo, {})
+    assert "demo" in json.dumps(load_registry())             # so `carta status` lists it
 
 
 def test_changed_doc_is_work(repo):
@@ -113,10 +116,61 @@ def test_run_embed_stamps_a_real_run(repo, minimal_cfg):
     from carta.embed import orchestrator
     with patch.object(orchestrator, "make_client", return_value=MagicMock()), \
          patch.object(orchestrator, "ensure_collection"):
-        orchestrator.run_embed(repo, minimal_cfg, stale_only=True)
-        assert not schedule.stamp_path(repo).exists()
         orchestrator.run_embed(repo, minimal_cfg)
-    assert schedule.stamp_path(repo).exists()
+    assert schedule.stamp_path(repo).exists() and not schedule.is_due(repo, minimal_cfg)
+
+
+def _pending_doc(repo, cfg):
+    from carta.embed.induct import generate_sidecar_stub, write_sidecar
+    doc = repo / "docs" / "a.md"
+    doc.write_text("# A\n\nSome text.\n")
+    write_sidecar(doc, generate_sidecar_stub(doc, repo, cfg), repo)
+
+
+def _still_due(repo, cfg):
+    """The run wrote a clean "done" status, yet the scheduled embed must still run."""
+    st = json.loads((repo / ".carta" / "embed-status.json").read_text())
+    assert st["phase"] == "done" and not st["errors"]
+    assert schedule.last_run(repo) is None
+    assert schedule.is_due(repo, cfg) and schedule.has_work(repo, cfg)
+
+
+def test_stale_only_run_leaves_it_due(repo, minimal_cfg):
+    from carta.embed import orchestrator
+    _pending_doc(repo, minimal_cfg)
+    with patch.object(orchestrator, "make_client", return_value=MagicMock()), \
+         patch.object(orchestrator, "ensure_collection"):
+        orchestrator.run_embed(repo, minimal_cfg, stale_only=True)
+    _still_due(repo, minimal_cfg)
+
+
+def test_all_timed_out_leaves_it_due(repo, minimal_cfg):
+    from carta.embed import orchestrator
+    _pending_doc(repo, minimal_cfg)
+    minimal_cfg["embed"]["file_timeout_s"] = 0.01
+
+    def slow(*a, **k):
+        time.sleep(0.2)
+    with patch.object(orchestrator, "make_client", return_value=MagicMock()), \
+         patch.object(orchestrator, "ensure_collection"), \
+         patch.object(orchestrator, "_embed_worker", slow):
+        assert orchestrator.run_embed(repo, minimal_cfg)["timed_out"] == ["a.md"]
+    _still_due(repo, minimal_cfg)
+
+
+def test_visual_drain_leaves_it_due_and_flagged(repo, minimal_cfg):
+    from carta.embed import visual_drain
+    _pending_doc(repo, minimal_cfg)
+    old = repo / ".carta" / "sidecars" / "docs" / "old.md.embed-meta.yaml"
+    old.write_text("status: embedded\nindexed_at: '2020-01-01T00:00:00+00:00'\n")
+    with patch.object(visual_drain, "make_client", return_value=MagicMock()), \
+         patch("carta.embed.colpali.is_colpali_available", return_value=True), \
+         patch("carta.vision.router.SmartRouter"), \
+         patch("carta.embed.colpali.ColPaliEmbedder"):
+        visual_drain.run_visual_embed(repo, minimal_cfg)
+    _still_due(repo, minimal_cfg)
+    age = schedule.index_age(repo)
+    assert age["old"] and "on this machine" not in schedule.age_text(age)
 
 
 def test_unreachable_qdrant_does_not_stamp(repo, minimal_cfg):
@@ -157,7 +211,7 @@ def test_linked_worktree_uses_the_main_checkouts_run(repo, tmp_path):
     wt = tmp_path / "wt"
     git("worktree", "add", "-q", str(wt))
     schedule.record_run(repo)
-    assert not schedule.index_age(wt, fallback=time.time() - 90 * DAY)["old"]
+    assert not schedule.index_age(wt)["old"]
 
 
 def test_status_flags_an_old_index(repo):

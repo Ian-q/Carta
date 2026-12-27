@@ -182,6 +182,19 @@ def test_echoed_key_is_scrubbed_from_errors(server):
         assert "[redacted]" in str(e.value) and KEY not in str(e.value) + repr(e.value)
 
 
+@pytest.mark.parametrize("escape", [json.dumps, lambda s: json.dumps(s).replace("/", "\\/"),
+                                    lambda s: json.dumps(s).replace("<", "\\u003C")])
+def test_json_escaped_echo_is_scrubbed(server, escape):
+    key = 'ab"c\\d/e<f.g'
+    server.reply = (401, {}, f'{{"error": {escape("bad key " + key)}, "n": "keep"}}'.encode())
+    auth.save(QDRANT, server.url, key)
+    body = backend.qdrant("get", server.url, "/collections").text
+    assert json.loads(body) == {"error": "bad key [redacted]", "n": "keep"}
+    with pytest.raises(Exception) as e:
+        make_client(url=server.url, timeout=5).get_collections()
+    assert "[redacted]" in str(e.value) and "e<f" not in str(e.value)
+
+
 def test_client_builders_outside_the_factory_attach_the_key(server, minimal_cfg):
     from carta.sessions.brief import build_brief
     auth.save(QDRANT, server.url, KEY)
@@ -255,3 +268,22 @@ def test_doctor_reports_the_key_state_without_the_key(server, minimal_cfg):
     items = {i.name: i for i in check_endpoints(cfg)}
     assert items["endpoint_ollama_query_auth"].status == "fail"
     assert "none is saved" in items["endpoint_ollama_query_auth"].message
+
+
+@pytest.mark.parametrize("code", [307, 404, 503])
+def test_doctor_does_not_call_a_key_accepted_unless_the_server_said_so(server, code):
+    from carta.hook.health import _auth_items
+    auth.save(QDRANT, server.url, KEY)
+    server.reply = (code, {}, b"")
+    [item] = _auth_items("x", QDRANT, server.url, "/collections")
+    assert item.status == "warn" and str(code) in item.message
+
+
+def test_doctor_suggests_only_a_canonical_origin_from_repo_config(server):
+    from carta.hook.health import _auth_items
+    server.reply = (401, {}, b"")
+    [item] = _auth_items("x", QDRANT, server.url + "/", "/collections")
+    assert item.suggestion.endswith(f"carta auth set qdrant --url {server.url}")
+    assert "this repo's config" in item.suggestion
+    [item] = _auth_items("x", QDRANT, server.url + "/a;touch x", "/collections")
+    assert item.status == "fail" and "auth set" not in item.suggestion

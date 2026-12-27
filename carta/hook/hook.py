@@ -353,7 +353,7 @@ def decide(prompt: str, cfg: dict, *, use_down_cache: bool = True) -> Decision:
         down = []
         if use_down_cache:
             for name, (service, url) in remotes.items():
-                why = down_cache.recent(service, url, ttl)
+                why = down_cache.recent(service, url, ttl, connect_timeout_s)
                 if why:
                     down.append(Unreachable(name, url, why))
         if not down:
@@ -364,7 +364,7 @@ def decide(prompt: str, cfg: dict, *, use_down_cache: bool = True) -> Decision:
                 if name not in failed:
                     down_cache.clear(service, url)
                 elif ttl > 0:
-                    down_cache.record(service, url, failed[name])
+                    down_cache.record(service, url, failed[name], connect_timeout_s)
         d.timings_ms["connect"] = int((time.monotonic() - t_probe) * 1000)
         if down:
             d.backends_down = [str(u) for u in down]

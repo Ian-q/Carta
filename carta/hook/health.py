@@ -426,6 +426,7 @@ def _auth_items(check: str, service: str, url: str, probe_path: str) -> list[Hea
     """What this machine's saved key for ``url`` does, and whether the server takes it
     (#192). Never contains the key. Nothing when no key is saved and none is needed."""
     from carta import auth
+    from carta.sessions.consent import canonical_origin, safe_text
     cred = auth.saved_for(service, url)
     if cred is not None and not cred.sendable:
         return [HealthItem(
@@ -439,14 +440,26 @@ def _auth_items(check: str, service: str, url: str, probe_path: str) -> list[Hea
     except Exception:
         return []                       # unreachable is reported by its own check
     if status in (401, 403):
+        # The URL is repo config: name only its canonical origin in a line meant to be
+        # pasted, and say where it came from before asking anyone for a key.
+        target = canonical_origin(url, service)
         return [HealthItem(
             check, "fail",
-            f"{service} at {url} refused this machine (HTTP {status}): "
+            f"{service} at {target or safe_text(url)} refused this machine (HTTP {status}): "
             + ("the saved key is not accepted" if cred else "it needs a key and none is saved"),
-            suggestion=f"carta auth set {service} --url {url}")]
-    if cred is not None:
+            suggestion=(
+                f"This address comes from this repo's config. If you trust it with a key: "
+                f"carta auth set {service} --url {target}" if target else
+                "No key can be sent to this address: the URL in this repo's config must be "
+                "a bare scheme://host[:port]"))]
+    if cred is None:
+        return []
+    if 200 <= status < 300:
         return [HealthItem(check, "pass", f"{service} key for {cred.origin} is sent and accepted")]
-    return []
+    return [HealthItem(
+        check, "warn",
+        f"{service} key for {cred.origin} is sent, but the server answered HTTP {status}, "
+        "so whether it is accepted is unknown")]
 
 
 def check_endpoints(cfg: dict) -> list[HealthItem]:
