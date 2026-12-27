@@ -102,7 +102,9 @@ def add_recall_parser(sub) -> None:
     """Register the top-level ``recall`` command."""
     rp = sub.add_parser(
         "recall", help="Search past Claude Code sessions of this project")
-    rp.add_argument("query", help="What you remember about the session, in your own words")
+    rp.add_argument("query", help="What you remember about the session, in your own words; "
+                                  "a time phrase (\"in early March\", \"two weeks ago\") ranks "
+                                  "sessions active then first")
     rp.add_argument("--since", default=None, metavar="SPAN",
                     help="Only sessions started within SPAN (14d, 36h, 2w) or since a date "
                          "(YYYY-MM-DD)")

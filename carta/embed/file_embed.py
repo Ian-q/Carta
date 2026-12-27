@@ -17,6 +17,7 @@ from typing import Optional
 from carta.config import collection_for_doc_type
 from carta.embed.cancel import check_cancel
 from carta.embed.colpali_scope import _colpali_path_in_scope
+from carta.embed.containment import inside_carta_dir
 from carta.embed.embed import (
     UNEMBEDDABLE_KEY, upsert_chunks, upsert_visual_pages, _point_id_versioned,
     _visual_point_id,
@@ -65,14 +66,16 @@ def _mark_or_collect_visual_pages(page_classes: list, cfg: dict, rel_path: str =
     return updates
 
 
-def _vision_checkpoint_path(repo_root: Path, slug: str) -> Path:
+def _vision_checkpoint_path(repo_root: Path, slug: str) -> Optional[Path]:
     """Path used to persist mid-PDF vision-extraction progress for resume.
 
     Cleared on full file completion; left in place when a run is interrupted
     (timeout, error, ^C) so the next ``carta embed`` can pick up where it
-    stopped instead of redoing every already-OCR'd page.
+    stopped instead of redoing every already-OCR'd page. None (no resume) when the
+    file would not be inside ``.carta/checkpoints``: it gets overwritten and deleted.
     """
-    return repo_root / ".carta" / "checkpoints" / f"{slug}.json"
+    path = repo_root / ".carta" / "checkpoints" / f"{slug}.json"
+    return path if inside_carta_dir(repo_root, "checkpoints", path) else None
 
 
 def _split_vision_text(text: str, max_tokens: int) -> list[str]:
@@ -230,7 +233,8 @@ def _embed_one_file(
     if suffix == ".pdf":
         cp = _vision_checkpoint_path(repo_root, slug)
         try:
-            cp.unlink(missing_ok=True)
+            if cp is not None:
+                cp.unlink(missing_ok=True)
         except OSError:
             pass
 

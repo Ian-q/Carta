@@ -36,6 +36,7 @@ from carta.embed.integrity import scan_corpus_integrity
 from carta.embed.orchestrator import run_embed_file
 from carta.embed.orphans import has_sidecar, kept_lines, split_missing
 from carta.embed.visual_queue import VISUAL_TEXT_CHUNKS_KEY
+from carta.embed.containment import SourceGuard
 from carta.qdrant import make_client
 from carta.registry import unavailable_projects
 
@@ -135,6 +136,10 @@ def run_repair(repo_root: Path, cfg: dict, verbose: bool = True) -> dict:
     """Detect and repair corpus-integrity issues. Returns a summary dict."""
     client = make_client(url=cfg["qdrant_url"], timeout=30)
     report = scan_corpus_integrity(cfg, repo_root, client=client)
+    # These names come from the index, not only from sidecars.
+    guard = SourceGuard(repo_root, cfg)
+    report["affected_files"] = [r for r in report["affected_files"]
+                                if r == "" or guard.source(r) is not None]
 
     # Record per-page drain counts for sidecars that predate the field (#147).
     # Only a sidecar write: the points are already there and correct, so this

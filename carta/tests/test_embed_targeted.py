@@ -50,7 +50,8 @@ def test_targeted_calls_run_embed_file(mock_find_config, mock_load_config, mock_
         mock_lock.assert_called_once()
         # run_embed_file called with force=True
         mock_run_embed_file.assert_called_once_with(
-            Path(str(pdf)), mock_load_config.return_value, force=True, progress=mock_progress
+            Path(str(pdf)), mock_load_config.return_value, force=True, progress=mock_progress,
+            typed=True,
         )
 
 

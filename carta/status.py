@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 from carta.embed.induct import read_sidecar, sidecar_path
+from carta.embed.containment import SourceGuard
 from carta.embed.schedule import age_text, index_age
 from carta.embed.sidecar_walk import iter_sidecar_files
 from carta.embed.staleness import (
@@ -100,6 +101,7 @@ def _gather_corpus(repo_root: Path) -> dict:
     sidecars = Path(repo_root) / ".carta" / "sidecars"
     if not sidecars.is_dir():
         return counts
+    guard = SourceGuard(repo_root)
     for sc in iter_sidecar_files(repo_root):  # nested/junk copies skipped
         data = read_sidecar(sc)
         if not data:
@@ -127,7 +129,7 @@ def _gather_corpus(repo_root: Path) -> dict:
         # Canonical sidecars only — a nested junk copy (e.g. under
         # sidecars/.worktrees/) names a real source it does not own.
         cur = data.get("current_path")
-        if cur:
+        if cur and guard.problem(cur) is None:
             try:
                 src = Path(repo_root) / cur
                 own = sidecar_path(src, Path(repo_root)) == sc

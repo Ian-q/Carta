@@ -253,7 +253,7 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
     def colpali_scopes_match(rel: str) -> bool:
         return _colpali_path_in_scope(rel, colpali_scopes)
 
-    for _sc_path, sc in iter_canonical_sidecars(repo_root):
+    for _sc_path, sc in iter_canonical_sidecars(repo_root, cfg):
         rel = sc["current_path"]
 
         status = sc.get("status")
@@ -349,7 +349,7 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
     affected: set[str] = set(empty_files) | set(partial_empty_files) | set(count_mismatches)
 
     # Changed-since-embed (#152): the same classifier `carta embed` acts on.
-    staleness = scan_staleness(repo_root)
+    staleness = scan_staleness(repo_root, cfg)
     changed_since_embed = sorted(e.rel for e in staleness if e.kind in REEMBED_KINDS)
     unhashed_sidecars = sorted(
         e.rel for e in staleness if e.kind in (UNHASHED_CHANGED, UNHASHED_UNCHANGED))

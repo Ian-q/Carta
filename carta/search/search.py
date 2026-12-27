@@ -228,7 +228,8 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
                trace_stages: dict | None = None,
                hypothetical: str | None = None,
                scope: str = "repo",
-               visual_floor: int = 0) -> list[dict]:
+               visual_floor: int = 0,
+               hyde_sparse: bool | None = None) -> list[dict]:
     """Search both text and visual collections for results matching query.
 
     Args:
@@ -255,7 +256,8 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
             with no deadline checks.
         hypothetical: optional caller-written passage phrased the way the docs would
             state the answer (HyDE; it need not be correct). Blended into the DENSE
-            query vector only — BM25 and ColPali keep the raw query. None or blank
+            query vector only — BM25 and ColPali keep the raw query, unless
+            `search.hyde.sparse` also adds it to the BM25 query. None or blank
             leaves behaviour unchanged. See carta/search/hyde.py.
         scope: which collections to search — "repo" (default) or "shared";
             see carta/search/scoped.py. The MCP tool passes its caller's choice.
@@ -263,6 +265,7 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
             visual_max_ratio cap would round to fewer (see ``_apply_visual_cap``).
             0, the default, keeps the CLI's swept behaviour; the MCP tool, whose
             depth an agent chooses, passes 1.
+        hyde_sparse: overrides `search.hyde.sparse` when not None (#162).
 
     Returns:
         List of dicts: {"score": float, "source": str, "excerpt": str}
@@ -332,7 +335,8 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
     text_query_vec = _embed_query_or_raise(query, cfg, collections, timeout=_remaining())
     from carta.search import hyde
     if text_query_vec is not None and hyde.usable(hypothetical):
-        # Dense lane only: BM25 and ColPali below still receive the raw `query`.
+        # Dense lane. ColPali below keeps the raw `query`; so does BM25 unless
+        # search.hyde.sparse is on (sparse_kw below).
         try:
             hyp_vec = hyde.embed_hypothetical(
                 hypothetical, query_ollama_url(cfg), cfg["embed"]["ollama_model"],
@@ -343,6 +347,8 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
                 f"(Detail: {e})"
             ) from e
         text_query_vec = hyde.blend(text_query_vec, hyp_vec)
+    sparse_repeat = hyde.sparse_settings(cfg, hyde_sparse) if hyde.usable(hypothetical) else None
+    sparse_kw = {} if sparse_repeat is None else {"sparse_hyde": (hypothetical, sparse_repeat)}
 
     # Constructed AFTER the embed so a budgeted caller's client reflects the time
     # already spent rather than getting a fresh full budget. Safe to reorder:
@@ -439,6 +445,7 @@ def run_search(query: str, cfg: dict, verbose: bool = False, stats: dict | None 
                         prefetch_limit=hybrid_cfg.get("prefetch_limit", 40),
                         bm25_model=bm25_model_for(cfg),
                         rrf_k=hybrid_cfg.get("rrf_k", 2),
+                        **sparse_kw,
                     )
                     for entry in fused:
                         payload = entry["point"].payload or {}

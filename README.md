@@ -300,7 +300,7 @@ can call (`carta_search`, `carta_focus`, `carta_embed`, `carta_scan`, `carta_rem
 | `carta focus` / `carta_focus` | Deep retrieval scoped to one file: page-anchored passages, an outline (omit query), and table/figure pages as images. Two-step partner to `/doc-search` (locate → go deep) |
 | `carta remember` / `carta_remember` | Save a curated project note (quirk / bug-note / helpful-note) as a repo markdown file and embed it. `--about <file>` records which file the note is about |
 | `carta impact` / `carta_impact` | Reverse lookup: given the files you changed (or a git range), the docs that name them or that git history shows changing with them, ranked and labelled, with the lines to re-read. No model, no Qdrant, no Ollama |
-| `carta recall` / `carta_recall` | Search past Claude Code sessions of this project ("we fixed this last week"): date, worktree, issue/PR refs and the matching passages, each with its citation (transcript path, session id, turn range). A model-written summary whose quote is not found in the cited transcript turns is marked unverified. Filters: `--since 14d`, `--worktree`, `--branch`. Sessions are indexed by `carta sessions index --backfill`, and by the Stop/SessionEnd hook once the project sets `sessions.enabled: true` (off by default) **and** you approve it on this machine with `carta sessions approve` (see [Session memory consent](#session-memory-consent)); a session that crashed before SessionEnd is caught up at the next SessionStart |
+| `carta recall` / `carta_recall` | Search past Claude Code sessions of this project ("we fixed this last week"): date, worktree, issue/PR refs and the matching passages, each with its citation (transcript path, session id, turn range). A model-written summary whose quote is not found in the cited transcript turns is marked unverified. A time phrase in the query ("in early March", "two weeks ago") ranks the sessions active then first. Filters: `--since 14d`, `--worktree`, `--branch`. Sessions are indexed by `carta sessions index --backfill`, and by the Stop/SessionEnd hook once the project sets `sessions.enabled: true` (off by default) **and** you approve it on this machine with `carta sessions approve` (see [Session memory consent](#session-memory-consent)); a session that crashed before SessionEnd is caught up at the next SessionStart |
 | `carta sessions brief` | The session-start primer: recent sessions of this worktree, then this repo, one line each, ending with a `[session t<turns>]` citation, at most 15 lines, no model call; an unverified summary is never shown. Printed at session start only when `sessions.enabled: true` and the project is approved (`carta sessions approve`); enabled but unapproved, one line saying how to approve |
 | `carta sessions import-claude-mem` | One-off import of this project's history from a claude-mem store (read-only) into the sessions collection, for sessions whose transcripts are gone. Records are marked `source: claude-mem`, `verified: false`: searchable by recall (flagged UNVERIFIED, with a citation), never in the brief. Sessions already indexed from a transcript, or with a transcript still on disk, are skipped. `--dry-run` counts by month; `--purge` removes every import |
 
@@ -512,11 +512,21 @@ skipped without probing for `proactive_recall.down_cache_s` (default 60 s). If t
 or Ollama needs a key, save it with `carta auth set` (never in the config). See
 [docs/split-host.md](docs/split-host.md).
 
+**Skipping prompts that ask nothing.** The hook stays silent, before any embedding or search, for
+prompts that are not information needs: the notice Claude Code submits when a background command
+completes or is stopped, bare slash commands (`/clear`, `/review-pr 42`), and short confirmations
+("yes", "go ahead", "commit this", "api error, please continue"). The whole prompt has to fit one of
+those shapes, so "yes, but why does the parser fail?", `/plan the cache rework` and a pasted stack
+trace are still searched. Skips are traced with a `"skip"` field (`task_notification`,
+`slash_command` or `confirmation`), and `carta hook explain "<prompt>"` shows them. Set
+`proactive_recall.skip_non_questions: false` to search every prompt.
+
 ### Hypothetical answers (HyDE)
 
 A short question and the passage that answers it often share almost no words — especially when
 the answer is buried deep in a long PDF. Give the search a **hypothetical answer** and it blends
-that into the semantic match (the keyword lane still uses the query):
+that into the semantic match (the keyword lane still uses the query unless you turn on the
+option below):
 
 ```bash
 carta search "why do cached pages sometimes show old prices" \
@@ -532,6 +542,17 @@ CLI's hybrid search), and MRR **0.55 → 0.65** on the hybrid
 CLI path. Carta never writes the hypothetical itself: a local `qwen3.5:9b` writer did not help, and
 the caller that benefits is already a frontier model. Full measurement in
 [the design spec](docs/archive/superpowers/specs/2026-09-21-hyde-hypothetical-query-design.md).
+
+**Keyword lane (opt-in).** `search.hyde.sparse: true` (or `--hyde-sparse` on one search) also adds
+the hypothetical to the BM25 query, so its vocabulary widens the keyword match too. The config key
+applies to the MCP tool as well. On the same 84 queries (re-embedded corpus, Claude-written
+hypotheticals) it lifted MRR **0.64 → 0.79** and recall@5 **0.80 → 0.90** over the semantic-only
+blend, with no recall loss on the exact-lookup queries. With passages written by a local
+`qwen3.5:9b` it made no reliable difference, so turn it on where a frontier model writes the
+hypothetical. `search.hyde.sparse_query_repeat` (default 1) weights the query's own terms more
+heavily; higher values only shrank the gain. These numbers are with
+reranking off: with a hypothetical in both lanes, every cross-encoder reranker tried lowered MRR by
+0.15 to 0.17, so do not expect them with `search.rerank.enabled: true`.
 
 ### Graph-aware retrieval (opt-in)
 

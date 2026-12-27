@@ -18,6 +18,7 @@ from typing import Literal, Optional, Union
 
 from carta import trust
 from carta.config import find_config, load_config, ConfigError
+from carta.embed.containment import OutsideRepoError
 from carta.embed.orchestrator import run_embed_file, run_embed, FILE_TIMEOUT_S
 from carta.search.focus import run_focus
 from carta.search.hybrid import QueryEmbeddingError
@@ -118,8 +119,8 @@ def carta_search(
                need to be correct: it is blended into the semantic match so documents
                worded differently from the question are found (measured on the dense
                lane alone: MRR +0.24, recall@5 0.54 -> 0.77 on a hard eval set). It moves the semantic (dense)
-               lane only; the keyword lane and the visual (page-image) lane still
-               search with `query`.
+               lane; the keyword lane searches with `query` alone unless the project
+               sets `search.hyde.sparse`, and the visual (page-image) lane always does.
 
     Returns:
         List of result dicts: {score, source, page, section_heading, excerpt,
@@ -331,6 +332,8 @@ def _carta_embed_scoped(scope, path, force, cfg) -> dict:
             return result
         except FileNotFoundError as e:
             return {"error": "file_not_found", "detail": str(e)}
+        except OutsideRepoError as e:
+            return {"error": "invalid_request", "detail": str(e)}
         except concurrent.futures.TimeoutError:
             return {"error": "timeout", "detail": f"Embed exceeded {FILE_TIMEOUT_S}s timeout for {path}"}
         except RuntimeError as e:
@@ -572,7 +575,9 @@ def carta_recall(
     numbers and the final message. For project documentation use carta_search.
 
     Args:
-        query: what is remembered about the session, in plain words.
+        query: what is remembered about the session, in plain words. A time phrase in it
+            ("in early March", "two weeks ago", "the week before Christmas") ranks the
+            sessions active then first, without dropping the others.
         since: only sessions started within a span ("14d", "36h", "2w") or since a
             date ("YYYY-MM-DD"); "" = all time.
         worktree: only sessions run in this worktree ("." = the current one).
@@ -583,13 +588,14 @@ def carta_recall(
         {"results": [{"rank", "score", "session_id", "date", "started_at", "ended_at",
         "repo", "worktree", "branch", "title", "first_prompt", "summary", "issues",
         "prs", "commits", "transcript_path", "transcript_exists", "source",
-        "verified", "source_citation", "passages": [{"chunk_index", "text",
+        "verified", "date_match", "source_citation", "passages": [{"chunk_index", "text",
         "turn_start", "turn_end"}], "citation": {"transcript_path", "session_id",
         "turn_start", "turn_end", "transcript_exists", "resolves_to"},
         "summary_status", "outcomes"}]}, best first. Cite a session by its citation;
         "resolves_to": "record" means the transcript was pruned and the text is the
         copy kept in the index. A "summary_status" of "unverified" means the
         summary's quote was not found in the transcript: do not repeat it as fact.
+        "date_match" is the time phrase from the query a session satisfies, or "".
         verified=false marks derived text with no transcript behind it (a claude-mem
         import, source="claude-mem"): treat it as a lead, not a quote, and cite it by
         "source_citation" (the store row, session ids, time span), not "citation".
