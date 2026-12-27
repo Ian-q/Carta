@@ -74,6 +74,9 @@ search:
     llm_timeout_s: 20
     candidate_pool: 30        # chunks fed to the reranker (grows until it holds top_n files)
     before_dedupe: true       # rerank chunks, then collapse per file; false = collapse first
+  hyde:                       # searches that carry a --hypothetical / `hypothetical` only
+    sparse: false             # also add the hypothetical to the keyword (BM25) query
+    sparse_query_repeat: 1    # how many times the query counts against the hypothetical's one
 
 # Document embedding and vectorization settings
 embed:

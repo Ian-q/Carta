@@ -91,6 +91,13 @@ DEFAULTS = {
             # see RESULTS.md 2026-06-13.
             "visual_max_ratio": 0.2,
         },
+        "hyde": {
+            # Opt-in (#162): also add the caller's hypothetical to the BM25 query, the
+            # query counted `sparse_query_repeat` times to its once. No effect on a
+            # search without a hypothetical. See carta/search/hyde.py.
+            "sparse": False,
+            "sparse_query_repeat": 1,
+        },
     },
     "embed": {
         "reference_docs_path": "docs/reference/",
@@ -416,6 +423,16 @@ def load_config(path: Path) -> dict:
             f"Field 'embed.ingest_ollama_url' must be a URL string, got {type(ingest).__name__}"
         )
     merged = _deep_merge(DEFAULTS, raw)
+    hyde = merged["search"]["hyde"]
+    if not isinstance(hyde, dict):
+        raise ConfigError(f"Field 'search.hyde' must be a mapping, got {type(hyde).__name__}")
+    if not isinstance(hyde["sparse"], bool):
+        raise ConfigError(f"Field 'search.hyde.sparse' must be true or false, got {hyde['sparse']!r}")
+    repeat = hyde["sparse_query_repeat"]
+    if isinstance(repeat, bool) or not isinstance(repeat, int) or repeat < 1:
+        raise ConfigError(
+            f"Field 'search.hyde.sparse_query_repeat' must be an integer >= 1, got {repeat!r}"
+        )
     return merged
 
 
