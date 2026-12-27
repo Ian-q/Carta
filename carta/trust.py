@@ -375,7 +375,8 @@ def _name_reason(name: str, key: str) -> str | None:
         return None
     if isinstance(owner, str):
         if _in_place(owner):
-            return f"{shown} belongs to {safe_text(owner)}"
+            return (f"{shown} belongs to {safe_text(owner)}. A yes lets this one read and change "
+                    "that project's data too")
         return (f"{shown} belongs to {safe_text(owner)}, which is not there now. Say yes only "
                 "if you moved that project here, or no longer need it")
     others = [safe_text(p) + ("" if _in_place(p) else " (not there now)")
