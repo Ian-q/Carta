@@ -164,12 +164,28 @@ def _section(data: dict, name: str) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def _names_ok(data: dict) -> bool:
+    if "names" not in data:
+        return "names_seeded" not in data
+    names = data["names"]
+    return isinstance(names, dict) and all(
+        isinstance(rec, dict) and isinstance(rec.get("owner", 0), (str, type(None)))
+        for rec in names.values())
+
+
 def _load() -> tuple[dict, str | None]:
     """``(store, problem)``. Before the store exists, the servers approved with
     ``carta sessions approve`` count: a person agreed to send transcripts there."""
-    data, problem = _read_json(store_path(), private=True)
+    from carta.registry import deleted
+    path = store_path()
+    data, problem = _read_json(path, private=True)
     if data is not None:
-        return data, problem
+        if not problem and not _names_ok(data):
+            problem = (f"{path} ignored: its list of project names is damaged (fix: correct "
+                       "it, or delete the file and answer again)")
+        return ({} if problem else data), problem
+    if deleted(path):                   # not a fresh install: forget nothing silently
+        return {"names_unknown": True}, None
     from carta.sessions.consent import load_approvals
     origins = {}
     for rec in load_approvals().values():
@@ -276,6 +292,8 @@ def project_key(root: str) -> str:
 # ``names`` in the store: ``{same_name_key(name): {"name", "owner": project key or None,
 # "claimants": [...]}}``. An entry is written when a project was allowed to use the name,
 # never because it asked. ``owner`` is None while several checkouts have an equal claim.
+# ``names_unknown``: this file or the registry was deleted, so a name without an entry may
+# be somebody's, and is asked about.
 # Another project needs approval even when the owner's folder is gone: it may have moved.
 
 _WORKTREE_DIRS = (".claude/worktrees/", ".worktrees/", "worktrees/")
@@ -285,9 +303,10 @@ def _registry_names() -> tuple[dict, str | None]:
     """``(names, problem)``: the first entries, from the projects registered before Carta
     kept them. A name that several projects had, or that a folder now gone had, is left
     without an owner, so each of them is asked about."""
-    from carta.registry import _read
+    from carta.registry import _read, mark_seen, registry_path
     data, problem = _read()
     if problem:
+        mark_seen(registry_path())      # its deletion must not look like a fresh install
         return {}, problem
     paths: dict[str, list[str]] = {}
     shown: dict[str, str] = {}
@@ -299,8 +318,8 @@ def _registry_names() -> tuple[dict, str | None]:
     out = {}
     for fold, found in paths.items():
         live = {project_key(p) for p in found if _in_place(p)}
-        own = {t for key in live for t in _own_worktrees(key)}
-        gone = {p for p in found if not _in_place(p) and p not in own
+        # A deleted worktree elsewhere is asked about: a planted .git can list any path.
+        gone = {p for p in found if not _in_place(p)
                 and not any(p.startswith(os.path.join(key, d)) for key in live
                             for d in _WORKTREE_DIRS)}
         claimants = sorted(live | gone)
@@ -308,17 +327,6 @@ def _registry_names() -> tuple[dict, str | None]:
                      "owner": claimants[0] if len(claimants) == 1 else None,
                      "claimants": claimants}
     return out, None
-
-
-def _own_worktrees(key: str) -> list[str]:
-    """Linked worktrees the repository at ``key`` lists, deleted ones included."""
-    out = []
-    for line in Path(key, ".git", "worktrees").glob("*/gitdir"):
-        try:
-            out.append(os.path.dirname(os.path.join(line.parent, _read_line(str(line)))))
-        except (OSError, ValueError):
-            pass
-    return out
 
 
 def _in_place(path: str) -> bool:
@@ -332,12 +340,15 @@ def _in_place(path: str) -> bool:
 
 
 def _seed(data: dict) -> None:
+    from carta.registry import deleted, registry_path
     if data.get("names_seeded") is not True:
         names, problem = _registry_names()
         if problem is None:
             for fold, rec in names.items():
                 data["names"].setdefault(fold, rec)
             data["names_seeded"] = True
+            if deleted(registry_path()):
+                data["names_unknown"] = True
 
 
 def seed_names() -> None:
@@ -358,10 +369,17 @@ def _name_record(name: str) -> tuple[dict, str | None]:
             pass                        # not writable: work it out each time
     data = _load()[0]
     rec = _section(_section(data, "names"), fold)
-    if rec or data.get("names_seeded") is True:
+    problem = None
+    if data.get("names_seeded") is not True:
+        from carta.registry import deleted, registry_path
+        names, problem = _registry_names()
+        rec = rec or names.get(fold, {})
+        data = {**data, "names_unknown": data.get("names_unknown") or deleted(registry_path())}
+    if rec:
         return rec, None
-    names, problem = _registry_names()
-    return names.get(fold, {}), problem
+    if data.get("names_unknown") and not problem:
+        problem = "its record of project names was deleted"
+    return {}, problem
 
 
 def _name_reason(name: str, key: str) -> str | None:
@@ -376,7 +394,8 @@ def _name_reason(name: str, key: str) -> str | None:
     if isinstance(owner, str):
         if _in_place(owner):
             return (f"{shown} belongs to {safe_text(owner)}. A yes lets this one read and change "
-                    "that project's data too")
+                    "that project's data too. If that folder is not your project, first run "
+                    "`carta trust --revoke` in it")
         return (f"{shown} belongs to {safe_text(owner)}, which is not there now. Say yes only "
                 "if you moved that project here, or no longer need it")
     others = [safe_text(p) + ("" if _in_place(p) else " (not there now)")
@@ -396,7 +415,8 @@ def _take(data: dict, name: str, key: str) -> None:
 
 def claim(cfg: dict) -> None:
     """Record that this project's name is its own, the first time it is used where that
-    is allowed. Does nothing for a refused project or a name somebody has. Never raises."""
+    is allowed. Does nothing for a refused project or a name somebody has, and writes only
+    when there is no entry: the prompt hook calls it every time. Never raises."""
     try:
         source = source_of(cfg)
         if source.root and not _source_problems(source):
@@ -410,7 +430,7 @@ def claim_name(root, name: str) -> None:
     if _name_record(name) == ({}, None):
         with _updating() as data:
             _seed(data)
-            if same_name_key(name) not in data["names"]:
+            if same_name_key(name) not in data["names"] and not data.get("names_unknown"):
                 _take(data, name, project_key(str(root)))
 
 

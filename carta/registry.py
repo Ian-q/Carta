@@ -47,7 +47,8 @@ def _read() -> tuple[dict, str | None]:
     except Exception:
         pass
     return {"schema": SCHEMA, "projects": {}}, (
-        f"Carta's list of projects, {path}, is damaged (fix: correct it, or delete it)")
+        f"Carta's list of projects, {path}, is damaged (fix: correct it, or delete it and "
+        "answer once for each project)")
 
 
 def registry_problem() -> str | None:
@@ -59,11 +60,33 @@ def _read_raw() -> dict:
     return _read()[0]
 
 
+def _lock_path(path: Path) -> Path:
+    return path.with_name(path.name + ".lock")
+
+
+def mark_seen(path: Path) -> None:
+    """Note, in the lock file beside it, that ``path`` has existed (see ``deleted``)."""
+    try:
+        with open(_lock_path(path), "a") as f:
+            if f.tell() == 0:
+                f.write("1")
+    except OSError:
+        pass
+
+
+def deleted(path: Path) -> bool:
+    """Whether ``path`` existed and was removed, which must not read as a fresh install."""
+    try:
+        return not path.exists() and _lock_path(path).stat().st_size > 0
+    except OSError:
+        return False
+
+
 @contextmanager
 def locked(path: Path):
     """One writer at a time for the file at ``path`` (through a ``.lock`` beside it)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path.with_name(path.name + ".lock"), "a") as lock:
+    with open(_lock_path(path), "a") as lock:
         try:
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -82,6 +105,7 @@ def write_json(path: Path, data: dict) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
+        mark_seen(path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise

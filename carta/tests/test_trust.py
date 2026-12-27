@@ -765,6 +765,7 @@ def test_upgrade_asks_one_question_for_all_registered_projects(tmp_path, monkeyp
     for root, name in ((a, "alpha"), (b, "beta"), (c1, "gamma"), (c2, "gamma")):
         _register(root, name)
     trust.store_path().unlink()                         # an older Carta kept only the list
+    trust.store_path().with_name("trust.json.lock").unlink()
     assert kinds(a) == {"server"} and kinds(c1) == {"project"}
     monkeypatch.chdir(a)
     assert cli(monkeypatch, "scan", answers=["y"]) == 0

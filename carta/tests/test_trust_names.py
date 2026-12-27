@@ -83,15 +83,66 @@ def test_names_in_the_old_registry_belong_to_their_checkouts(tmp_path):
     assert kinds(mine) == set() and kinds(clone) == {"project"}
 
 
-def test_deleted_worktrees_do_not_make_a_name_doubtful(tmp_path):
+def test_deleted_worktrees_in_their_usual_folders_do_not_make_a_name_doubtful(tmp_path):
     main = project(tmp_path / "main", "alpha", git=True)
-    outside = tmp_path / "wt"
-    subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", str(outside)], check=True)
-    subprocess.run(["rm", "-rf", str(outside)], check=True)
-    old_registry((main, "alpha"), (outside, "alpha"),
-                 (main / ".claude" / "worktrees" / "gone", "alpha"),
+    old_registry((main, "alpha"), (main / ".claude" / "worktrees" / "gone", "alpha"),
                  (main / ".worktrees" / "gone", "alpha"))
     assert kinds(main) == set() and owner("alpha") == str(main)
+
+
+def test_a_planted_worktree_record_does_not_win_a_name(tmp_path):
+    """An unpacked archive can hold a .git folder that lists the user's moved project."""
+    clone, moved_from = project(tmp_path / "clone", "alpha"), tmp_path / "old-place"
+    record = clone / ".git" / "worktrees" / "x"
+    record.mkdir(parents=True)
+    (record / "gitdir").write_text(f"{moved_from}/.git\n")
+    old_registry((moved_from, "alpha"), (clone, "alpha"))
+    assert kinds(clone) == {"project"} and "old-place" in text(clone)
+
+
+# --- deleting a damaged file, as its message suggests -----------------------
+
+def test_deleting_a_damaged_registry_does_not_free_the_names(tmp_path):
+    clone = project(tmp_path / "clone", "alpha")
+    registry.registry_path().write_text("{")
+    assert "delete it" in text(clone)
+    registry.registry_path().unlink()
+    registry.register_project(clone, "alpha", LOCAL)
+    assert kinds(clone) == {"project"} and "deleted" in text(clone)
+
+
+@pytest.mark.parametrize("registered", [True, False])
+def test_deleting_the_store_does_not_free_the_names(tmp_path, registered):
+    mine, clone = project(tmp_path / "mine", "alpha"), project(tmp_path / "clone", "alpha")
+    trust.claim(cfg_of(mine))
+    if registered:
+        registry.register_project(mine, "alpha", LOCAL)
+    trust.store_path().write_text("{")
+    assert "delete it" in text(clone)
+    trust.store_path().unlink()
+    assert kinds(clone) == {"project"}
+    assert kinds(mine) == (set() if registered else {"project"})
+    trust.approve_project(cfg_of(mine))
+    assert kinds(mine) == set() and kinds(clone) == {"project"}
+
+
+def test_deleting_the_store_does_not_bring_back_a_revoked_server(tmp_path):
+    from carta.sessions import consent
+    consent._save({"/p": {"qdrant": Q, "ollama": G, "approved_at": 1}})
+    assert trust.is_trusted(Q)
+    trust._revoke([Q])
+    trust.store_path().unlink()
+    assert not trust.is_trusted(Q)
+
+
+@pytest.mark.parametrize("names", [
+    [], "x", None, {"alpha": 1}, {"alpha": {}}, {"alpha": {"owner": 3}}])
+def test_a_malformed_names_section_is_a_problem(tmp_path, names):
+    root = project(tmp_path / "p", "alpha")
+    trust.seed_names()
+    data = json.loads(trust.store_path().read_text())
+    trust.store_path().write_text(json.dumps({**data, "names": names}))
+    assert kinds(root) == {"store"} and "trust.json" in text(root)
 
 
 def test_two_checkouts_with_one_name_are_both_asked_about(tmp_path):
@@ -164,6 +215,7 @@ def test_a_moved_checkout_costs_one_question_and_the_clone_gets_nothing(
 def test_revoke_takes_the_name_back_from_a_clone_that_came_first(tmp_path, monkeypatch):
     clone, mine = project(tmp_path / "clone", "alpha"), project(tmp_path / "mine", "alpha")
     trust.claim(cfg_of(clone))
+    assert "`carta trust --revoke`" in text(mine) and str(clone) in text(mine)
     monkeypatch.chdir(clone)
     assert cli(monkeypatch, "trust", "--revoke") == 0
     assert kinds(clone) == kinds(mine) == {"project"}
@@ -184,12 +236,38 @@ def test_only_a_permitted_command_that_uses_a_server_claims(tmp_path, monkeypatc
     assert owner("alpha") == str(root)
 
 
-def test_mcp_embed_claims_the_name(tmp_path, monkeypatch):
-    """A project only ever used through hooks and MCP is protected as well."""
+@pytest.mark.parametrize("use", ["hook", "search", "focus"])
+def test_a_project_used_only_through_hooks_and_mcp_owns_its_name(
+        tmp_path, server, monkeypatch, capsys, use):
+    from carta.mcp import server as mcp
+    trust.trust_origins([server.url], via="t")
+    root = project(tmp_path / "p", "alpha", server.url, embed={"ollama_url": server.url})
+    monkeypatch.chdir(root)
+    {"hook": lambda: _prompt_hook(monkeypatch, capsys), "search": lambda: mcp.carta_search("x"),
+     "focus": lambda: mcp.carta_focus("docs/a.md")}[use]()
+    assert owner("alpha") == str(root)
+    before = trust.store_path().stat().st_mtime_ns
+    trust.claim(cfg_of(root))
+    assert trust.store_path().stat().st_mtime_ns == before      # written once
+
+
+def test_the_hook_works_when_the_name_cannot_be_recorded(tmp_path, server, monkeypatch, capsys):
+    trust.trust_origins([server.url], via="t")
+    monkeypatch.chdir(project(tmp_path / "p", "alpha", server.url,
+                              embed={"ollama_url": server.url}))
+
+    def fail(*a):
+        raise OSError("read-only")
+    monkeypatch.setattr(registry, "write_json", fail)
+    assert "systemMessage" not in _prompt_hook(monkeypatch, capsys)
+    assert server.connections
+
+
+def test_mcp_embed_lists_the_project_and_claims_the_name(tmp_path, monkeypatch):
     from carta.mcp import server as mcp
     text_ = open(mcp.__file__).read()
     body = text_[text_.index("def carta_embed("):text_.index("def _carta_embed_run(")]
-    assert body.index("_trust_error(cfg)") < body.index("trust.claim(cfg)")
+    assert body.index("_trust_error(cfg)") < body.index("register_project(")
     monkeypatch.chdir(project(tmp_path / "p", "alpha"))
     monkeypatch.setattr("carta.memory.capture.capture_note",
                         lambda *a, **k: {"path": "x", "collection": "c", "chunks": 1})
@@ -274,6 +352,29 @@ def test_local_addresses_that_worked_before_still_do(tmp_path, url):
     root = project(tmp_path / "p", "alpha", url)
     assert kinds(root) == set()
     assert trust.check(QDRANT, cfg_of(root)["qdrant_url"]).startswith("http://")
+
+
+@pytest.mark.parametrize("url,used", [("http://0.0.0.0:6333", "http://127.0.0.1:6333"),
+                                      ("http://[::]:6333", "http://[::1]:6333")])
+def test_an_unspecified_address_is_reached_as_this_machine(url, used):
+    """A proxy would connect to 0.0.0.0 on its own side."""
+    assert trust.check(QDRANT, trust.typed(url)) == used
+
+
+@pytest.mark.parametrize("name", ["../../../x", "/abs", "a/../../b", ".."])
+def test_a_project_name_never_leads_outside_the_carta_home(tmp_path, monkeypatch, name):
+    from carta import share
+    from carta.sessions import hooks, index
+    root = project(tmp_path / "a" / "b" / "p", name)
+    monkeypatch.chdir(root)
+    before = sorted(p for p in tmp_path.rglob("*"))
+    for path in (index.state_path, hooks._state_dir):
+        with pytest.raises(ValueError, match="project_name"):
+            path(cfg_of(root))
+    assert cli(monkeypatch, "sessions", "index", "--dry-run") == 1
+    with pytest.raises(ValueError):
+        share.run_export(cfg_of(root), root / ".carta")
+    assert sorted(p for p in tmp_path.rglob("*")) == before
 
 
 def test_a_remote_address_without_a_scheme_is_asked_about_as_http(tmp_path):

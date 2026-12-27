@@ -89,8 +89,8 @@ repository. The rules:
 - **A name belongs to the first checkout allowed to use it.** Git worktrees share it, also those of
   a bare repository. Names that differ only in letter case or Unicode form count as the same name.
   If you move or delete that checkout, the next one with the name is asked about once, because Carta
-  cannot tell your moved project from somebody's clone. `carta trust --revoke` in a checkout gives
-  its name back.
+  cannot tell your moved project from somebody's clone. If the wrong
+  checkout has the name, run `carta trust --revoke` in it, then `carta trust` in yours.
 - **`carta import` checks the name too**, also with `--qdrant-url`: restoring under another
   checkout's project name needs a yes, or `--replace-project NAME`.
 - **Hooks, MCP tools, the git stale-scan hook and `carta embed --if-due` never ask.** They skip
@@ -123,9 +123,11 @@ checking the config. `--yes` accepts whatever servers the config names, so do no
 repository you have not read.
 
 **When something is damaged.** If `trust.json` cannot be read or other users can access it, Carta
-contacts no server for any project and says how to fix the file. Deleting it is safe: Carta asks
-again. `registry.json` (the list behind `carta status`) is only needed until the names have been
-copied from it, right after the upgrade; if it is damaged then, each project is asked about.
+contacts no server for any project and says how to fix the file. You may also delete it: Carta
+notices, forgets every server, and asks once for each project whose name it no longer knows.
+`registry.json` (the list behind `carta status`) matters only until the names have been copied
+from it, right after the upgrade. If it is damaged or deleted before that, each project is asked
+about once.
 
 **Upgrade notes.** Besides the question about servers:
 
@@ -137,6 +139,8 @@ copied from it, right after the upgrade; if it is damaged then, each project is 
   `carta embed --repair`.
 - Two checkouts that share a name, or a name that a since-deleted checkout also had, are listed in
   the first question. Until you answer, recall is off in them, on a local server too.
+  That includes a deleted git worktree outside the usual folders (`.worktrees/`, `worktrees/`,
+  `.claude/worktrees/` in the checkout): Carta cannot tell it from a project that moved.
 - A server that answers with a redirect is refused; put its final address in the config.
 
 What this does not cover: a trusted server can be used by any project under a name no other

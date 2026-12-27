@@ -247,7 +247,7 @@ def run_export(cfg: dict, carta_dir: Path, *, output_path=None,
     Raises:
         RuntimeError: if Qdrant is unreachable or no collections exist.
     """
-    project_name = cfg["project_name"]
+    project_name = _check_name("project", cfg["project_name"])
     qdrant_url = cfg["qdrant_url"]
     carta_dir = Path(carta_dir)
 

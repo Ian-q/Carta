@@ -75,13 +75,14 @@ def _state_dir(cfg: dict) -> Path:
     """``carta.sessions.index.state_path(cfg).parent``, without importing the index
     module (Qdrant client, PDF parser): the Stop hook runs after every turn and
     blocks it while Python starts."""
+    from carta.config import name_in_path
     raw = (cfg.get("sessions") or {}).get("state_dir") or ""
     if raw:
         base = Path(os.path.expanduser(raw))
     else:
         from carta.registry import carta_home
         base = carta_home() / "sessions"
-    return base / cfg["project_name"]
+    return base / name_in_path(cfg)
 
 
 def _safe_name(session_id: str) -> str:

@@ -380,6 +380,7 @@ def decide(prompt: str, cfg: dict, *, use_down_cache: bool = True) -> Decision:
         d.zone_reason = "servers or project not approved on this machine"
         d.timings_ms["total"] = 0
         return d
+    trust.claim(cfg)        # the first use here makes the name this project's
 
     # Remote backends first (#106): one parallel TCP connect per non-loopback
     # endpoint under connect_timeout_s. A tailnet that is down makes every later

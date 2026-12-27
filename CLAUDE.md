@@ -342,9 +342,9 @@ a person typed in `trust.typed`, and add a new server setting to `config.SERVER_
 any, so commands that contact nothing keep working).
 Whose name it is comes from `names` in `trust.json`, never from `registry.json` (a status list that
 refused projects are in too). It is filled from the registry once, then written only by
-`trust.claim` where a permitted project uses a server (typed commands that need one, MCP
-`carta_embed` / `carta_remember`, `--if-due`, init, import) or by an approval. A name whose owner's
-folder is gone is asked about, never passed on. A damaged registry or `trust.json` refuses.
+`trust.claim` where a permitted project first uses a server (typed commands that need one, the
+prompt hook, MCP tools, `--if-due`, init, import) or by an approval. A name whose owner's
+folder is gone is asked about, never passed on. A damaged registry or `trust.json` refuses; a deleted one leaves unrecorded names asked about.
 Automatic paths (hooks, MCP, `--if-due`, git hook) call `trust.problems(cfg)` first and stay
 quiet; the SessionStart or prompt hook says so once per session (`trust.notice_once`). Only
 `trust.gate`, called by `carta/cli.py::_trust_gate` for typed commands, asks or reads

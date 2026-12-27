@@ -416,6 +416,15 @@ def name_problem(name) -> Optional[str]:
     return None
 
 
+def name_in_path(cfg: dict) -> str:
+    """``project_name`` for use as one folder or file name; ``ValueError`` when it could
+    lead somewhere else (``load_config`` accepts any)."""
+    problem = name_problem(cfg["project_name"])
+    if problem:
+        raise ValueError(f"project_name {ascii(cfg['project_name'])[:80]} cannot be used: {problem}")
+    return cfg["project_name"]
+
+
 def same_name_key(name: str) -> str:
     """Names with equal keys are treated as one project when deciding whose it is.
     Qdrant tells ``Alpha`` from ``alpha``, but on a disk that ignores letter case or

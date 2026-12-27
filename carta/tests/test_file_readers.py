@@ -210,6 +210,7 @@ hook/eval/eval_supersession.py:main:read_text
 install/plugin.py:_read_json:read_text
 registry.py:_read:read_text
 registry.py:locked:open
+registry.py:mark_seen:open
 search/trace.py:append_trace:open
 sessions/consent.py:load_approvals:read_text
 share.py:_upload_snapshot:open
@@ -285,7 +286,6 @@ sessions/transcript.py:iter_lines:open
 # A .git file and the worktree records it names: at most 4 KB of a regular file, compared
 # to decide which project a folder is, never shown or sent.
 GIT_FILES = """
-trust.py:_own_worktrees:glob
 trust.py:_read_line:open
 """
 

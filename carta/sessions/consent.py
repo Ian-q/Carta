@@ -151,6 +151,9 @@ def _check_url(name: str, raw, service: str = OLLAMA, *, host_re=_HOSTNAME_RE) -
         raise EndpointError(f"{name} parses differently in the HTTP client: {raw!r}")
     if port is None:
         port = _default_port(service, parts.scheme)
+    # Connecting to the unspecified address reaches this machine, but a proxy would
+    # connect to it on its own side.
+    shown_host = {"0.0.0.0": "127.0.0.1", "[::]": "[::1]"}.get(shown_host, shown_host)
     return f"{parts.scheme}://{shown_host}:{port}"
 
 
@@ -165,16 +168,14 @@ def canonical_origin(url, service: str = OLLAMA) -> str | None:
 
 def is_loopback_origin(url: str) -> bool:
     """Whether a canonical origin is this machine: exactly ``localhost``, or a loopback
-    IP address (or ``0.0.0.0`` / ``[::]``: connecting to those reaches this machine). No
-    name lookup, so ``box.localhost`` is not (it can resolve anywhere)."""
+    IP address. No name lookup, so ``box.localhost`` is not (it can resolve anywhere)."""
     import ipaddress
     from urllib.parse import urlsplit
     host = urlsplit(url).hostname or ""
     if host == "localhost":
         return True
     try:
-        ip = ipaddress.ip_address(host)
-        return ip.is_loopback or ip.is_unspecified
+        return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
 

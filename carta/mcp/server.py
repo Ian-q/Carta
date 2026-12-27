@@ -63,6 +63,7 @@ def _trust_error(cfg: dict) -> dict | None:
     call these tools in any cloned repo, so they never ask and never contact one."""
     if trust.problems(cfg):
         return {"error": "not_trusted", "detail": trust.REFUSED}
+    trust.claim(cfg)
     return None
 
 
@@ -264,7 +265,11 @@ def carta_embed(
     refused = _trust_error(cfg)
     if refused:
         return refused
-    trust.claim(cfg)
+    try:                            # as `carta embed` does, so `carta status` lists it
+        from carta.registry import register_project
+        register_project(_repo_root_from_cfg(), cfg["project_name"], cfg.get("qdrant_url"))
+    except Exception:
+        pass
     # Backward compat: if scope is not in valid enum and path is None, treat scope as path
     if scope not in ("stale", "file", "all") and path is None:
         path = scope
@@ -402,7 +407,6 @@ def _remember(text: str, *, note_type: str = "helpful-note", title: str = "",
     refused = _trust_error(cfg)
     if refused:
         return refused
-    trust.claim(cfg)
     try:
         from carta.memory.capture import capture_note
         result = capture_note(cfg, repo_root, text, note_type=note_type,

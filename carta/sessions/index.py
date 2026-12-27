@@ -95,13 +95,14 @@ def _sessions_cfg(cfg: dict) -> dict:
 
 
 def state_path(cfg: dict) -> Path:
+    from carta.config import name_in_path
     raw = _sessions_cfg(cfg).get("state_dir") or ""
     if raw:
         base = Path(os.path.expanduser(raw))
     else:
         from carta.registry import carta_home
         base = carta_home() / "sessions"
-    return base / cfg["project_name"] / "index-state.json"
+    return base / name_in_path(cfg) / "index-state.json"
 
 
 # ---------------------------------------------------------------------------
