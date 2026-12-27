@@ -1365,6 +1365,14 @@ def cmd_import(args):
         except EOFError:
             return False
 
+    def confirm_replace(names: list[str]) -> bool:
+        print("These existing collections do not belong to this directory's project:\n  "
+              + "\n  ".join(names))
+        try:
+            return input("Delete and replace them? [y/N] ").strip().lower() in ("y", "yes")
+        except EOFError:
+            return False
+
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
     try:
         summary = run_import(
@@ -1375,6 +1383,8 @@ def cmd_import(args):
             force=args.force,
             verbose=True,
             confirm_url=confirm_url if interactive else None,
+            replace_project=getattr(args, "replace_project", None),
+            confirm_replace=confirm_replace if interactive else None,
         )
     except (RuntimeError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
@@ -2142,7 +2152,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     import_p.add_argument(
         "--force", action="store_true",
-        help="Overwrite any collections that already exist",
+        help="Overwrite this project's collections if they already exist",
+    )
+    import_p.add_argument(
+        "--replace-project", metavar="NAME",
+        help="With --force: also allow replacing existing collections of project NAME when "
+             "it is not this directory's project (otherwise import asks)",
     )
 
     status_p = sub.add_parser(

@@ -408,6 +408,8 @@ class TestRunImport:
     def test_existing_collection_with_force_deletes_then_restores(self, tmp_path):
         bundle = _write_bundle(tmp_path / "b.tar.gz", collection_points={"myproj_doc": 5})
         target_carta = tmp_path / ".carta"; target_carta.mkdir()
+        (target_carta / "config.yaml").write_text(
+            yaml.safe_dump({"project_name": "myproj", "qdrant_url": "http://localhost:6333"}))
         client = _import_mock_client(existing=["myproj_doc"])
 
         with patch("carta.share.make_client", return_value=client), \

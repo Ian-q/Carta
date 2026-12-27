@@ -37,9 +37,10 @@ import yaml
 from carta import __version__
 from carta.embed.induct import legacy_sidecar_rel, sidecar_rel
 from carta.embed.sidecar_walk import SIDECAR_SUFFIX, iter_sidecar_files, junk_reason
-from carta.config import DEFAULTS, is_loopback_url
+from carta.config import DEFAULTS, collection_name, is_loopback_url
 from carta.qdrant import make_client
-from carta.sessions.consent import OLLAMA, QDRANT, EndpointError, _check_url, safe_text
+from carta.search.scoped import COLLECTION_TYPES, RETIRED_COLLECTION_TYPES
+from carta.sessions.consent import QDRANT, EndpointError, _check_url, safe_text
 
 VISUAL_SUFFIX = "_visual"
 # Session-memory collections hold text from Claude Code transcripts — whatever was
@@ -61,10 +62,43 @@ _MAX_BUNDLE_FILE_BYTES = 16 * 1024 * 1024   # manifest.json / config.yaml
 _NAME_FORBIDDEN_RE = re.compile(r"""[<>"/\\|?*#]|%[0-9A-Fa-f]{2}""")
 _MAX_NAME_LEN = 255                         # Qdrant's limit
 
-# Config keys that name a directory Carta writes to or reads from.
-_CONFIG_PATH_KEYS = (("memory", "quirks_dir"), ("memory", "notes_dir"),
-                     ("embed", "colpali_sidecar_path"),
-                     ("sessions", "state_dir"), ("sessions", "transcripts_dir"))
+# A model name as Ollama and Hugging Face write them: at most one namespace, which
+# cannot be a host name or a path.
+_MODEL_RE = re.compile(r"(?:[A-Za-z0-9_-]+/)?[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9._-]+)?")
+
+
+def _is_bool(v) -> bool:
+    return isinstance(v, bool)
+
+
+def _is_count(v) -> bool:
+    return type(v) is int and 1 <= v <= 100_000
+
+
+def _is_model(v) -> bool:
+    return isinstance(v, str) and len(v) <= 200 and _MODEL_RE.fullmatch(v) is not None
+
+
+# The only settings a new config takes from a bundle: what decides whether searches and
+# re-embeds match the vectors in the imported collections. Endpoints, paths, sessions,
+# hooks, cross-project recall and module switches are this machine's business, so a new
+# config key stays out unless it is added here.
+_PORTABLE_CONFIG = {
+    ("embed", "ollama_model"): _is_model,
+    # The two checkpoints Carta supports; from_pretrained downloads whatever it is given.
+    ("embed", "colpali_model"):
+        lambda v: v in ("vidore/colqwen2-v1.0-hf", "vidore/colpali-v1.3-hf"),
+    ("embed", "chunking", "max_tokens"): _is_count,
+    ("embed", "chunking", "overlap_fraction"):
+        lambda v: type(v) in (int, float) and 0 <= v < 1,
+    ("embed", "chunking", "contextual_header"): _is_bool,
+    ("embed", "chunking", "contextual_header_section"): _is_bool,
+    ("search", "hybrid", "enabled"): _is_bool,
+    ("search", "hybrid", "bm25_model"): _is_model,
+    ("search", "hybrid", "prefetch_limit"): _is_count,
+    ("search", "hybrid", "rrf_k"): _is_count,
+}
+_MAX_DROPPED_SHOWN = 30
 
 
 def _now_iso() -> str:
@@ -72,20 +106,28 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _project_collections(project_name: str) -> set[str]:
+    """Every collection name Carta can have created for a project. A prefix match is not
+    enough: ``a_b_doc`` starts with ``a_`` but belongs to project ``a_b``."""
+    from carta.sessions.index import sessions_collection
+    cfg = {"project_name": project_name}
+    return {collection_name(cfg, t) for t in (*COLLECTION_TYPES, *RETIRED_COLLECTION_TYPES)
+            } | {sessions_collection(cfg)}
+
+
 def _discover_collections(client, project_name: str, include_visual: bool,
                           include_sessions: bool = False) -> list[str]:
     """Return this project's Qdrant collection names, sorted.
 
-    Collections are named `{project_name}_{type}`; discovery is prefix-based so it
-    picks up whatever types exist (doc, notes, session, visual). The trailing
-    underscore in the prefix prevents `myproj` from matching `myproj2_doc`.
+    Collections are named `{project_name}_{type}` with a type Carta creates (see
+    `_project_collections`).
     Session-memory collections are skipped unless ``include_sessions``.
     """
-    prefix = f"{project_name}_"
+    known = _project_collections(project_name)
     names = [
         c.name
         for c in client.get_collections().collections
-        if c.name.startswith(prefix)
+        if c.name in known
     ]
     if not include_visual:
         names = [n for n in names if not n.endswith(VISUAL_SUFFIX)]
@@ -384,6 +426,7 @@ def _restore_targets(manifest: dict, staging: Path, target_project: str) -> list
     """``[{"name", "points", "snapshot"}]`` for every collection in the manifest, all of
     it checked. Raises ``ValueError`` on the first bad value."""
     source_project = manifest["project_name"]
+    known = _project_collections(source_project)
     if not isinstance(manifest["collections"], list):
         raise ValueError("Invalid manifest.json: 'collections' must be a list")
     targets, seen = [], set()
@@ -391,10 +434,9 @@ def _restore_targets(manifest: dict, staging: Path, target_project: str) -> list
         if not isinstance(entry, dict):
             raise ValueError("Invalid manifest.json: 'collections' entries must be objects")
         name = _check_name("collection", entry.get("name"))
-        if not name.startswith(f"{source_project}_"):
-            # Export only bundles its own project's collections; anything else could
-            # overwrite an unrelated project under --force.
-            raise ValueError(f"Invalid collection name: {safe_text(name)} does not belong to "
+        if name not in known:
+            # Anything else could overwrite an unrelated project under --force.
+            raise ValueError(f"Invalid collection name: {safe_text(name)} is not a collection of "
                              f"project {safe_text(source_project)}")
         target = _check_name("collection",
                              _rewrite_collection_name(name, source_project, target_project))
@@ -454,39 +496,54 @@ def _target_url(qdrant_url, local_cfg: dict | None, bundled_cfg: dict, confirm_u
         f"(e.g. {DEFAULT_QDRANT_URL}, or that address if you trust it).")
 
 
+def _config_leaves(value, default, path=()):
+    """``(path, value, default)`` for each setting, down to the depth of the allowlist
+    (deeper values count as one setting, so a self-referencing YAML file ends)."""
+    if isinstance(value, dict) and value and len(path) < 3:
+        for key, v in value.items():
+            yield from _config_leaves(v, default.get(key) if isinstance(default, dict) else None,
+                                      (*path, key))
+    else:
+        yield path, value, default
+
+
 def _portable_config(bundled_cfg: dict, project: str, qdrant_url: str) -> tuple[dict, list[str]]:
-    """``(config to write, notes on what was left out)``.
+    """``(config to write, bundle settings left out that differ from the defaults)``.
 
-    Every later command follows this file, so it gets the Qdrant URL the import
-    really used, and not the bundle's Ollama URLs on other machines (documents and
-    prompts are sent there) or its folders outside the repository.
+    Every later command follows this file, so only ``_PORTABLE_CONFIG`` settings of the
+    right type are copied, beside the name and the Qdrant URL the import really used.
     """
-    cfg = {k: dict(v) if isinstance(v, dict) else v for k, v in bundled_cfg.items()}
-    cfg["project_name"] = project
-    cfg["qdrant_url"] = qdrant_url
+    cfg: dict = {"project_name": project, "qdrant_url": qdrant_url}
     dropped = []
-
-    def drop(section: str, key: str) -> None:
-        dropped.append(f"{section}.{key}: {safe_text(cfg[section].pop(key))}")
-
-    embed = cfg.get("embed") or {}
-    for key in ("ollama_url", "ingest_ollama_url"):
-        if embed.get(key):
-            try:
-                url = _check_url(key, embed[key], OLLAMA)
-            except EndpointError:
-                url = ""
-            if is_loopback_url(url):
-                embed[key] = url
-            else:
-                drop("embed", key)
-    for section, key in _CONFIG_PATH_KEYS:
-        values = cfg.get(section)
-        value = values.get(key) if isinstance(values, dict) else None
-        if value and value != DEFAULTS[section][key] and (
-                not isinstance(value, str) or value.startswith("~") or _escapes(value)):
-            drop(section, key)
+    for path, value, default in _config_leaves(bundled_cfg, DEFAULTS):
+        if path in (("project_name",), ("qdrant_url",)):
+            continue
+        valid = _PORTABLE_CONFIG.get(path)
+        if valid is not None and isinstance(value, (str, int, float)) and valid(value):
+            section = cfg
+            for key in path[:-1]:
+                section = section.setdefault(key, {})
+            section[path[-1]] = value
+        elif type(value) is not type(default) or value != default:
+            shown = f": {safe_text(value)[:120]}" if isinstance(value, (str, int, float)) else ""
+            dropped.append(safe_text(".".join(str(k) for k in path))[:120] + shown)
     return cfg, dropped
+
+
+def _check_replace(conflicts: list[str], target_project: str, local_project,
+                   replace_project, confirm_replace) -> None:
+    """Before ``--force`` deletes anything: replacing this project's own collections is
+    what the flag is for; another project's need ``replace_project`` to name it, or a
+    yes from ``confirm_replace(names)``."""
+    if not conflicts or target_project in (local_project, replace_project):
+        return
+    if confirm_replace is not None and confirm_replace(conflicts):
+        return
+    raise RuntimeError(
+        "These existing collections do not belong to this directory's project: "
+        + ", ".join(conflicts) + ". Nothing was replaced. To replace them, pass "
+        f"--replace-project '{target_project}'; to keep them, restore under another name "
+        "with --project.")
 
 
 def _check_destination(carta_dir: Path) -> None:
@@ -581,7 +638,8 @@ def _copy_sidecars_non_destructive(src_dir: Path, dst_dir: Path,
 
 
 def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
-               force: bool = False, verbose: bool = True, confirm_url=None) -> dict:
+               force: bool = False, verbose: bool = True, confirm_url=None,
+               replace_project=None, confirm_replace=None) -> dict:
     """Restore a bundle into the local Qdrant and wire up `.carta/`.
 
     Args:
@@ -594,6 +652,11 @@ def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
         verbose: print progress.
         confirm_url: called with a bundled Qdrant URL that is on another machine;
             returns whether to use it. ``None`` (nobody to ask) refuses it.
+        replace_project: name of a project other than the local one whose existing
+            collections ``force`` may replace.
+        confirm_replace: called with the names of such collections when
+            ``replace_project`` does not cover them; returns whether to replace them.
+            ``None`` refuses.
 
     Returns:
         Summary dict: {"project", "restored": [{"name","points"}], "sidecars_written",
@@ -625,6 +688,12 @@ def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
                 raise RuntimeError(f"Could not read {config_dst}: {e}") from e
             if not isinstance(local_cfg, dict):
                 local_cfg = {}
+        local_project = local_cfg.get("project_name") if local_cfg is not None else None
+        if force and local_cfg is not None and not project and local_project != target_project:
+            raise RuntimeError(
+                f"This bundle is for project '{target_project}', but this directory's project "
+                f"is {safe_text(local_project)}. Nothing was replaced. Pass --project with the "
+                "name to restore under.")
         effective_url = _target_url(qdrant_url, local_cfg, bundled_cfg, confirm_url)
 
         try:
@@ -651,6 +720,8 @@ def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
                 ". Re-run with --force to overwrite them."
             )
         if conflicts and force:
+            _check_replace(sorted(conflicts), target_project, local_project,
+                           replace_project, confirm_replace)
             for name in conflicts:
                 client.delete_collection(collection_name=name)
 
@@ -677,10 +748,13 @@ def run_import(bundle_path, carta_dir: Path, *, qdrant_url=None, project=None,
             out_cfg, dropped = _portable_config(bundled_cfg, target_project, effective_url)
             config_dst.write_text(yaml.safe_dump(out_cfg, sort_keys=False), encoding="utf-8")
             if dropped:
+                more = len(dropped) - _MAX_DROPPED_SHOWN
                 print(
-                    f"Warning: left these bundle settings out of {config_dst}, because they "
-                    "point to another machine or outside this repository; the defaults apply. "
-                    "Add them yourself if you want them:\n  " + "\n  ".join(dropped),
+                    f"Note: {config_dst} takes only the settings that must match the imported "
+                    "vectors. These bundle settings were left out and use the defaults; add "
+                    "them yourself if you want them:\n  "
+                    + "\n  ".join(dropped[:_MAX_DROPPED_SHOWN])
+                    + (f"\n  ... and {more} more" if more > 0 else ""),
                     file=sys.stderr,
                 )
         elif local_cfg is not None:
