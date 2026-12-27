@@ -52,6 +52,7 @@ def net():
     """Every way run_import can reach the network."""
     client = Mock()
     client.collection_exists.return_value = False
+    client.count.return_value.count = 3
     resp = SimpleNamespace(json=lambda: {"version": "1.17.1"}, raise_for_status=lambda: None)
     with patch("carta.share.make_client", return_value=client) as make, \
          patch("requests.get", return_value=resp) as get, \
@@ -446,6 +447,80 @@ def test_copies_do_not_follow_local_symlinks(tmp_path, dest, net):
                                            "companions/top.md": "x"})
     assert share.run_import(b, dest, verbose=False)["companions_written"] == 0
     assert list(outside.iterdir()) == []
+
+
+# --- export: a bundle is shared, so links must not add files to it ------------
+
+def _export(carta_dir, out, monkeypatch):
+    monkeypatch.setattr(share, "_discover_collections", lambda *a: ["acme_doc"])
+    monkeypatch.setattr(share, "_create_and_download_snapshot",
+                        lambda c, url, name, d: (d / f"{name}.snapshot").write_text("SNAP"))
+    share.run_export({"project_name": "acme", "qdrant_url": LOCAL}, carta_dir,
+                     output_path=out, verbose=False)
+    with tarfile.open(out) as tf:
+        assert all(m.isfile() or m.isdir() for m in tf.getmembers())
+        return {m.name: tf.extractfile(m).read().decode() for m in tf.getmembers() if m.isfile()}
+
+
+@pytest.fixture
+def state(tmp_path):
+    carta_dir = tmp_path / "repo" / ".carta"
+    for sub in ("sidecars", "companions"):
+        (carta_dir / sub).mkdir(parents=True)
+        (carta_dir / sub / "a.md.embed-meta.yaml").write_text("inside-text: 1")
+    (carta_dir / "config.yaml").write_text("project_name: acme")
+    outside = tmp_path / "outside"
+    (outside / "deep").mkdir(parents=True)
+    for name in ("x.md.embed-meta.yaml", "deep/y.txt", "config.yaml"):
+        (outside / name).write_text("outside-text: 1")
+    return carta_dir
+
+
+@pytest.mark.parametrize("root", ["sidecars", "companions", "config.yaml"])
+def test_export_leaves_out_a_linked_root(tmp_path, state, net, monkeypatch, capsys, root):
+    state.joinpath(root).rename(tmp_path / "old")
+    target = tmp_path / "outside" / ("config.yaml" if root == "config.yaml" else "")
+    (state / root).symlink_to(target)
+    files = _export(state, tmp_path / "b.tgz", monkeypatch)
+    assert not [n for n in files if n.split("/")[0] == root]
+    assert "outside-text" not in "".join(files.values())
+    assert "manifest.json" in files and "inside-text" in "".join(files.values())
+    err = capsys.readouterr().err
+    assert root in err and "symlink" in err
+
+
+@pytest.mark.parametrize("root", ["sidecars", "companions"])
+def test_export_leaves_out_links_below_a_root(tmp_path, state, net, monkeypatch, capsys, root):
+    (state / root / "dir").symlink_to(tmp_path / "outside")
+    (state / root / "b.md.embed-meta.yaml").symlink_to(tmp_path / "outside/x.md.embed-meta.yaml")
+    files = _export(state, tmp_path / "b.tgz", monkeypatch)
+    assert "outside-text" not in "".join(files.values())
+    assert f"{root}/a.md.embed-meta.yaml" in files
+    assert capsys.readouterr().err.count("symlink") == 2
+
+
+def test_export_works_when_carta_itself_is_a_link(tmp_path, state, net, monkeypatch, capsys):
+    state.rename(tmp_path / "state")
+    state.symlink_to(tmp_path / "state")
+    files = _export(state, tmp_path / "b.tgz", monkeypatch)
+    assert {"config.yaml", "sidecars/a.md.embed-meta.yaml",
+            "companions/a.md.embed-meta.yaml"} <= set(files)
+    assert capsys.readouterr().err == ""
+
+
+def test_a_bundle_without_config_or_sidecars_can_be_imported(tmp_path, dest, net):
+    b = _bundle(tmp_path / "b.tgz", files={"config.yaml": None})
+    assert share.run_import(b, dest, qdrant_url=LOCAL, verbose=False)["restored"]
+
+
+def test_the_default_bundle_file_does_not_follow_a_link(tmp_path, state, net, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(share, "_now_iso", lambda: "2026-06-08T00:00:00Z")
+    target = tmp_path / "outside" / "config.yaml"
+    (tmp_path / "carta-acme-20260608.tar.gz").symlink_to(target)
+    with pytest.raises(RuntimeError, match="symlink"):
+        _export(state, None, monkeypatch)
+    assert target.read_text() == "outside-text: 1"
 
 
 # --- terminal output --------------------------------------------------------

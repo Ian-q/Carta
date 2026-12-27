@@ -17,7 +17,7 @@ from typing import Optional
 from carta.config import collection_for_doc_type
 from carta.embed.cancel import check_cancel
 from carta.embed.colpali_scope import _colpali_path_in_scope
-from carta.embed.containment import inside_carta_dir
+from carta.embed.containment import inside_carta_dir, page_image_dir
 from carta.embed.embed import (
     UNEMBEDDABLE_KEY, upsert_chunks, upsert_visual_pages, _point_id_versioned,
     _visual_point_id,
@@ -901,13 +901,7 @@ def _embed_visual_pages_colpali(
     model_name = embed_cfg.get("colpali_model", "vidore/colqwen2-v1.0-hf")
     device = embed_cfg.get("colpali_device", "cpu")
     batch_size = embed_cfg.get("colpali_batch_size", 1)
-    cache_dir = embed_cfg.get("colpali_sidecar_path", ".carta/visual_cache/")
-    
-    # Ensure cache_dir is absolute (relative to repo_root)
-    cache_dir_path = Path(cache_dir)
-    if not cache_dir_path.is_absolute():
-        cache_dir_path = repo_root / cache_dir_path
-    cache_dir = str(cache_dir_path)
+    cache_dir = str(page_image_dir(repo_root, embed_cfg))
 
     # Get file slug
     slug = file_info.get("slug", file_path.stem)
@@ -946,7 +940,7 @@ def _embed_visual_pages_colpali(
             png_path = embedder.save_page_cache(file_path, page_num, png_bytes)
 
             # Prepare visual page metadata for Qdrant
-            # Handle case where cache_dir is not inside repo_root
+            # An absolute colpali_sidecar_path may spell the repository differently
             try:
                 png_rel_path = str(png_path.relative_to(repo_root))
             except ValueError:

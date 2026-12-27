@@ -28,6 +28,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterable, Iterator, Optional
 
+from carta.embed.containment import require_writable
 from carta.graph.paths import is_junk_name
 
 SIDECAR_SUFFIX = ".embed-meta.yaml"
@@ -128,6 +129,7 @@ def quarantine_sidecars(repo_root: Path, paths: Iterable[Path],
     while dest.exists():
         n += 1
         dest = carta_dir / "quarantine" / f"{stamp}-{n}"
+    require_writable(repo_root, dest)
     moved: list[tuple[Path, Path]] = []
     root = sidecars_root(repo_root)
     for src in paths:

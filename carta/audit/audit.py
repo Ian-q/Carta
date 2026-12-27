@@ -30,7 +30,7 @@ from carta.embed.induct import iter_canonical_sidecars
 from carta.embed.lifecycle import compute_file_hash
 from carta.scanner.scanner import is_excluded
 from carta.embed.orphans import has_sidecar, split_missing
-from carta.embed.containment import SourceGuard
+from carta.embed.containment import SourceGuard, docs_root_problem
 from carta.embed.sidecar_walk import iter_sidecar_files
 from carta.embed.visual_queue import VISUAL_TEXT_CHUNKS_KEY
 from carta.qdrant import make_client
@@ -319,7 +319,7 @@ def detect_disconnected_files(repo_root: Path, cfg: dict, sidecar_registry: dict
 
     docs_root = repo_root / cfg.get("docs_root", "docs")
 
-    if not docs_root.exists():
+    if docs_root_problem(repo_root, str(docs_root)) or not docs_root.exists():
         return issues
 
     # Collect all files with sidecars or chunks

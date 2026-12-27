@@ -15,6 +15,7 @@ from pathlib import Path
 import yaml
 
 from carta.config import NOTE_DOC_TYPES, collection_for_doc_type
+from carta.embed.containment import require_writable, write_problem
 
 
 def _slugify(text: str, max_words: int = 6) -> str:
@@ -62,6 +63,10 @@ def capture_note(cfg: dict, repo_root: Path, text: str, *,
         raise ValueError("note text is empty")
 
     target_dir = Path(repo_root) / _note_dir(cfg, note_type)
+    why = write_problem(repo_root, target_dir, cfg)
+    if why:
+        raise ValueError(f"note not written: {why}. Fix memory.quirks_dir / memory.notes_dir "
+                         f"in .carta/config.yaml")
     target_dir.mkdir(parents=True, exist_ok=True)
 
     slug = _slugify(title or text)
@@ -71,6 +76,7 @@ def capture_note(cfg: dict, repo_root: Path, text: str, *,
     while path.exists():
         path = target_dir / f"{today}-{slug}-{n}.md"
         n += 1
+    require_writable(repo_root, path, cfg)  # the name may be a dangling link
 
     frontmatter = {
         "doc_type": note_type,

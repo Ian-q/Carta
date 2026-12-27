@@ -67,6 +67,8 @@ def check_wrapper(repo_root: Path, *, python3_has_yaml: Optional[Callable[[], bo
     src = packaged_wrapper()
 
     def _refresh() -> bool:
+        from carta.embed.containment import require_writable
+        require_writable(repo_root, installed)
         installed.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, installed)
         installed.chmod(installed.stat().st_mode | 0o111)
