@@ -711,7 +711,8 @@ def _get_embed_scan_dirs(cfg: dict) -> list:
 
 
 def check_embed_induction_needed(repo_root: Path, cfg: dict = None) -> list:
-    """Flag embeddable files (PDFs, audio) that have no sidecar or status: pending."""
+    """Flag embeddable files (PDFs, audio) with no sidecar or an unfinished one."""
+    from carta.embed.staleness import REPICKABLE_STATUSES
     issues = []
     scan_dirs = _get_embed_scan_dirs(cfg or {})
     for scan_dir in scan_dirs:
@@ -734,12 +735,13 @@ def check_embed_induction_needed(repo_root: Path, cfg: dict = None) -> list:
                 })
             else:
                 data = parse_sidecar(sidecar)
-                if data and data.get("status") == "pending":
+                if data and data.get("status") in REPICKABLE_STATUSES:
                     issues.append({
                         "type": "embed_induction_needed",
                         "severity": "warning",
                         "doc": rel,
-                        "detail": "Sidecar exists but status is 'pending' — not yet embedded.",
+                        "detail": f"Sidecar exists but status is '{data['status']}' — "
+                                  f"not yet embedded.",
                     })
     return issues
 

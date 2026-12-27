@@ -223,6 +223,12 @@ def _join_abandoned_workers(abandoned: list, grace_s: float) -> list[str]:
     return still_running
 
 
+def _inside_repo(repo_root: Path, rel: str) -> bool:
+    """True if ``repo_root / rel`` is the repository or a path in it, ``..`` resolved."""
+    root = os.path.abspath(repo_root)
+    return Path(os.path.abspath(os.path.join(root, rel))).is_relative_to(root)
+
+
 def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
               stale_only: bool = False) -> dict:
     """Run the embed pipeline on all pending and changed files under repo_root.
@@ -259,6 +265,17 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
                      "no_text_content": 0, "reembedded": 0, "hashes_backfilled": 0,
                      "failed": [], "partial": [], "errors": [], "timed_out": [],
                      "still_running": []}
+
+    # The config is usually committed, so docs_root comes from the repository: it must
+    # not make this command index (and upload) files elsewhere on the machine. A
+    # docs/ folder that is itself a symlink is accepted: the path is inside the repo.
+    docs_root = str(cfg.get("docs_root") or "docs/")
+    if not _inside_repo(repo_root, docs_root):
+        err = (f"carta embed: ERROR — docs_root {docs_root!r} is outside the repository "
+               f"{repo_root}. Fix docs_root in .carta/config.yaml.")
+        print(err, file=sys.stderr, flush=True)
+        summary["errors"].append(err)
+        return summary
 
     # Migrate any co-located sidecars from old format to .carta/sidecars/
     # (fenced: never enters worktrees, nested repos or excluded paths).
@@ -311,7 +328,7 @@ def run_embed(repo_root: Path, cfg: dict, verbose: bool = False, progress=None,
 
     # Auto-induct any supported files that lack a sidecar (e.g. after sidecar deletion).
     # Extension matching is case-insensitive so uppercase .PDF is inducted like .pdf.
-    docs_root_path = repo_root / cfg.get("docs_root", "docs/")
+    docs_root_path = repo_root / docs_root
     if docs_root_path.is_dir():
         for file_path in _iter_inductable_files(
                 docs_root_path, repo_root=repo_root,

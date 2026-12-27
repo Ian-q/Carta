@@ -11,8 +11,8 @@ from typing import Optional
 from carta.embed.induct import sidecar_path, write_sidecar
 from carta.embed.sidecar_io import load_sidecar_for_update
 from carta.embed.lifecycle import compute_file_hash
+from carta.embed.sidecar_walk import COMPANIONS_DIR as _COMPANIONS
 
-_COMPANIONS = (".carta", "companions")
 
 
 def _enrichment_cfg(cfg: dict) -> dict:

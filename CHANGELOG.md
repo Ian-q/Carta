@@ -4,6 +4,18 @@ All notable changes to **carta-cc** are documented here. The format is loosely b
 
 ## [Unreleased]
 
+## [0.21.1] — 2026-12-27
+
+**A security fix for `carta import`, and repairs for index states that nothing could clear.** Anyone who imports bundles made by someone else should upgrade.
+
+### Security
+- **`carta import` no longer trusts the bundle.** A crafted bundle could make import upload a file from your machine to a server the bundle chose (affects 0.7.0 to 0.21.0). Import now checks the whole manifest before any request or write, uploads only regular files from the bundle's `snapshots/`, and refuses links and paths that lead outside it. It restores into the new `--qdrant-url`, else the project's own config; a bundle's server on another machine needs your confirmation and is refused without a terminal. A new `config.yaml` takes only the settings that must match the imported vectors (embedding models, chunking, hybrid search) and lists what it left out. `--force` replaces another project's collections only after you confirm or pass `--replace-project NAME`. `carta embed` also refuses a `docs_root` outside the repository. (#224)
+
+### Fixed
+- **`carta audit` matches sidecars and points by source path (#219).** It keyed on a `sidecar_id` nothing writes, so it ignored every sidecar and reported healthy files. It now also covers notes, ignores files that were only touched, and reports a failed Qdrant scan as an error. Issues carry `file_path` instead of `sidecar_id`. The previous-generation stale flag, disabled by the same guard, works again.
+- **Companion notes keep their sidecars (#220).** Sidecars under `.carta/sidecars/.carta/companions/` were treated as nested junk, ignored by every reader and quarantined by `carta doctor --fix`. They are now read, exported and imported; sidecar trees copied from worktrees are still junk.
+- **Embed states that nothing could clear (#221).** `carta embed` picks up `pending_embed`, and `carta status` counts all unfinished files as pending. `carta embed --repair` clears mismatches for missing files and for visual points with no recorded pages. `carta doctor` and `carta audit` report deleted documents that are still searchable, and the new `carta embed --purge-orphans` (`--yes`) deletes them after asking. In a git repository a file counts as deleted only if the current branch's history deleted it. Files that another worktree, registered checkout or branch still has are kept, as is everything while a git worktree is not on disk or git cannot search the history; `--repair` now follows the same rule. `--include-unverified` also deletes files git has no record of.
+
 ## [0.21.0] — 2026-12-24
 
 **A hardening release from a whole-repo audit: safer hooks and init, a sturdier embed pipeline, and tag-driven releases.** `carta embed` no longer reaches into git worktrees, honours `excluded_paths` when inducting, writes sidecars atomically and stops writing when it times out; `carta doctor` finds and quarantines junk and orphan sidecars; MCP search now ranks like `carta search`; and `carta init`, the prompt hook and session memory no longer trust content or endpoints from the repository being worked in.

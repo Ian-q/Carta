@@ -17,7 +17,7 @@ from carta.embed.induct import read_sidecar, sidecar_path
 from carta.embed.schedule import age_text, index_age
 from carta.embed.sidecar_walk import iter_sidecar_files
 from carta.embed.staleness import (
-    REEMBED_KINDS, UNHASHED_CHANGED, UNHASHED_UNCHANGED, classify,
+    REEMBED_KINDS, REPICKABLE_STATUSES, UNHASHED_CHANGED, UNHASHED_UNCHANGED, classify,
 )
 from carta.statusline import (
     _pid_alive, _fmt_elapsed, _fmt_chunks, STALE_WINDOW_S,
@@ -27,7 +27,7 @@ from carta.statusline import (
 # The embed pipeline writes "embedded" on success (carta/embed/file_embed.py); "done"
 # is accepted for legacy/forward compatibility. Both roll up to the "done" count.
 _DONE_STATUSES = ("embedded", "done")
-_CORPUS_STATUSES = ("pending", "stale", "extraction_failed", "no_text_content")
+_CORPUS_STATUSES = ("stale", "extraction_failed", "no_text_content")
 
 
 def _read_json(path: Path):
@@ -108,6 +108,8 @@ def _gather_corpus(repo_root: Path) -> dict:
         st = data.get("status")
         if st in _DONE_STATUSES:
             counts["done"] += 1
+        elif st in REPICKABLE_STATUSES:  # the next `carta embed` picks these up (#221)
+            counts["pending"] += 1
         elif st in _CORPUS_STATUSES:
             counts[st] += 1
         else:
@@ -464,7 +466,9 @@ def format_other(snap: dict, *, color: bool = True) -> str:
             parts.append(f"{co['stale']} stale")
         if co.get("changed"):
             parts.append(f"{co['changed']} changed")
-        if co["total"] and not co["pending"] and not co["stale"] and not co.get("changed"):
+        if co.get("other"):
+            parts.append(f"{co['other']} other")
+        if co["total"] and not any(co.get(k) for k in ("pending", "stale", "changed", "other")):
             parts.append("all done")
         summary = " · ".join(parts)
     age = snap.get("index_age")
