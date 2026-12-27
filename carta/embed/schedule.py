@@ -196,6 +196,7 @@ def run_if_due(repo_root: Path, cfg: dict, lock_path: Path) -> int:
     import contextlib
     import io
     import sys
+    import warnings
 
     from carta.embed.lock import EmbedLockHeld, embed_lock
 
@@ -209,7 +210,9 @@ def run_if_due(repo_root: Path, cfg: dict, lock_path: Path) -> int:
             if not has_work(repo_root, cfg):
                 record_run(repo_root)
                 return 0
-            from carta.embed.orchestrator import run_embed
+            with warnings.catch_warnings():     # newer PyMuPDF warns on `import fitz`
+                warnings.filterwarnings("ignore", category=FutureWarning, module="fitz")
+                from carta.embed.orchestrator import run_embed
             with contextlib.redirect_stdout(io.StringIO()):
                 summary = run_embed(repo_root, cfg, verbose=False)
     except EmbedLockHeld:

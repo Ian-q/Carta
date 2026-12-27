@@ -106,6 +106,16 @@ def test_failure_goes_to_stderr_and_stays_due(repo, monkeypatch, capsys):
     assert schedule.is_due(repo, {})
 
 
+def test_a_real_run_prints_only_the_problem(repo):
+    (repo / ".carta" / "config.yaml").write_text(
+        "project_name: demo\nqdrant_url: http://127.0.0.1:1\n")
+    (repo / "docs" / "a.md").write_text("# A\n")
+    out = subprocess.run([sys.executable, "-m", "carta", "embed", "--if-due"],
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 1 and out.stdout == ""
+    assert "not reachable" in out.stderr and "FutureWarning" not in out.stderr
+
+
 @pytest.mark.parametrize("extra", [["docs/a.md"], ["--visual"], ["--repair"]])
 def test_does_not_combine(repo, monkeypatch, extra):
     code, m = _if_due(monkeypatch, *extra)
