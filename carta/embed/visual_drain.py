@@ -1,8 +1,9 @@
 """The ``carta embed --visual`` drain (pass 2 of two-pass visual embedding).
 
-Works through every sidecar's ``visual_pending`` pages one at a time: OCR/vision
-text into the text collection and ColPali page embeddings into ``_visual``, with
-a per-page no-progress watchdog, checkpointing each page as it finishes.
+Works through every sidecar's ``visual_pending`` pages: OCR/vision text into the
+text collection and ColPali page embeddings into ``_visual``, with a per-page
+no-progress watchdog, checkpointing each page as it finishes. Pages are taken in
+batches so each model loads once per batch, not once per page (#238).
 """
 
 import functools
@@ -80,6 +81,49 @@ def _visual_chunk_index_pass2(page: int, i: int) -> str:
     return f"visual:{page}:{i}"
 
 
+def _extract_page(sidecar: dict, page: int, repo_root: Path, router, deep: bool = False,
+                  watch: Optional["_PageWatch"] = None) -> tuple[list[dict], list[dict]]:
+    """``(chunks, failed calls)`` of the OCR and vision models for one 1-indexed page.
+
+    A file flagged for deep scan (``deep=True``) is tiled for both models. A page
+    that classifies VECTOR_DRAWING is tiled for OCR and described once, from the
+    whole page (#238). Any other page takes the normal ``router._route``.
+    """
+    try:
+        import fitz as _fitz
+    except ImportError as e:
+        raise RuntimeError("PyMuPDF (fitz) is required for visual drainer") from e
+
+    from carta.mupdf_util import mupdf_quiet
+    from carta.vision.classifier import PageClass
+    file_path = repo_root / sidecar.get("current_path", "")
+    with mupdf_quiet():
+        try:
+            doc = _fitz.open(str(file_path))
+        except Exception as exc:
+            raise RuntimeError(f"Cannot open PDF {file_path}: {exc}") from exc
+        try:
+            if page < 1 or page > len(doc):
+                raise RuntimeError(
+                    f"Page {page} out of range (PDF has {len(doc)} pages)"
+                )
+            fitz_page = doc[page - 1]
+            if watch is not None:
+                router.cancel_event = watch.cancel  # stops _route's model calls too
+            profile = router.analyzer.analyze(fitz_page)
+            _pop_router_failures(router, page)  # drop leftovers from an earlier attempt
+            if deep or profile.page_class is PageClass.VECTOR_DRAWING:
+                kwargs = {} if deep else {"whole_page_figure": True}
+                if watch is not None:
+                    kwargs.update(cancel_event=watch.cancel, on_progress=watch.beat)
+                chunks = router.extract_page_deep(fitz_page, page, **kwargs)
+            else:
+                chunks = router._route(fitz_page, page, profile, doc)
+        finally:
+            doc.close()
+    return chunks, _pop_router_failures(router, page)
+
+
 def _visual_embed_one_page(
     sidecar: dict,
     page: int,
@@ -99,9 +143,7 @@ def _visual_embed_one_page(
         Pass-2 chunks receive a pass-2-specific chunk_index token so their point
         IDs are disjoint from pass-1 text chunks for the same file. Runs
         unconditionally — the OCR/vision drain is not scoped by colpali_scoped_paths.
-        A file flagged for deep scan (``deep=True``) or a page that classifies
-        VECTOR_DRAWING routes through ``router.extract_page_deep`` (high-DPI
-        tiled two-prompt extraction) instead of the normal ``router._route``.
+        See ``_extract_page`` for how a page is routed.
     (b) ColPali for the page via ColPaliEmbedder.embed_pdf_pages(page_nums=[page])
         → upsert_visual_pages (_visual collection). Gated by colpali_scoped_paths
         (_colpali_path_in_scope) — the only step in this function that scope gates.
@@ -131,48 +173,13 @@ def _visual_embed_one_page(
     nothing was replaced, so the page's previous points and count stand.
     ``failed_descriptions`` lists the router's failed model calls for the page.
     """
-    try:
-        import fitz as _fitz
-    except ImportError as e:
-        raise RuntimeError("PyMuPDF (fitz) is required for visual drainer") from e
-
     current_path = sidecar.get("current_path", "")
-    file_path = repo_root / current_path
-    slug = sidecar.get("slug", file_path.stem)
+    slug = sidecar.get("slug", (repo_root / current_path).stem)
     chunking = cfg.get("embed", {}).get("chunking", {}) or {}
     max_tokens = chunking.get("max_tokens", 400)
 
     # ── (a) GLM-OCR text → hybrid text index ─────────────────────────────────
-    from carta.mupdf_util import mupdf_quiet
-    with mupdf_quiet():
-        try:
-            doc = _fitz.open(str(file_path))
-        except Exception as exc:
-            raise RuntimeError(f"Cannot open PDF {file_path}: {exc}") from exc
-        try:
-            if page < 1 or page > len(doc):
-                raise RuntimeError(
-                    f"Page {page} out of range (PDF has {len(doc)} pages)"
-                )
-            fitz_page = doc[page - 1]
-
-            from carta.vision.classifier import PageClass
-
-            if watch is not None:
-                router.cancel_event = watch.cancel  # stops _route's model calls too
-            profile = router.analyzer.analyze(fitz_page)
-            _pop_router_failures(router, page)  # drop leftovers from an earlier attempt
-            if deep or profile.page_class is PageClass.VECTOR_DRAWING:
-                if watch is not None:
-                    chunks = router.extract_page_deep(
-                        fitz_page, page, cancel_event=watch.cancel, on_progress=watch.beat)
-                else:
-                    chunks = router.extract_page_deep(fitz_page, page)
-            else:
-                chunks = router._route(fitz_page, page, profile, doc)
-        finally:
-            doc.close()
-    failed_descriptions = _pop_router_failures(router, page)
+    chunks, failed_descriptions = _extract_page(sidecar, page, repo_root, router, deep, watch)
     if watch is not None:
         watch.check()  # timed out during OCR: write nothing for this page
         watch.beat()
@@ -562,6 +569,104 @@ def _discover_missing_vectors(repo_root: Path, cfg: dict) -> list[tuple]:
     return out
 
 
+class _PageJob:
+    """One queued page: what it needs, and what this run found out about it (#238)."""
+
+    def __init__(self, sc_path, sc: dict, page: int, calls: dict[str, int]) -> None:
+        self.sc_path, self.sc, self.page, self.calls = sc_path, sc, page, calls
+        self.redo = page in (sc.get(VISUAL_REDO_KEY) or [])
+        self.flagged = sc.get("deep_scan") == "requested"
+        self.deep = self.flagged or (self.redo and sc.get("deep_scan") == "done")
+        self.error: Optional[Exception] = None
+
+    @property
+    def rel_path(self) -> str:
+        return self.sc.get("current_path") or ""
+
+
+def _plan_pages(queued: list[tuple], repo_root: Path, router) -> list[_PageJob]:
+    """Every queued page with the model calls it is expected to need (#238).
+
+    Flagged files keep their place at the front; then come the pages that need no
+    figure model, then the rest, each in the queue's order. A page that cannot be
+    read here is planned as one OCR call and reports its error when it is drained.
+    """
+    from carta.mupdf_util import mupdf_quiet
+    jobs = []
+    for sc_path, sc in queued:
+        doc = None
+        try:
+            import fitz
+            with mupdf_quiet():
+                doc = fitz.open(str(repo_root / (sc.get("current_path") or "")))
+        except Exception:
+            pass
+        for page in list(sc.get(VISUAL_PENDING_KEY) or []):
+            job = _PageJob(sc_path, sc, page, {})
+            try:
+                if page < 1:
+                    raise IndexError(page)
+                with mupdf_quiet():
+                    calls = router.planned_calls(doc[page - 1], deep=job.deep)
+                job.calls = {str(m): int(n) for m, n in calls.items()}
+            except Exception:
+                job.calls = {str(router.ocr_model): 1}
+            jobs.append(job)
+        if doc is not None:
+            doc.close()
+    jobs.sort(key=lambda j: 0 if j.flagged else 1 + _needs_figures(j, router))
+    return jobs
+
+
+def _needs_figures(job: _PageJob, router) -> bool:
+    """Whether ``job`` is known to need a model other than the OCR model."""
+    return any(model != str(router.ocr_model) for model in job.calls)
+
+
+def _batches(jobs: list[_PageJob], max_calls: int):
+    """Consecutive jobs in groups of about ``max_calls`` model calls, at least one page."""
+    batch: list[_PageJob] = []
+    size = 0
+    for job in jobs:
+        n = max(1, sum(job.calls.values()))
+        if batch and size + n > max_calls:
+            yield batch
+            batch, size = [], 0
+        batch.append(job)
+        size += n
+    if batch:
+        yield batch
+
+
+def _sum_calls(jobs: list[_PageJob]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for job in jobs:
+        for model, n in job.calls.items():
+            out[model] = out.get(model, 0) + n
+    return out
+
+
+def _time_left(jobs: list[_PageJob], router, store_s: float) -> str:
+    """"about 2.1 h left", from this run's own measured speed; "" when unknown.
+
+    ``store_s`` is the measured time per page outside the models. A model not
+    called yet is named rather than guessed at.
+    """
+    stats = getattr(router, "call_stats", None)
+    if not jobs or not isinstance(stats, dict):
+        return ""
+    seconds = store_s * len(jobs)
+    untimed = []
+    for model, n in _sum_calls(jobs).items():
+        made, spent = stats.get(model) or (0, 0.0)
+        if made:
+            seconds += n * spent / made
+        else:
+            untimed.append(f"{n} {model} call(s), not timed yet")
+    left = f"{seconds / 3600:.1f} h" if seconds >= 5400 else f"{max(1, round(seconds / 60))} min"
+    return f"about {left} left" + (f" plus {', '.join(untimed)}" if untimed else "")
+
+
 def run_visual_embed(
     repo_root: Path,
     cfg: dict,
@@ -569,8 +674,9 @@ def run_visual_embed(
     progress=None,
     retry_failed: bool = False,
     redo_repeated: bool = False,
+    ocr_only: bool = False,
 ) -> dict:
-    """Drain the visual_pending queue: OCR text + ColPali per page, one at a time.
+    """Drain the visual_pending queue: OCR text + ColPali per page.
 
     Discovers every sidecar with a non-empty ``visual_pending`` list, then for
     each pending page runs (a) glm-ocr text extraction → hybrid text index and
@@ -590,6 +696,13 @@ def run_visual_embed(
         redo_repeated: Re-queue every page whose stored OCR text is a runaway
             repetition (#229) before draining. Nothing is deleted for matching:
             a page's old text goes only once its replacement is stored.
+        ocr_only: Leave every page that needs the figure model pending (#238).
+
+    The OCR and figure models may not fit in GPU memory together, and embedding a
+    page's text loads a third, so pages are taken in batches of about
+    ``embed.visual_batch_calls`` model calls (#238): the OCR model runs for the
+    whole batch, then the figure model for the pages that need it, then the pages
+    are stored one by one. An interrupted run repeats at most one batch.
 
     Each drained page also writes its OCR text-chunk count to the sidecar's
     ``visual_text_chunks`` map (#147) and its failed model calls, if any, to
@@ -599,8 +712,8 @@ def run_visual_embed(
         Summary dict: ``{"pages_embedded": int, "pages_failed": int, "files": int,
         "descriptions_failed": int, "pages_with_failed_descriptions": int,
         "pages_requeued": int, "pages_degraded": int (text kept from a call that
-        did not finish, #229), "files_missing": [rel], "pages_timed_out":
-        ["rel:page"]}``, plus ``"stopped_early": reason`` when a timed-out
+        did not finish, #229), "pages_left": int (left pending by ``ocr_only``),
+        "files_missing": [rel], "pages_timed_out": ["rel:page"]}``, plus ``"stopped_early": reason`` when a timed-out
         page did not stop in time and the drain ended early. ``descriptions_failed`` counts failed model
         calls on pages that were otherwise stored (so still marked done).
         ``colpali`` says whether page vectors were made: ``"on"``, ``"off"``
@@ -613,7 +726,7 @@ def run_visual_embed(
     summary: dict = {"pages_embedded": 0, "pages_failed": 0, "files": 0,
                      "descriptions_failed": 0, "pages_with_failed_descriptions": 0,
                      "pages_requeued": 0, "files_missing": [], "pages_timed_out": [], "vectors_added": 0,
-                     "pages_degraded": 0}
+                     "pages_degraded": 0, "pages_left": 0}
 
     colpali = summary["colpali"] = _colpali_mode(cfg)
 
@@ -634,18 +747,34 @@ def run_visual_embed(
     summary["files"] = len(queued)
     # Listed before the queue is drained: pages finished by this run need no backfill.
     backfill = _discover_missing_vectors(repo_root, cfg) if colpali == "on" else []
-    total_pages = (sum(len(sc.get(VISUAL_PENDING_KEY, []) or []) for _, sc in queued)
-                   + sum(len(pages) for _, _, pages in backfill))
-
-    # Status-line widget: track the --visual drain too (not just `carta embed`).
-    status = StatusWriter(repo_root, enabled=cfg.get("embed", {}).get("status_file", True))
-    status.start(total_pages)
 
     # Construct router and embedder ONCE for the entire drain — not per page.
     from carta.vision.router import SmartRouter
     embed_cfg = cfg.get("embed", {}) or {}
     router = SmartRouter(cfg)
     embedder = _make_colpali_embedder(cfg, repo_root) if colpali == "on" else None
+
+    jobs = _plan_pages(queued, repo_root, router)
+    pages_open: dict[str, int] = {}  # pages of each file not finished by this run
+    for job in jobs:
+        pages_open[str(job.sc_path)] = pages_open.get(str(job.sc_path), 0) + 1
+    if ocr_only:
+        n_all = len(jobs)
+        jobs = [j for j in jobs if not _needs_figures(j, router)]
+        summary["pages_left"] = n_all - len(jobs)
+    if jobs:
+        n_figures = sum(_needs_figures(j, router) for j in jobs)
+        calls = ", ".join(f"{n} to {m}" for m, n in _sum_calls(jobs).items())
+        print(f"  visual: {len(jobs)} page(s) to do, {n_figures} of them with figures to "
+              f"describe; about {sum(_sum_calls(jobs).values())} model call(s) ({calls}).",
+              flush=True)
+    if summary["pages_left"]:
+        print(f"  visual: leaving {summary['pages_left']} page(s) that need the figure model "
+              f"pending (--ocr-only).", flush=True)
+
+    # Status-line widget: track the --visual drain too (not just `carta embed`).
+    status = StatusWriter(repo_root, enabled=cfg.get("embed", {}).get("status_file", True))
+    status.start(len(jobs) + sum(len(pages) for _, _, pages in backfill))
 
     from carta.config import DEFAULTS
     page_timeout_s = embed_cfg.get("visual_timeout_s", DEFAULTS["embed"]["visual_timeout_s"])
@@ -678,86 +807,156 @@ def run_visual_embed(
             raise exc
 
     idx = 0
+    text_counts_of: dict[str, Optional[dict]] = {}
+
+    def run_model(job: _PageJob, model: Optional[str]) -> bool:
+        """Make one page's calls to ``model`` (None: to any) and keep the answers.
+
+        True when the page needs another model. An error is kept on the job.
+        """
+        from carta.vision.router import ModelDeferred
+        watch = _PageWatch()
+        router.only_model, router.quiet = model, True
+        try:
+            _run_page_with_timeout(
+                functools.partial(_extract_page, job.sc, job.page, repo_root, router,
+                                  job.deep, watch),
+                page_timeout_s, watch=watch, grace_s=cancel_grace_s)
+        except ModelDeferred:
+            return True
+        except _PageTimeout as e:
+            job.error = e
+        except _DrainStopped as e:
+            timed_out(e, job.rel_path, job.page, "left pending")
+        except Exception:
+            pass  # not a model failure (those are recorded): storing the page reports it
+        finally:
+            router.only_model, router.quiet = None, False
+        return False
+
+    def page_failed(job: _PageJob, exc: Exception) -> None:
+        summary["pages_failed"] += 1
+        status.file_done(errors=1)
+        print(f"  visual: page {job.page} of {job.rel_path} failed: {exc} (left pending)",
+              flush=True)
+
+    def store_page(job: _PageJob) -> bool:
+        """Store one page and checkpoint its sidecar; False when it stays pending."""
+        sc, page, redo = job.sc, job.page, job.redo
+        key = str(job.sc_path)
+        if key not in text_counts_of:
+            text_counts_of[key] = _drain_text_counts(sc, client, cfg, job.rel_path)
+        text_counts = text_counts_of[key]
+        watch = _PageWatch()
+        # A redo replaces text only: the page image has not changed, so its
+        # ColPali vector stands unless it never had one.
+        has_vector = redo and page not in (sc.get(VISUAL_TEXT_ONLY_KEY) or [])
+        page_kwargs = {"deep": job.deep, "watch": watch}
+        if redo:
+            page_kwargs["redo"] = True
+        try:
+            if job.error is not None:
+                raise job.error
+            result = _run_page_with_timeout(
+                functools.partial(
+                    _visual_embed_one_page,
+                    sc, page, cfg, client, repo_root, router,
+                    None if has_vector else embedder, verbose, **page_kwargs),
+                page_timeout_s, watch=watch, grace_s=cancel_grace_s,
+            )
+            move_to_done(sc, page)
+            updates = {
+                VISUAL_PENDING_KEY: sc[VISUAL_PENDING_KEY],
+                VISUAL_DONE_KEY: sc[VISUAL_DONE_KEY],
+            }
+            info = result if isinstance(result, dict) else {}
+            n_text = info.get("text_chunks")
+            if text_counts is not None and isinstance(n_text, int):
+                if n_text:
+                    text_counts[page] = n_text
+                else:
+                    text_counts.pop(page, None)
+                sc[VISUAL_TEXT_CHUNKS_KEY] = dict(sorted(text_counts.items()))
+                updates[VISUAL_TEXT_CHUNKS_KEY] = sc[VISUAL_TEXT_CHUNKS_KEY]
+            failed_calls = list(info.get("failed_descriptions") or [])
+            prior_failed = dict(sc.get(VISUAL_FAILED_KEY) or {})
+            if failed_calls:
+                prior_failed[page] = failed_calls
+                n_failed = sum(1 for f in failed_calls if not f.get("degraded"))
+                summary["descriptions_failed"] += n_failed
+                summary["pages_with_failed_descriptions"] += bool(n_failed)
+                summary["pages_degraded"] += n_failed < len(failed_calls)
+            else:
+                prior_failed.pop(page, None)
+            if failed_calls or VISUAL_FAILED_KEY in sc:
+                sc[VISUAL_FAILED_KEY] = dict(sorted(prior_failed.items()))
+                updates[VISUAL_FAILED_KEY] = sc[VISUAL_FAILED_KEY]
+            if redo:
+                sc[VISUAL_REDO_KEY] = [p for p in sc[VISUAL_REDO_KEY] if p != page]
+                updates[VISUAL_REDO_KEY] = sc[VISUAL_REDO_KEY]
+            if not has_vector and set_text_only(sc, page, embedder is None):
+                updates[VISUAL_TEXT_ONLY_KEY] = sc[VISUAL_TEXT_ONLY_KEY]
+            _update_sidecar(job.sc_path, updates)
+        except (_PageTimeout, _DrainStopped) as e:
+            timed_out(e, job.rel_path, page, "left pending")
+            return False
+        except Exception as e:
+            page_failed(job, e)
+            return False
+        summary["pages_embedded"] += 1
+        status.file_done(embedded=1)
+        return True
+
+    def finish_file(job: _PageJob) -> None:
+        """After a file's last page: sweep its stale visual points.
+
+        Never runs while a page of the file is still pending, so it cannot delete a
+        page that is going to be retried (mirrors the text lane's "clean up only
+        after complete success" guard after upsert_chunks).
+        """
+        sc = job.sc
+        if not job.rel_path or not sc.get(VISUAL_DONE_KEY):
+            return
+        if embedder is not None or _has_visual_collection(client, cfg):
+            _delete_visual_orphans(client, cfg, job.rel_path, list(sc[VISUAL_DONE_KEY]))
+        if sc.get("deep_scan") == "requested":
+            _update_sidecar(job.sc_path, {"deep_scan": "done"})
+
+    batch_calls = max(1, int(embed_cfg.get(
+        "visual_batch_calls", DEFAULTS["embed"]["visual_batch_calls"])))
+    n_done, store_total_s = 0, 0.0
     try:
-        for sc_path, sc in queued:
-            rel_path = sc.get("current_path") or ""
-            file_failed = False
-            deep = sc.get("deep_scan") == "requested"
-            text_counts = _drain_text_counts(sc, client, cfg, rel_path)
-            for page in list(sc.get(VISUAL_PENDING_KEY, []) or []):
+        for batch in _batches(jobs, batch_calls):
+            router.answers = {}
+            waiting = []
+            for job in batch:
+                status.file_start(idx + 1, f"page {job.page} of {job.rel_path}")
+                if job.calls and run_model(job, router.ocr_model):
+                    waiting.append(job)
+            if not ocr_only:
+                for job in waiting:
+                    status.file_start(idx + 1, f"page {job.page} of {job.rel_path}")
+                    run_model(job, None)
+                waiting = []
+            started = time.monotonic()
+            for job in batch:
                 idx += 1
-                status.file_start(idx, f"page {page} of {rel_path}")
-                watch = _PageWatch()
-                redo = page in (sc.get(VISUAL_REDO_KEY) or [])
-                # A redo replaces text only: the page image has not changed, so its
-                # ColPali vector stands unless it never had one.
-                has_vector = redo and page not in (sc.get(VISUAL_TEXT_ONLY_KEY) or [])
-                page_kwargs = {"deep": deep, "watch": watch}
-                if redo:
-                    page_kwargs.update(redo=True, deep=deep or sc.get("deep_scan") == "done")
-                try:
-                    result = _run_page_with_timeout(
-                        functools.partial(
-                            _visual_embed_one_page,
-                            sc, page, cfg, client, repo_root, router,
-                            None if has_vector else embedder, verbose, **page_kwargs),
-                        page_timeout_s, watch=watch, grace_s=cancel_grace_s,
-                    )
-                    move_to_done(sc, page)
-                    updates = {
-                        VISUAL_PENDING_KEY: sc[VISUAL_PENDING_KEY],
-                        VISUAL_DONE_KEY: sc[VISUAL_DONE_KEY],
-                    }
-                    info = result if isinstance(result, dict) else {}
-                    n_text = info.get("text_chunks")
-                    if text_counts is not None and isinstance(n_text, int):
-                        if n_text:
-                            text_counts[page] = n_text
-                        else:
-                            text_counts.pop(page, None)
-                        sc[VISUAL_TEXT_CHUNKS_KEY] = dict(sorted(text_counts.items()))
-                        updates[VISUAL_TEXT_CHUNKS_KEY] = sc[VISUAL_TEXT_CHUNKS_KEY]
-                    failed_calls = list(info.get("failed_descriptions") or [])
-                    prior_failed = dict(sc.get(VISUAL_FAILED_KEY) or {})
-                    if failed_calls:
-                        prior_failed[page] = failed_calls
-                        n_failed = sum(1 for f in failed_calls if not f.get("degraded"))
-                        summary["descriptions_failed"] += n_failed
-                        summary["pages_with_failed_descriptions"] += bool(n_failed)
-                        summary["pages_degraded"] += n_failed < len(failed_calls)
-                    else:
-                        prior_failed.pop(page, None)
-                    if failed_calls or VISUAL_FAILED_KEY in sc:
-                        sc[VISUAL_FAILED_KEY] = dict(sorted(prior_failed.items()))
-                        updates[VISUAL_FAILED_KEY] = sc[VISUAL_FAILED_KEY]
-                    if redo:
-                        sc[VISUAL_REDO_KEY] = [p for p in sc[VISUAL_REDO_KEY] if p != page]
-                        updates[VISUAL_REDO_KEY] = sc[VISUAL_REDO_KEY]
-                    if not has_vector and set_text_only(sc, page, embedder is None):
-                        updates[VISUAL_TEXT_ONLY_KEY] = sc[VISUAL_TEXT_ONLY_KEY]
-                    _update_sidecar(sc_path, updates)
-                    summary["pages_embedded"] += 1
-                    status.file_done(embedded=1)
-                except (_PageTimeout, _DrainStopped) as e:
-                    file_failed = True
-                    timed_out(e, rel_path, page, "left pending")
-                except Exception as e:
-                    file_failed = True
-                    summary["pages_failed"] += 1
-                    status.file_done(errors=1)
-                    print(
-                        f"  visual: page {page} of {sc.get('current_path')} failed: {e} "
-                        f"(left pending)",
-                        flush=True,
-                    )
-            # Sweep the file's stale visual points only after a clean drain — never
-            # delete a page that's going to be retried (mirrors the text lane's
-            # "clean up only after complete success" guard after upsert_chunks).
-            if rel_path and not file_failed and sc.get(VISUAL_DONE_KEY):
-                if embedder is not None or _has_visual_collection(client, cfg):
-                    _delete_visual_orphans(client, cfg, rel_path, list(sc[VISUAL_DONE_KEY]))
-                if sc.get("deep_scan") == "requested":
-                    _update_sidecar(sc_path, {"deep_scan": "done"})
+                if job in waiting:  # a flattened page the OCR model found almost empty
+                    summary["pages_left"] += 1
+                    status.file_done(skipped=1)
+                    continue
+                status.file_start(idx, f"page {job.page} of {job.rel_path}")
+                if store_page(job):
+                    key = str(job.sc_path)
+                    pages_open[key] -= 1
+                    if not pages_open[key]:
+                        finish_file(job)
+            router.answers = None
+            store_total_s += time.monotonic() - started
+            n_done += len(batch)
+            left = _time_left(jobs[n_done:], router, store_total_s / n_done)
+            if left:
+                print(f"  visual: {n_done} of {len(jobs)} page(s) processed, {left}", flush=True)
         # Pages drained while ColPali was off or missing: add only their vectors (#226).
         for sc_path, sc, pages in backfill:
             rel_path = sc["current_path"]

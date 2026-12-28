@@ -1114,6 +1114,14 @@ The sidecar also records, per page, how many OCR text chunks the drain stored (`
 carta embed --visual --retry-failed
 ```
 
+**Batches, and doing the quick pages first.** The OCR model and the figure model often do not fit in GPU memory together, so the drain works in batches of about `embed.visual_batch_calls` model calls (default 120): it runs the OCR model for the whole batch, then the figure model for the pages that need it, then stores each page. Each model loads once per batch. An interrupted run repeats at most one batch. Pages that need only OCR are done first, after any flagged files. The drain prints how many model calls it expects before it starts, and the time left, from its own measured speed, after each batch.
+
+A scanned page takes one OCR call. A line drawing takes about ten: OCR on overlapping high-resolution tiles, so small labels are read, and one description of the whole page. To do only the pages that need no figure model, and leave drawings and pages with images for later:
+
+```bash
+carta embed --visual --ocr-only
+```
+
 **OCR that never finishes.** Every OCR and description call has an output cap (`embed.vision_max_tokens`, default 8192) and a time limit (`embed.vision_call_max_s`, default 600), and is stopped early once its output repeats itself. When a call is aborted or hits a limit, Carta keeps the text it read, trims the repeated end, and records the page under `visual_failed` with a `degraded` reason, so `--retry-failed` can redo it.
 
 The usual cause is an old copy of `glm-ocr`. Copies pulled before the model was republished in October 2026 lack the metadata that tells Ollama 0.30 and later where a page ends, so nearly every call is aborted or repeats the page. `carta doctor` warns about this; the fix is `ollama pull glm-ocr:latest` on the Ollama host.
@@ -1137,7 +1145,7 @@ carta flag docs/reference/controller-schematic.pdf --clear
 
 A flag marks the file high-priority and, for a PDF, queues every page again. The next
 `carta embed --visual` drains flagged files first, with the deep tier (`embed.deep_scan`: higher
-render DPI and overlapping tiles). Point ids are stable, so the redo overwrites the earlier pages
+render DPI and overlapping tiles, each one both read and described). Point ids are stable, so the redo overwrites the earlier pages
 in place. The file must sit under `docs_root`.
 
 **Typical workflow:**
@@ -1152,6 +1160,7 @@ carta embed --visual     # slow, resumable: OCR text + ColPali for queued pages
 ```yaml
 embed:
   two_pass_visual: true      # default true — set false to revert to inline visual processing
+  visual_batch_calls: 120    # --visual drain: model calls per batch; each model loads once per batch (1 = one page at a time)
   visual_timeout_s: 900      # --visual drain: cancel a page after this long with no progress (default: 900 s; 0 = unbounded)
   colpali_enabled: null      # null = auto (search _visual when it exists); true = force; false = off
 ```

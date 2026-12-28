@@ -4,6 +4,16 @@ All notable changes to **carta-cc** are documented here. The format is loosely b
 
 ## [Unreleased]
 
+### Added
+
+- **`carta embed --visual --ocr-only`** does the pages that need no figure model and leaves drawings and pages with images pending (#238).
+- **The visual drain says how much work is ahead**: the number of pages and model calls before it starts, and the time left, from its own measured speed, after each batch (#238).
+
+### Changed
+
+- **The visual drain loads each model once per batch.** On a GPU that cannot hold the OCR and figure models together, it used to reload both for every tile of a drawing, and the embedding model for every page. It now runs one model at a time over a batch of pages, sized by `embed.visual_batch_calls` (default 120), and does OCR-only pages first. An interrupted run repeats at most one batch (#238).
+- **A line drawing is described once, from the whole page**, instead of once per tile; OCR still reads it tile by tile. @@EVAL@@ Files marked with `carta flag` are still described tile by tile (#238).
+
 ## [0.22.0] — 2026-12-27
 
 **Carta now asks before it uses a server on another machine, and stays inside the repository it runs in.** A cloned repository can commit a `.carta/` folder, and earlier versions trusted it: it could choose where your prompts went, and make Carta read or change files elsewhere on your machine. Anyone who runs Carta in repositories written by other people should upgrade.

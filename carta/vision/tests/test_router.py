@@ -1488,3 +1488,81 @@ class TestFailureRecording:
         with patch.object(router, "_call_ollama_vision", side_effect=RuntimeError("timeout")):
             assert router._route_structured(page, 3) == []
         assert [f["model"] for f in router.pop_failures(3)] == [router.ocr_model]
+
+
+class TestModelBatching:
+    """#238: the drain runs a page once per model and replays the kept answers."""
+
+    def _router(self):
+        router = SmartRouter(_cfg(ocr_model="ocr", ollama_vision_model="fig"))
+        router.answers = {}
+        return router
+
+    def test_all_tiles_are_transcribed_before_any_is_described(self):
+        router = SmartRouter(_cfg(ocr_model="ocr", ollama_vision_model="fig"))
+        page = _deep_page(0.0, 0.0, 1000.0, 200.0)
+        with patch.object(router, "_call_ollama_vision", return_value="txt") as call:
+            router.extract_page_deep(page, 1)
+        models = [c.kwargs["model"] for c in call.call_args_list]
+        assert models == sorted(models, reverse=True) and len(set(models)) == 2
+
+    def test_whole_page_figure_makes_one_description(self):
+        router = SmartRouter(_cfg(ocr_model="ocr", ollama_vision_model="fig"))
+        page = _deep_page(0.0, 0.0, 1000.0, 200.0)
+        page.rect.width, page.rect.height = 1000.0, 200.0
+        with patch.object(router, "_call_ollama_vision", return_value="txt"):
+            chunks = router.extract_page_deep(page, 1, whole_page_figure=True)
+        figures = [c for c in chunks if c["extraction"] == "structure"]
+        assert len(figures) == 1 and "tile" not in figures[0]
+        assert len(chunks) > 2
+
+    def test_call_to_another_model_is_deferred_not_recorded_as_failed(self):
+        from carta.vision.router import ModelDeferred
+        router = self._router()
+        router.only_model = "ocr"
+        with patch.object(router, "_call_ollama_vision", return_value="txt") as call:
+            with pytest.raises(ModelDeferred):
+                router.extract_page_deep(_deep_page(), 1)
+            router.only_model = None
+            chunks = router.extract_page_deep(_deep_page(), 1)
+        assert [c.kwargs["model"] for c in call.call_args_list] == ["ocr", "fig"]
+        assert len(chunks) == 2
+        assert router.pop_failures(1) == []
+
+    def test_kept_answer_keeps_its_problem_and_a_failure_stays_a_failure(self):
+        from carta.vision.stream_guard import VisionText
+        router = self._router()
+        half = VisionText.make("half a page", problem="token_cap", model="ocr")
+        with patch.object(router, "_call_ollama_vision", side_effect=[half, OSError("gone")]) as call:
+            for _ in range(2):
+                router.extract_page_deep(_deep_page(), 1)
+                assert [f.get("degraded") for f in router.pop_failures(1)] == ["token_cap", None]
+        assert call.call_count == 2
+
+    def test_nothing_is_kept_outside_the_drain(self):
+        router = SmartRouter(_cfg())
+        with patch.object(router, "_call_ollama_vision", return_value="txt") as call:
+            router.extract_page_deep(_deep_page(), 1)
+            router.extract_page_deep(_deep_page(), 1)
+        assert call.call_count == 4
+
+    @pytest.mark.parametrize("page_class,routing,deep,expected", [
+        ("FLATTENED", "auto", False, {"ocr": 1}),
+        ("STRUCTURED_TEXT", "auto", False, {"ocr": 1}),
+        ("TEXT_WITH_IMAGES", "auto", False, {"fig": 2}),
+        ("TEXT_WITH_IMAGES", "ocr", False, {"ocr": 1}),
+        ("FLATTENED", "vision", False, {"fig": 2}),
+        ("FLATTENED", "off", False, {}),
+        ("PURE_TEXT", "auto", False, {}),
+        ("VECTOR_DRAWING", "auto", False, {"ocr": 1, "fig": 1}),
+        ("PURE_TEXT", "auto", True, {"ocr": 1, "fig": 1}),
+    ])
+    def test_planned_calls_match_the_routing(self, page_class, routing, deep, expected):
+        from carta.vision.classifier import PageClass
+        router = SmartRouter(_cfg(ocr_model="ocr", ollama_vision_model="fig",
+                                  vision_routing=routing))
+        router.analyzer = MagicMock()
+        router.analyzer.analyze.return_value.page_class = PageClass[page_class]
+        page = _deep_page()
+        page.get_images.return_value = [("a",), ("b",)]
+        assert router.planned_calls(page, deep=deep) == expected

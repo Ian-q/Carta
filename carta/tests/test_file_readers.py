@@ -76,7 +76,8 @@ embed/sidecar_walk.py:quarantine_sidecars:move
 embed/staleness.py:classify:compute_file_hash
 embed/status.py:StatusWriter._write:open
 embed/visual_drain.py:_colpali_one_page:embed_pdf_pages
-embed/visual_drain.py:_visual_embed_one_page:open
+embed/visual_drain.py:_extract_page:open
+embed/visual_drain.py:_plan_pages:open
 hook/claude_md.py:_read_sections:read_text
 hook/health.py:check_wrapper._refresh:copy2
 install/bootstrap.py:_register_hooks:copy2
