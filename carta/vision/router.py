@@ -5,11 +5,13 @@ PageAnalyzer classification. PURE_TEXT pages produce zero model calls.
 """
 import base64
 import concurrent.futures
+import hashlib
 import json
 import os
 import sys
 import tempfile
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -187,6 +189,19 @@ def tile_rects(x0, y0, x1, y1, dpi, tile_px, overlap):
     return rects
 
 
+class ModelDeferred(BaseException):
+    """A page needs a model other than the one the current batch step runs (#238).
+
+    A ``BaseException`` so the per-call ``except Exception`` guards, which turn a
+    failed call into a skipped chunk, let it through to the drain.
+    """
+
+
+# Longest side, in pixels, of the one whole-page image a drawing's description is
+# made from (#238). Its small labels come from the OCR tiles, not from this call.
+WHOLE_PAGE_FIGURE_PX = 1600
+
+
 class SmartRouter:
     """Routes PDF pages to extraction strategies via PageAnalyzer classification.
 
@@ -242,6 +257,15 @@ class SmartRouter:
         # page's cancel event, so a timed-out page stops at its next streamed
         # line whichever routing path it is on.
         self.cancel_event: Optional[threading.Event] = None
+        # Batching by model (#238), driven by the visual drain. While ``answers`` is
+        # a dict, every model call's outcome is kept in it and reused, so a page can
+        # be run once per model and then replayed without calling any. While
+        # ``only_model`` is set, a call to another model raises ModelDeferred.
+        self.answers: Optional[dict] = None
+        self.only_model: Optional[str] = None
+        self.quiet = False  # no warnings: the page's replay will print them
+        # {model: [calls made, seconds]}, for the drain's time estimate.
+        self.call_stats: dict[str, list] = {}
 
     def extract_pdf(
         self,
@@ -427,14 +451,13 @@ class SmartRouter:
             pix = page.get_pixmap(dpi=self.render_dpi)
             png_bytes = pix.tobytes("png")
         try:
-            text = self._call_ollama_vision(
+            text = self._ask(
                 png_bytes, model=self.ocr_model, prompt=GLM_OCR_PROMPT,
                 timeout=self.vision_call_timeout,
             )
         except Exception as exc:
-            print(
-                f"Warning: {self.ocr_model} failed for page {page_num}: {exc}",
-                file=sys.stderr, flush=True,
+            self._warn(
+                f"{self.ocr_model} failed for page {page_num}: {exc}"
             )
             self._note_failure(page_num, self.ocr_model, 0, exc)
             return []
@@ -454,7 +477,7 @@ class SmartRouter:
         if crops:
             for idx, png_bytes in crops:
                 try:
-                    text = self._call_ollama_vision(
+                    text = self._ask(
                         png_bytes, model=self.vision_model, prompt=LLAVA_PROMPT,
                         timeout=self.vision_call_timeout,
                     )
@@ -462,9 +485,8 @@ class SmartRouter:
                         self._make_chunk(page_num, idx, text, "llava", page_class_str)
                     )
                 except Exception as exc:
-                    print(
-                        f"Warning: {self.vision_model} failed page {page_num} image {idx}: {exc}",
-                        file=sys.stderr, flush=True,
+                    self._warn(
+                        f"{self.vision_model} failed page {page_num} image {idx}: {exc}"
                     )
                     self._note_failure(page_num, self.vision_model, idx, exc)
         else:
@@ -473,7 +495,7 @@ class SmartRouter:
                 pix = page.get_pixmap(dpi=self.render_dpi)
                 png_bytes = pix.tobytes("png")
             try:
-                text = self._call_ollama_vision(
+                text = self._ask(
                     png_bytes, model=self.vision_model, prompt=LLAVA_PROMPT,
                     timeout=self.vision_call_timeout,
                 )
@@ -481,9 +503,8 @@ class SmartRouter:
                     self._make_chunk(page_num, 0, text, "llava", page_class_str)
                 )
             except Exception as exc:
-                print(
-                    f"Warning: {self.vision_model} failed for page {page_num}: {exc}",
-                    file=sys.stderr, flush=True,
+                self._warn(
+                    f"{self.vision_model} failed for page {page_num}: {exc}"
                 )
                 self._note_failure(page_num, self.vision_model, 0, exc)
         return chunks
@@ -495,14 +516,13 @@ class SmartRouter:
             pix = page.get_pixmap(dpi=self.render_dpi)
             png_bytes = pix.tobytes("png")
         try:
-            ocr_text = self._call_ollama_vision(
+            ocr_text = self._ask(
                 png_bytes, model=self.ocr_model, prompt=GLM_OCR_PROMPT,
                 timeout=self.vision_call_timeout,
             )
         except Exception as exc:
-            print(
-                f"Warning: {self.ocr_model} failed for flattened page {page_num}: {exc}",
-                file=sys.stderr, flush=True,
+            self._warn(
+                f"{self.ocr_model} failed for flattened page {page_num}: {exc}"
             )
             self._note_failure(page_num, self.ocr_model, 0, exc)
             return []
@@ -511,38 +531,22 @@ class SmartRouter:
         # Low yield — page is likely a photo or decorative image, try LLaVA
         self._note_degraded(page_num, 0, ocr_text, self.ocr_model)
         try:
-            vision_text = self._call_ollama_vision(
+            vision_text = self._ask(
                 png_bytes, model=self.vision_model, prompt=LLAVA_PROMPT,
                 timeout=self.vision_call_timeout,
             )
             return [self._make_chunk(page_num, 0, vision_text, "llava", page_class_str)]
         except Exception as exc:
-            print(
-                f"Warning: {self.vision_model} fallback failed for flattened page {page_num}: {exc}",
-                file=sys.stderr, flush=True,
+            self._warn(
+                f"{self.vision_model} fallback failed for flattened page {page_num}: {exc}"
             )
             self._note_failure(page_num, self.vision_model, 0, exc)
             # Return the low-yield OCR result rather than discarding it (as plain
             # text: a degraded result was already recorded above)
             return [self._make_chunk(page_num, 0, str(ocr_text), "glm-ocr", page_class_str)]
 
-    def extract_page_deep(
-        self,
-        page: Any,
-        page_num: int,
-        cancel_event: Optional[threading.Event] = None,
-        on_progress: Optional[Any] = None,
-    ) -> list[dict]:
-        """High-DPI tiled extraction: transcription + structure prompt per tile.
-
-        ``cancel_event`` (#183): once set, no further tile is rendered and no
-        further model call starts; a call in flight stops at its next streamed
-        line. The chunks gathered so far are returned and the caller decides
-        whether to keep them (the visual drain discards a cancelled page).
-        ``on_progress()`` is called after every model call, success or failure,
-        so the drain can time a deep page by inactivity rather than by its
-        total length (a page can need dozens of tiles).
-        """
+    def _deep_tiles(self, page: Any) -> tuple[int, list[tuple]]:
+        """``(dpi, tile rectangles)`` of the deep tier for ``page``."""
         dpi = int(self.deep_cfg.get("dpi", 300))
         # Clamp rather than pass through raw config: tile_rects raises on an
         # out-of-range tile_px/overlap (nontermination guard), but a config
@@ -552,60 +556,96 @@ class SmartRouter:
         # clamped-but-working tile grid).
         tile_px = max(1, int(self.deep_cfg.get("tile_px", 1280)))
         overlap = min(max(float(self.deep_cfg.get("tile_overlap", 0.15)), 0.0), 0.9)
-        import fitz  # lazy
-
         with self._fitz_lock:
             r = page.rect
-            tiles = tile_rects(r.x0, r.y0, r.x1, r.y1, dpi, tile_px, overlap)
+            return dpi, tile_rects(r.x0, r.y0, r.x1, r.y1, dpi, tile_px, overlap)
+
+    def extract_page_deep(
+        self,
+        page: Any,
+        page_num: int,
+        cancel_event: Optional[threading.Event] = None,
+        on_progress: Optional[Any] = None,
+        whole_page_figure: bool = False,
+    ) -> list[dict]:
+        """High-DPI tiled extraction: transcription + structure prompt per tile.
+
+        All tiles are transcribed before any is described, so the two models are
+        not swapped in and out of GPU memory for every tile (#238). With
+        ``whole_page_figure`` the page is described once, from one image of the
+        whole page, instead of once per tile; that chunk carries no ``tile``.
+
+        ``cancel_event`` (#183): once set, no further tile is rendered and no
+        further model call starts; a call in flight stops at its next streamed
+        line. The chunks gathered so far are returned and the caller decides
+        whether to keep them (the visual drain discards a cancelled page).
+        ``on_progress()`` is called after every model call, success or failure,
+        so the drain can time a deep page by inactivity rather than by its
+        total length (a page can need dozens of tiles).
+        """
+        import fitz  # lazy
+
+        dpi, tiles = self._deep_tiles(page)
         chunks: list[dict] = []
+        pngs: dict[int, bytes] = {}
+
         def _cancelled() -> bool:
             return cancel_event is not None and cancel_event.is_set()
 
-        for t_idx, (tx0, ty0, tx1, ty1) in enumerate(tiles):
-            if _cancelled():
-                break
+        def _render(what: str, **kwargs) -> Optional[bytes]:
             try:
                 with self._fitz_lock:
-                    pix = page.get_pixmap(dpi=dpi, clip=fitz.Rect(tx0, ty0, tx1, ty1))
-                    png = pix.tobytes("png")
+                    return page.get_pixmap(**kwargs).tobytes("png")
             except Exception as exc:  # a failed render degrades, never aborts
-                print(
-                    f"Warning: deep render failed page {page_num} tile {t_idx}: {exc}",
-                    file=sys.stderr, flush=True,
+                self._warn(f"deep render failed page {page_num} {what}: {exc}")
+                return None
+
+        def _extract(png: bytes, index: int, what: str, extraction: str, model: str,
+                     prompt: str, tile: Optional[int]) -> None:
+            try:
+                text = self._ask(
+                    png, model=model, prompt=prompt,
+                    timeout=self.vision_call_timeout,
+                    cancel_event=cancel_event,
                 )
-                continue
-            for extraction, model, prompt in (
-                ("transcription", self.ocr_model, GLM_OCR_PROMPT),
-                ("structure", self.vision_model, DEEP_STRUCTURE_PROMPT),
-            ):
-                if _cancelled():
-                    break
-                try:
-                    text = self._call_ollama_vision(
-                        png, model=model, prompt=prompt,
-                        timeout=self.vision_call_timeout,
-                        cancel_event=cancel_event,
-                    )
-                except Exception as exc:  # a failed tile degrades, never aborts
-                    if on_progress is not None:
-                        on_progress()
-                    if _cancelled():
-                        break
-                    print(
-                        f"Warning: deep {extraction} failed page {page_num} "
-                        f"tile {t_idx}: {exc}",
-                        file=sys.stderr, flush=True,
-                    )
-                    self._note_failure(page_num, model, t_idx, exc)
-                    continue
+            except Exception as exc:  # a failed call degrades, never aborts
                 if on_progress is not None:
                     on_progress()
-                if not text.strip():
-                    continue
-                ch = self._make_chunk(page_num, t_idx, text, model, "deep_scan")
-                ch["tile"] = t_idx
-                ch["extraction"] = extraction
-                chunks.append(ch)
+                if not _cancelled():
+                    self._warn(f"deep {extraction} failed page {page_num} {what}: {exc}")
+                    self._note_failure(page_num, model, index, exc)
+                return
+            if on_progress is not None:
+                on_progress()
+            if not text.strip():
+                return
+            ch = self._make_chunk(page_num, index, text, model, "deep_scan")
+            if tile is not None:
+                ch["tile"] = tile
+            ch["extraction"] = extraction
+            chunks.append(ch)
+
+        for t_idx, rect in enumerate(tiles):
+            if _cancelled():
+                return chunks
+            png = _render(f"tile {t_idx}", dpi=dpi, clip=fitz.Rect(*rect))
+            if png is None:
+                continue
+            if not whole_page_figure:
+                pngs[t_idx] = png
+            _extract(png, t_idx, f"tile {t_idx}", "transcription", self.ocr_model,
+                     GLM_OCR_PROMPT, t_idx)
+        if whole_page_figure and not _cancelled():
+            zoom = WHOLE_PAGE_FIGURE_PX / max(page.rect.width, page.rect.height)
+            png = _render("whole page", matrix=fitz.Matrix(zoom, zoom))
+            if png is not None:
+                _extract(png, len(tiles), "whole page", "structure", self.vision_model,
+                         DEEP_STRUCTURE_PROMPT, None)
+        for t_idx, png in pngs.items():
+            if _cancelled():
+                break
+            _extract(png, t_idx, f"tile {t_idx}", "structure", self.vision_model,
+                     DEEP_STRUCTURE_PROMPT, t_idx)
         return chunks
 
     def _extract_image_crops(self, page: Any, doc: Any) -> list[tuple[int, bytes]]:
@@ -642,9 +682,8 @@ class SmartRouter:
                     pix = fitz.Pixmap(fitz.csRGB, pix)
                 crops.append((idx, pix.tobytes("png")))
             except Exception as exc:
-                print(
-                    f"Warning: could not extract image xref={xref}: {exc}",
-                    file=sys.stderr, flush=True,
+                self._warn(
+                    f"could not extract image xref={xref}: {exc}"
                 )
         return crops
 
@@ -666,6 +705,66 @@ class SmartRouter:
             "page_class": page_class_str,
             "content_type": page_class_str,  # consumed by file_embed._build_vision_metadata
         }
+
+    def _warn(self, message: str) -> None:
+        """Print a warning, except in a run whose replay will print it again (#238)."""
+        if not self.quiet:
+            print(f"Warning: {message}", file=sys.stderr, flush=True)
+
+    def _ask(self, png_bytes: bytes, model: str, prompt: str, **kwargs) -> str:
+        """One model call, answered from ``answers`` when it was already made (#238).
+
+        A failed call is remembered too: the replay must fail the same way rather
+        than call a model that is no longer loaded.
+        """
+        key = None
+        if self.answers is not None:
+            key = (model, prompt, hashlib.sha256(png_bytes).digest())
+            if key in self.answers:
+                found = self.answers[key]
+                if isinstance(found, Exception):
+                    raise found
+                return found
+            if self.only_model is not None and model != self.only_model:
+                raise ModelDeferred(model)
+        started = time.monotonic()
+        try:
+            answer = self._call_ollama_vision(png_bytes, model=model, prompt=prompt, **kwargs)
+        except Exception as exc:
+            answer = exc
+        with self._failures_lock:
+            stats = self.call_stats.setdefault(model, [0, 0.0])
+            stats[0] += 1
+            stats[1] += time.monotonic() - started
+        if key is not None:
+            self.answers[key] = answer
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def planned_calls(self, page: Any, deep: bool = False) -> dict[str, int]:
+        """``{model: calls}`` the visual drain expects to make for ``page`` (#238).
+
+        A flattened page counts as one OCR call; it needs the figure model as well
+        only if that call finds almost no text.
+        """
+        cls = self.analyzer.analyze(page).page_class
+        drawing = cls is PageClass.VECTOR_DRAWING
+        if deep or drawing:
+            tiles = len(self._deep_tiles(page)[1])
+            plan = [(self.ocr_model, tiles), (self.vision_model, tiles if deep else 1)]
+        elif self.vision_routing == "off" or cls is PageClass.PURE_TEXT:
+            plan = []
+        elif self.vision_routing != "ocr" and (
+                self.vision_routing == "vision" or cls is PageClass.TEXT_WITH_IMAGES):
+            images = min(len(page.get_images()), self.max_images_per_page)
+            plan = [(self.vision_model, max(1, images))]
+        else:
+            plan = [(self.ocr_model, 1)]
+        out: dict[str, int] = {}
+        for model, n in plan:
+            out[model] = out.get(model, 0) + n
+        return out
 
     def _note_failure(self, page_num: int, model: str, image_index: int, exc: Exception) -> None:
         """Remember a failed OCR/vision call for ``page_num`` (#148)."""

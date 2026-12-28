@@ -291,7 +291,8 @@ def cmd_embed(args):
         repo_root = cfg_path.parent.parent
         retry_failed = getattr(args, "retry_failed", False) is True
         summary = run_visual_embed(repo_root, cfg, verbose=True, retry_failed=retry_failed,
-                                   redo_repeated=getattr(args, "redo_repeated", False) is True)
+                                   redo_repeated=getattr(args, "redo_repeated", False) is True,
+                                   ocr_only=getattr(args, "ocr_only", False) is True)
         print(
             f"carta embed --visual: {summary['pages_embedded']} page(s) embedded, "
             f"{summary['pages_failed']} failed, across {summary['files']} file(s).",
@@ -300,6 +301,9 @@ def cmd_embed(args):
         if summary.get("vectors_added"):
             print(f"  {summary['vectors_added']} page vector(s) added to pages drained "
                   f"earlier without ColPali.", flush=True)
+        if summary.get("pages_left"):
+            print(f"  {summary['pages_left']} page(s) that need the figure model were left "
+                  f"pending; `carta embed --visual` does them.", flush=True)
         missing = summary.get("files_missing") or []
         if missing:
             print(
@@ -2182,6 +2186,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--visual",
         action="store_true",
         help="Run the slow visual pass: drain visual_pending pages (OCR text + ColPali).",
+    )
+    embed_p.add_argument(
+        "--ocr-only",
+        action="store_true",
+        help="With --visual: do only the pages that need no figure model, and leave "
+             "drawings and pages with images pending.",
     )
     embed_p.add_argument(
         "--retry-failed",

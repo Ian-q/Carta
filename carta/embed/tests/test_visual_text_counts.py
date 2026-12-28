@@ -33,6 +33,8 @@ REL = "docs/manual.pdf"
 class FakeRouter:
     """Stands in for SmartRouter: per-page OCR chunks and per-page failures."""
 
+    ocr_model = "glm-ocr"
+
     def __init__(self):
         self.analyzer = MagicMock()
         self.outputs: dict[int, list[dict]] = {}
@@ -44,6 +46,9 @@ class FakeRouter:
         if page_num in self.failures:
             self._recorded[page_num] = self.failures.pop(page_num)
         return [dict(c) for c in self.outputs.get(page_num, [])]
+
+    def planned_calls(self, page, deep=False):
+        return {}  # nothing to run ahead: every page is routed once, when it is stored
 
     def extract_page_deep(self, page, page_num, **kwargs):
         return self._route(page, page_num, None, None)

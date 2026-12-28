@@ -184,6 +184,7 @@ DEFAULTS = {
         },
         "two_pass_visual": True,    # pass-1 marks image-heavy pages; pass-2 (--visual) drains them
         "visual_timeout_s": 900,    # --visual drain: a page with no progress (no finished model call / step) for this long is cancelled, failed and left pending (0 = unbounded) (#183)
+        "visual_batch_calls": 120,  # --visual drain: model calls per batch; each model loads once per batch, and an interrupted run repeats at most one batch (1 = one page at a time) (#238)
         "enrichment": {"repo_visible": False, "suffix": ".extraction.md"},
     },
     "proactive_recall": {
