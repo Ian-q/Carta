@@ -14,6 +14,10 @@ chunk (``carta.sessions.provenance``). A summary is returned with its
 ``summary_status``; an unverified one is marked as such. Reading the citation fields
 fails soft: a record indexed before them still comes back, with an unknown range.
 
+A time phrase in the query ("in early March", "two weeks ago";
+``carta.sessions.dates``) puts the sessions that were running then ahead of the rest.
+It is a preference, never a filter, and an explicit ``since_ts`` turns it off (#137).
+
 No model is called besides the embedding of the query itself.
 """
 from __future__ import annotations
@@ -27,8 +31,10 @@ from qdrant_client import QdrantClient
 from qdrant_client.models import FieldCondition, Filter, MatchAny, MatchValue
 
 from carta.sessions import provenance as prov
+from carta.sessions.dates import parse_when
 from carta.sessions.index import session_filter, sessions_collection
 from carta.sessions.record import headline_prompt
+from carta.qdrant import make_client
 
 DEFAULT_LIMIT = 5
 PASSAGE_CHARS = 320
@@ -113,7 +119,7 @@ def _search_points(client: QdrantClient, coll: str, query: str, qvec: list[float
     hybrid = collection_is_hybrid(client, coll)
     hcfg = (cfg.get("search") or {}).get("hybrid") or {}
     if hybrid and hcfg.get("enabled", False):
-        from carta.embed.pipeline import _hybrid_query_collection
+        from carta.search.hybrid import _hybrid_query_collection
         from carta.embed.sparse import bm25_model_for
         fused = _hybrid_query_collection(
             client, coll, query, qvec, fetch,
@@ -156,13 +162,18 @@ def session_key(hit: dict) -> str:
 def recall(query: str, cfg: dict, *, since_ts: int | None = None,
            worktree: str | None = None, branch: str | None = None,
            limit: int = DEFAULT_LIMIT, passages: int = 2,
-           client: QdrantClient | None = None, timeout: float = 10) -> list[dict]:
+           client: QdrantClient | None = None, timeout: float = 10,
+           now: datetime | None = None) -> list[dict]:
     """Past sessions matching ``query``, best first.
+
+    ``now`` is what "last week" in the query is relative to (default: the current time).
 
     Each result: ``rank``, ``score``, ``session_id``, ``date``, ``started_at``,
     ``ended_at``, ``repo``, ``worktree``, ``branch``, ``title``, ``first_prompt``,
     ``issues``, ``prs``, ``commits``, ``transcript_path``, ``source`` ("transcript" or
-    e.g. "claude-mem"), ``verified`` (False for derived text with no transcript),
+    e.g. "claude-mem"), ``date_match`` (the query's time phrase this session satisfies, else
+    ``""``; such sessions come first, so ``score`` only orders hits that agree on it),
+    ``verified`` (False for derived text with no transcript),
     ``citation``, ``passages`` (list of
     ``{"chunk_index", "text"}``) and ``file_path`` (``session_key``, for the eval).
 
@@ -175,7 +186,7 @@ def recall(query: str, cfg: dict, *, since_ts: int | None = None,
     limit = max(1, int(limit))
     coll = sessions_collection(cfg)
     if client is None:
-        client = QdrantClient(url=cfg["qdrant_url"], timeout=timeout)
+        client = make_client(url=cfg["qdrant_url"], timeout=timeout)
     if not client.collection_exists(coll):
         raise RecallUnavailable(
             f"no sessions are indexed yet ({coll} does not exist). "
@@ -188,7 +199,18 @@ def recall(query: str, cfg: dict, *, since_ts: int | None = None,
     best: dict[str, float] = {}
     chunks: dict[str, list[dict]] = {}
     spans: dict[str, tuple] = {}
-    for point, score in _search_points(client, coll, query, qvec, cfg, flt, fetch):
+    points = _search_points(client, coll, query, qvec, cfg, flt, fetch)
+    when = parse_when(query, now) if since_ts is None else None
+    dated: set[str] = set()
+    if when is not None:
+        in_window = _search_points(
+            client, coll, query, qvec, cfg,
+            session_filter(worktree=worktree or None, branch=branch or None,
+                           active_since_ts=when.since_ts, active_until_ts=when.until_ts), fetch)
+        dated = {(p.payload or {}).get("session_id") for p, _ in in_window}
+        seen = {p.id for p, _ in in_window}
+        points = in_window + [(p, s) for p, s in points if p.id not in seen]
+    for point, score in points:
         pl = point.payload or {}
         sid = pl.get("session_id")
         if not sid:
@@ -230,6 +252,7 @@ def recall(query: str, cfg: dict, *, since_ts: int | None = None,
             "transcript_path": head.get("transcript_path", ""),
             "source": head.get("source") or "transcript",
             "verified": head.get("verified") is not False,
+            "date_match": when.phrase if when is not None and sid in dated else "",
             # an import's store row; #151's "citation" dict is set by _provenance
             "source_citation": head.get("source_citation") or "",
             "transcript_exists": bool(head.get("transcript_path"))
@@ -294,7 +317,9 @@ def format_results(results: list[dict], width: int = 100) -> str:
             else f"{h['repo']}/{h['worktree']}"
         branch = f" ({h['branch']})" if h["branch"] else ""
         when = h["started_at"][:16].replace("T", " ") if h.get("started_at") else h["date"]
-        out.append(f"[{h['rank']}] {when} UTC  {where}{branch}  session {h['session_id']}")
+        matched = f'  (matches "{h["date_match"]}")' if h.get("date_match") else ""
+        out.append(f"[{h['rank']}] {when} UTC  {where}{branch}  session {h['session_id']}"
+                   f"{matched}")
         if h.get("verified") is False:
             out.append(f"    UNVERIFIED ({h.get('source') or 'derived'}; no transcript to "
                        f"check against): "
@@ -327,17 +352,19 @@ def format_results(results: list[dict], width: int = 100) -> str:
 # Eval
 # ---------------------------------------------------------------------------
 
-def sessions_search_fn(cfg: dict, client: QdrantClient | None = None):
+def sessions_search_fn(cfg: dict, client: QdrantClient | None = None,
+                       now: datetime | None = None):
     """A ``search_fn(query, k)`` for ``carta.eval.harness.run_eval`` over past sessions.
 
     Each hit's ``file_path`` is its ``session_key``, which is what the eval's
-    ``expect`` / ``reject`` substrings are matched against.
+    ``expect`` / ``reject`` substrings are matched against. ``now`` is the day the
+    queries were asked (the set's ``asked_on``), so "last week" scores the same later.
     """
     def _search(query: str, k: int) -> list[dict]:
         nonlocal client
         if client is None:
-            client = QdrantClient(url=cfg["qdrant_url"], timeout=10)
-        return recall(query, cfg, limit=k, passages=0, client=client)
+            client = make_client(url=cfg["qdrant_url"], timeout=10)
+        return recall(query, cfg, limit=k, passages=0, client=client, now=now)
     return _search
 
 
@@ -347,8 +374,9 @@ def run_sessions_eval(eval_path: Path, cfg: dict, *, k: int = 5,
     """Score an eval set against ``{project}_sessions`` and print the result."""
     import json
 
-    from carta.eval.harness import run_eval
-    metrics = run_eval(Path(eval_path), sessions_search_fn(cfg, client), k=k)
+    from carta.eval.harness import format_abstention, load_asked_on, row_mark, run_eval
+    metrics = run_eval(Path(eval_path),
+                       sessions_search_fn(cfg, client, load_asked_on(Path(eval_path))), k=k)
     print(f"target=sessions  queries={metrics['n_queries']}  "
           f"recall@{k}={metrics['recall_at_k']:.3f}  MRR={metrics['mrr']:.3f}")
     print("  ".join(f"recall@{c}={r:.3f}" for c, r in metrics["recall_at"].items()))
@@ -359,12 +387,11 @@ def run_sessions_eval(eval_path: Path, cfg: dict, *, k: int = 5,
         print(f"  {tag:<16} n={t['n']:<3}  recall@{k}={t['recall_at_k']:.3f}  "
               f"MRR={t['mrr']:.3f}")
     from carta.eval.harness import format_slices
-    for line in format_slices(metrics):
+    for line in format_abstention(metrics) + format_slices(metrics):
         print(line)
     for row in metrics["per_query"]:
-        mark = row["first_hit_rank"] if row["first_hit_rank"] is not None else "MISS"
         flag = f"  (reject@{row['first_reject_rank']})" if row["reject_violation"] else ""
-        print(f"  [{mark}] {row['q']}{flag}")
+        print(f"  [{row_mark(row)}] {row['q']}{flag}")
     metrics["target"] = "sessions"
     if json_path:
         Path(json_path).write_text(json.dumps(metrics, indent=2))

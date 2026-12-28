@@ -6,7 +6,9 @@ as a ChangedDoc built directly here (bypassing the git collectors). Fails open."
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Optional
 
+from carta.embed.containment import OutsideRepoError, SourceGuard, project_config
 from carta.embed.parse import sections_from_markdown
 from carta.hook.stale_scan import ChangedDoc, run_stale_scan
 from carta.hook import claude_md_sidecar as sc
@@ -14,7 +16,18 @@ from carta.hook import claude_md_sidecar as sc
 CLAUDE_MD = "CLAUDE.md"
 
 
+def claude_md_problem(repo_root: Path) -> Optional[str]:
+    """Why CLAUDE.md must not be read, or None. Its text goes to the judge model, so a
+    symlink has to lead to another document of this repository (``AGENTS.md`` is common).
+    ``excluded_paths`` is about what gets embedded and does not apply."""
+    cfg = {**project_config(repo_root), "excluded_paths": []}
+    return SourceGuard(repo_root, cfg).problem(CLAUDE_MD)
+
+
 def _read_sections(repo_root: Path) -> list[dict]:
+    why = claude_md_problem(repo_root)
+    if why:
+        raise OutsideRepoError(f"CLAUDE.md not read: {why}")
     text = (repo_root / CLAUDE_MD).read_text(encoding="utf-8-sig", errors="replace")
     sections, _ = sections_from_markdown(text)
     return sections
@@ -55,6 +68,9 @@ def scan_claude_md(repo_root: Path, cfg: dict, *, search_fn=None, judge_fn=None)
     reuses run_stale_scan. Detection only; never edits CLAUDE.md."""
     if not (repo_root / CLAUDE_MD).exists():
         return {"scanned": False, "reason": "no CLAUDE.md", "findings": []}
+    why = claude_md_problem(repo_root)
+    if why:
+        return {"scanned": False, "reason": f"CLAUDE.md not read: {why}", "findings": []}
 
     sections = _read_sections(repo_root)
     sidecar = sc.load_sync_sidecar(repo_root)

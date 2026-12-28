@@ -180,40 +180,42 @@ class TestNeedsRehash:
 class TestMarkSidecarStale:
     """Test mark_sidecar_stale Qdrant lifecycle function."""
 
-    def test_mark_sidecar_stale_valid_id(self):
-        """Valid sidecar_id should call client.set_payload with correct filter."""
+    def test_mark_sidecar_stale_matches_file_path(self):
+        """A source path calls client.set_payload with a file_path filter."""
         mock_client = MagicMock()
         collection_name = "test_doc"
-        sidecar_id = "abc123"
+        rel_path = "docs/a.md"
         now = datetime.utcnow()
 
-        mark_sidecar_stale(mock_client, collection_name, sidecar_id, now)
+        mark_sidecar_stale(mock_client, collection_name, rel_path, now)
 
         mock_client.set_payload.assert_called_once()
         call_args = mock_client.set_payload.call_args
         assert call_args[1]["collection_name"] == collection_name
         assert call_args[1]["payload"]["status"] == "stale"
         assert call_args[1]["payload"]["stale_as_of"] == now.isoformat()
+        [cond] = call_args[1]["points"].must
+        assert (cond.key, cond.match.value) == ("file_path", rel_path)
 
     def test_mark_sidecar_stale_empty_id(self):
-        """Empty sidecar_id should NOT call set_payload (pre-999.1 guard)."""
+        """An empty path should NOT call set_payload."""
         mock_client = MagicMock()
         collection_name = "test_doc"
-        sidecar_id = ""
+        rel_path = ""
         now = datetime.utcnow()
 
-        mark_sidecar_stale(mock_client, collection_name, sidecar_id, now)
+        mark_sidecar_stale(mock_client, collection_name, rel_path, now)
 
         mock_client.set_payload.assert_not_called()
 
     def test_mark_sidecar_stale_none_id(self):
-        """None sidecar_id should NOT call set_payload (pre-999.1 guard)."""
+        """A None path should NOT call set_payload."""
         mock_client = MagicMock()
         collection_name = "test_doc"
-        sidecar_id = None
+        rel_path = None
         now = datetime.utcnow()
 
-        mark_sidecar_stale(mock_client, collection_name, sidecar_id, now)
+        mark_sidecar_stale(mock_client, collection_name, rel_path, now)
 
         mock_client.set_payload.assert_not_called()
 

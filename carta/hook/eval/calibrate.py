@@ -52,7 +52,7 @@ EXCERPT_VIEWS = {"head200": 200, "head400": 400}   # what the hook can actually 
 
 def dump_chunks(qdrant_url: str, collection: str, out_path: Path) -> int:
     """Write every live chunk of *collection* to JSONL: {file_path, text, live}."""
-    import requests
+    from carta import backend
 
     n, offset = 0, None
     with open(out_path, "w", encoding="utf-8") as f:
@@ -60,8 +60,9 @@ def dump_chunks(qdrant_url: str, collection: str, out_path: Path) -> int:
             body: dict = {"limit": 1000, "with_payload": True, "with_vector": False}
             if offset is not None:
                 body["offset"] = offset
-            r = requests.post(f"{qdrant_url}/collections/{collection}/points/scroll",
-                              json=body, timeout=60)
+            r = backend.qdrant("post", qdrant_url,
+                               f"/collections/{collection}/points/scroll",
+                               json=body, timeout=60)
             r.raise_for_status()
             result = r.json()["result"]
             for p in result["points"]:
@@ -210,7 +211,7 @@ def collect_gate_rows(queries: list[dict], cfg: dict, max_results: int = 5,
     """
     import copy
 
-    from carta.embed.pipeline import run_search
+    from carta.search.search import run_search
 
     rows = []
     for row in list(queries) + [{"q": q, "offtopic": True} for q in (offtopic or [])]:

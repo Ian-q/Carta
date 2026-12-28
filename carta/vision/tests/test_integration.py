@@ -50,7 +50,7 @@ class TestSmartRoutingIntegration:
             doc.__len__ = MagicMock(return_value=3)
             mock_fitz.open.return_value = doc
 
-            with patch("carta.vision.router.requests") as mock_requests:
+            with patch("carta.backend.requests") as mock_requests:
                 # GLM-OCR returns enough text on flattened page (streaming format)
                 mock_resp = MagicMock(status_code=200)
                 mock_resp.iter_lines.return_value = iter([
@@ -89,7 +89,7 @@ class TestSmartRoutingIntegration:
             doc.__len__ = MagicMock(return_value=1)
             mock_fitz.open.return_value = doc
 
-            with patch("carta.vision.router.requests") as mock_requests:
+            with patch("carta.backend.requests") as mock_requests:
                 mock_resp = MagicMock(status_code=200)
                 mock_resp.iter_lines.return_value = iter([
                     b'{"response": "' + b'x' * 60 + b'", "done": false}',

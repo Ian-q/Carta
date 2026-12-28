@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from carta.embed.pipeline import _rrf_merge_collections
+from carta.search.search import _rrf_merge_collections
 
 
 def _text(slug, score):
@@ -161,11 +161,11 @@ def test_merge_writes_fused_score_and_rank_onto_hits():
     """The cross-collection fusion decides ordering, so its score must be on the
     hit. Before this, hits carried the intra-collection score, which did not
     determine their rank."""
-    import carta.embed.pipeline as pipeline
+    import carta.search.search
 
     a = {"source": "a.md", "score": 0.9}
     b = {"source": "b.md", "score": 0.1}
-    out = pipeline._rrf_merge_collections([[a], [b]], top_n=2, k=60)
+    out = carta.search.search._rrf_merge_collections([[a], [b]], top_n=2, k=60)
 
     assert out[0]["fused_rank"] == 0
     assert out[1]["fused_rank"] == 1
@@ -177,18 +177,18 @@ def test_merge_writes_fused_score_and_rank_onto_hits():
 def test_run_search_forwards_configured_visual_max_ratio(monkeypatch, tmp_path):
     # With dedupe on (default) the configured ratio is applied at the FINAL visual
     # cap (the merge runs uncapped, deferring the cap to after dedup).
-    import carta.embed.pipeline as pipeline
+    import carta.search.search
 
     captured = {}
-    monkeypatch.setattr(pipeline, "_rrf_merge_collections", lambda *a, **k: [])
+    monkeypatch.setattr("carta.search.search._rrf_merge_collections", lambda *a, **k: [])
 
     def fake_cap(ordered, limit, visual_max_ratio=1.0, visual_floor=0, diverted=None):
         captured["ratio"] = visual_max_ratio
         return list(ordered)[:limit]
 
-    monkeypatch.setattr(pipeline, "_apply_visual_cap", fake_cap)
-    monkeypatch.setattr(pipeline, "QdrantClient", lambda *a, **kw: MagicMock())
-    monkeypatch.setattr(pipeline, "find_config", lambda: str(tmp_path / ".carta" / "config.yaml"))
+    monkeypatch.setattr("carta.search.search._apply_visual_cap", fake_cap)
+    monkeypatch.setattr("carta.search.search.make_client", lambda *a, **kw: MagicMock())
+    monkeypatch.setattr("carta.search.search.find_config", lambda: str(tmp_path / ".carta" / "config.yaml"))
     # No collections -> the per-collection loop is skipped and the merge is still called.
     monkeypatch.setattr("carta.search.scoped.get_search_collections", lambda cfg, scope: [])
 
@@ -198,5 +198,5 @@ def test_run_search_forwards_configured_visual_max_ratio(monkeypatch, tmp_path):
         "embed": {"ollama_url": "http://localhost:11434", "ollama_model": "nomic-embed-text"},
         "search": {"top_n": 5, "fusion": {"visual_max_ratio": 0.34}},
     }
-    pipeline.run_search("query", cfg)
+    carta.search.search.run_search("query", cfg)
     assert captured["ratio"] == 0.34

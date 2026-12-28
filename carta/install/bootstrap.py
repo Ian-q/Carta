@@ -8,6 +8,8 @@ from pathlib import Path
 
 import yaml
 
+from carta.embed.containment import require_writable
+
 CARTA_PACKAGE_DIR = Path(__file__).parent.parent
 
 
@@ -221,6 +223,8 @@ def run_bootstrap(project_root: Path, *, skip_skills: bool = False) -> None:
     from carta.install.preflight import PreflightChecker
     from carta.install.auto_fix import AutoInstaller
 
+    from carta.trust import trust_init_servers
+    trust_init_servers()        # the preflight below contacts them
     interactive = _is_interactive()
 
     print("🔍 Running preflight checks...")
@@ -359,6 +363,16 @@ def run_bootstrap(project_root: Path, *, skip_skills: bool = False) -> None:
 
 
 def _detect_project_name(root: Path) -> str:
+    """The checkout's directory name, made acceptable to ``load_config``."""
+    from carta.config import NAME_FORBIDDEN_RE, name_problem
+    name = _directory_name(root)
+    if name_problem(name):
+        name = "".join(c if c.isprintable() else "-" for c in NAME_FORBIDDEN_RE.sub("-", name))
+        name = name.encode("utf-8", "replace")[:200].decode("utf-8", "ignore").strip()
+    return "carta-project" if name_problem(name) else name
+
+
+def _directory_name(root: Path) -> str:
     try:
         result = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"],
@@ -383,6 +397,7 @@ def _write_config(carta_dir: Path, project_name: str, qdrant_url: str, modules: 
     # top of the defaults so user tuning survives, then force the freshly-computed
     # identity + modules so a re-run still reflects current detection.
     cfg_path = carta_dir / "config.yaml"
+    require_writable(carta_dir.parent, cfg_path)
     if cfg_path.exists():
         try:
             existing = yaml.safe_load(cfg_path.read_text()) or {}
@@ -406,9 +421,11 @@ def _register_hooks(project_root: Path) -> None:
     handled plugin-natively via hooks/hooks.json; we no longer write .claude/settings.json."""
     hooks_src = Path(__file__).parent.parent / "hooks"
     hooks_dest = project_root / ".carta" / "hooks"
+    require_writable(project_root, hooks_dest)
     hooks_dest.mkdir(parents=True, exist_ok=True)
     for script in hooks_src.glob("*.sh"):
         dest_script = hooks_dest / script.name
+        require_writable(project_root, dest_script)
         shutil.copy2(script, dest_script)
         dest_script.chmod(dest_script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
@@ -462,11 +479,12 @@ def _create_qdrant_collections(project_name: str, qdrant_url: str) -> bool:
 
     Returns True if all collections are present with no hard failure.
     """
-    from qdrant_client import QdrantClient
+    from carta.qdrant import make_client
+    from carta.trust import typed
     from carta.embed.embed import ensure_collection, collection_is_hybrid
 
     try:
-        client = QdrantClient(url=qdrant_url, timeout=10)
+        client = make_client(url=typed(qdrant_url), timeout=10)
     except Exception as e:
         print(f"  Error: could not connect to Qdrant at {qdrant_url}: {e}")
         return False

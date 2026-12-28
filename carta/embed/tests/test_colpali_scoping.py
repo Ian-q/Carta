@@ -7,7 +7,7 @@ Tests that:
 - out-of-scope paths return False
 """
 import pytest
-from carta.embed.pipeline import _colpali_path_in_scope
+from carta.embed.colpali_scope import _colpali_path_in_scope
 
 
 class TestEmptyScopes:
@@ -143,7 +143,7 @@ class TestEdgeCases:
 
 def test_queueing_ignores_colpali_scope():
     """OCR/vision queueing must not be gated by colpali_scoped_paths (spec Component 1)."""
-    from carta.embed.pipeline import _mark_or_collect_visual_pages
+    from carta.embed.file_embed import _mark_or_collect_visual_pages
     from carta.vision.classifier import PageClass
     cfg = {"embed": {"two_pass_visual": True,
                      "colpali_scoped_paths": ["docs/components/"]}}

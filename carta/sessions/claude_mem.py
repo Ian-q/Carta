@@ -89,6 +89,7 @@ from carta.sessions.record import (
     local_date,
     record_heading,
 )
+from carta.qdrant import make_client
 
 SOURCE = "claude-mem"
 DEFAULT_DB = "~/.claude-mem/claude-mem.db"
@@ -617,7 +618,7 @@ def run_import(cfg: dict, repo_root: Path, *, db_path: str | Path | None = None,
     imported: dict[str, str] | None
     try:
         if client is None:
-            client = QdrantClient(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
+            client = make_client(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
         indexed, imported = existing_heads(client, coll)
     except Exception as e:
         if not dry_run:
@@ -729,7 +730,7 @@ def run_cli(args) -> None:
         if args.dry_run:
             print("Error: --purge and --dry-run together; nothing to do.", file=sys.stderr)
             sys.exit(2)
-        client = QdrantClient(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
+        client = make_client(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
         n = purge(cfg, client)
         if args.json:
             print(_json.dumps({"purged": n}))

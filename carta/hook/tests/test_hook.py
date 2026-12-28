@@ -823,8 +823,8 @@ def test_gate_default_agree_rank_is_three():
 # ---------------------------------------------------------------------------
 # Reachability: all three zones must be reachable from REAL fusion output.
 # A gate with an unreachable branch is the bug being fixed here; these tests
-# use no hand-written hit dicts — every hit comes out of pipeline._fuse_lanes
-# and pipeline._text_hit, exactly as run_search builds them.
+# use no hand-written hit dicts — every hit comes out of carta.search.hybrid._fuse_lanes
+# and carta.search.hybrid._text_hit, exactly as run_search builds them.
 # ---------------------------------------------------------------------------
 
 def _fused_hits(dense_specs, sparse_ids):
@@ -833,7 +833,7 @@ def _fused_hits(dense_specs, sparse_ids):
     dense_specs: [(id, cosine), ...] in dense-lane rank order.
     sparse_ids:  [id, ...] in sparse-lane rank order.
     """
-    from carta.embed import pipeline
+    import carta.search.hybrid
 
     def _pt(pid, score):
         p = MagicMock()
@@ -844,8 +844,8 @@ def _fused_hits(dense_specs, sparse_ids):
 
     dense = [_pt(pid, cos) for pid, cos in dense_specs]
     sparse = [_pt(pid, 10.0) for pid in sparse_ids]
-    fused = pipeline._fuse_lanes(dense, sparse, top_n=5, k=2)
-    return [pipeline._text_hit(e["point"].payload, e["score"], e["ranks"], e["dense_score"])
+    fused = carta.search.hybrid._fuse_lanes(dense, sparse, top_n=5, k=2)
+    return [carta.search.hybrid._text_hit(e["point"].payload, e["score"], e["ranks"], e["dense_score"])
             for e in fused]
 
 

@@ -152,6 +152,8 @@ class TestScanCorpusIntegrity:
         assert report["affected_files"] == []
 
     def test_detects_empty_text_files(self, tmp_path):
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "docs" / "partial.pdf").write_bytes(b"%PDF")
         pts = [
             _point("docs/scan.pdf", "scan", 0, ""),
             _point("docs/scan.pdf", "scan", 1, ""),
@@ -239,6 +241,7 @@ class TestScanCorpusIntegrity:
         src_mm = tmp_path / "docs" / "mismatch.md"
         src_mm.parent.mkdir(parents=True, exist_ok=True)
         src_mm.write_text("mismatch content")
+        (src_mm.parent / "partial.pdf").write_bytes(b"%PDF")
         mm_hash = compute_file_hash(src_mm)
         _write_sidecar(tmp_path, "docs/mismatch.md", 5, "embedded", mm_hash)
 
@@ -560,7 +563,7 @@ class TestOrphanedEnrichmentScan:
 class TestRunRepair:
     @patch("carta.embed.repair.run_embed_file")
     @patch("carta.embed.repair.scan_corpus_integrity")
-    @patch("carta.embed.repair.QdrantClient")
+    @patch("carta.embed.repair.make_client")
     def test_repair_deletes_points_then_reembeds_each_affected_file(
             self, mock_qc, mock_scan, mock_reembed, tmp_path):
         mock_scan.return_value = {
@@ -585,7 +588,7 @@ class TestRunRepair:
 
     @patch("carta.embed.repair.run_embed_file")
     @patch("carta.embed.repair.scan_corpus_integrity")
-    @patch("carta.embed.repair.QdrantClient")
+    @patch("carta.embed.repair.make_client")
     def test_missing_file_is_purged_not_reembedded(
             self, mock_qc, mock_scan, mock_reembed, tmp_path):
         mock_scan.return_value = {
@@ -600,7 +603,7 @@ class TestRunRepair:
 
     @patch("carta.embed.repair.run_embed_file")
     @patch("carta.embed.repair.scan_corpus_integrity")
-    @patch("carta.embed.repair.QdrantClient")
+    @patch("carta.embed.repair.make_client")
     def test_extraction_failed_counts_as_flagged(
             self, mock_qc, mock_scan, mock_reembed, tmp_path):
         mock_scan.return_value = {
@@ -621,7 +624,7 @@ class TestRunRepair:
 
     @patch("carta.embed.repair.run_embed_file")
     @patch("carta.embed.repair.scan_corpus_integrity")
-    @patch("carta.embed.repair.QdrantClient")
+    @patch("carta.embed.repair.make_client")
     def test_zero_chunks_but_embedded_counts_queued_visual_not_flagged(
             self, mock_qc, mock_scan, mock_reembed, tmp_path, capsys):
         """A two-pass-visual PDF re-embeds with 0 chunks but a HEALTHY sidecar
@@ -645,7 +648,7 @@ class TestRunRepair:
 
     @patch("carta.embed.repair.run_embed_file")
     @patch("carta.embed.repair.scan_corpus_integrity")
-    @patch("carta.embed.repair.QdrantClient")
+    @patch("carta.embed.repair.make_client")
     def test_stuck_stale_sidecars_fixed_in_place(
             self, mock_qc, mock_scan, mock_reembed, tmp_path):
         """Stuck-stale file not in affected_files: sidecar gets status fixed, no delete/re-embed."""
@@ -682,7 +685,7 @@ class TestRunRepair:
 
     @patch("carta.embed.repair.run_embed_file")
     @patch("carta.embed.repair.scan_corpus_integrity")
-    @patch("carta.embed.repair.QdrantClient")
+    @patch("carta.embed.repair.make_client")
     def test_stuck_stale_also_affected_not_double_handled(
             self, mock_qc, mock_scan, mock_reembed, tmp_path):
         """File in BOTH stuck_stale and affected_files → re-embedded once, stale_fixed == 0."""
@@ -707,7 +710,7 @@ class TestRunRepair:
 
     @patch("carta.embed.repair.run_embed_file")
     @patch("carta.embed.repair.scan_corpus_integrity")
-    @patch("carta.embed.repair.QdrantClient")
+    @patch("carta.embed.repair.make_client")
     def test_reembed_exception_counts_failed(
             self, mock_qc, mock_scan, mock_reembed, tmp_path):
         """run_embed_file raising RuntimeError → failed count increments, loop continues."""
@@ -732,7 +735,7 @@ class TestRunRepair:
 
     @patch("carta.embed.repair.run_embed_file")
     @patch("carta.embed.repair.scan_corpus_integrity")
-    @patch("carta.embed.repair.QdrantClient")
+    @patch("carta.embed.repair.make_client")
     def test_clean_corpus_noop(
             self, mock_qc, mock_scan, mock_reembed, tmp_path, capsys):
         """Empty report → all counters 0, no client.delete, friendly message printed."""
@@ -761,7 +764,7 @@ class TestVisualRepair:
 
     @patch("carta.embed.repair.run_embed_file")
     @patch("carta.embed.repair.scan_corpus_integrity")
-    @patch("carta.embed.repair.QdrantClient")
+    @patch("carta.embed.repair.make_client")
     def test_orphaned_visual_points_are_purged(
             self, mock_qc, mock_scan, mock_reembed, tmp_path):
         """A file gone from disk with _visual points → purge those points."""
@@ -779,7 +782,7 @@ class TestVisualRepair:
 
     @patch("carta.embed.repair.run_embed_file")
     @patch("carta.embed.repair.scan_corpus_integrity")
-    @patch("carta.embed.repair.QdrantClient")
+    @patch("carta.embed.repair.make_client")
     def test_visual_mismatch_requeues_without_deleting(
             self, mock_qc, mock_scan, mock_reembed, tmp_path):
         """A count mismatch (source present) re-queues for re-drain and never

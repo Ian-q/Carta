@@ -32,8 +32,8 @@ class TestPointIdVersioned:
 class TestUpsertChunksPayload:
     """Test PAYLOAD-01: upsert_chunks includes lifecycle fields in payload."""
 
-    @patch("carta.embed.embed.requests.post")
-    @patch("carta.embed.embed.QdrantClient")
+    @patch("requests.post")
+    @patch("carta.embed.embed.make_client")
     def test_upsert_chunks_with_doc_generation_uses_versioned_id(self, mock_client_class, mock_post):
         """When chunk contains doc_generation, upsert_chunks uses _point_id_versioned."""
         mock_client = MagicMock()
@@ -75,8 +75,8 @@ class TestUpsertChunksPayload:
         expected_id = _point_id_versioned("docs/sub/doc1.md", 0, 2)
         assert str(point.id) == expected_id
 
-    @patch("carta.embed.embed.requests.post")
-    @patch("carta.embed.embed.QdrantClient")
+    @patch("requests.post")
+    @patch("carta.embed.embed.make_client")
     def test_upsert_chunks_without_doc_generation_uses_file_path_id(self, mock_client_class, mock_post):
         """When chunk lacks doc_generation, upsert_chunks uses _point_id_versioned with generation=1."""
         mock_client = MagicMock()
@@ -115,8 +115,8 @@ class TestUpsertChunksPayload:
         expected_id = _point_id_versioned("docs/sub/doc1.md", 0, 1)
         assert str(point.id) == expected_id
 
-    @patch("carta.embed.embed.requests.post")
-    @patch("carta.embed.embed.QdrantClient")
+    @patch("requests.post")
+    @patch("carta.embed.embed.make_client")
     def test_upsert_chunks_payload_includes_lifecycle_fields(self, mock_client_class, mock_post):
         """PointStruct payload includes all six new lifecycle fields."""
         mock_client = MagicMock()
@@ -168,8 +168,8 @@ class TestUpsertChunksPayload:
         assert "chunk_source_hash" in payload
         assert payload["chunk_source_hash"] == "hash123"
 
-    @patch("carta.embed.embed.requests.post")
-    @patch("carta.embed.embed.QdrantClient")
+    @patch("requests.post")
+    @patch("carta.embed.embed.make_client")
     def test_upsert_chunks_payload_defaults_for_missing_fields(self, mock_client_class, mock_post):
         """Lifecycle fields get defaults when absent from chunk dict."""
         mock_client = MagicMock()
@@ -298,7 +298,7 @@ class TestPathBasedPointIds:
         id_b = _visual_point_id("docs/b/spec.pdf", 1)
         assert id_a != id_b
 
-    @patch("carta.embed.embed.requests.post")
+    @patch("requests.post")
     @patch("carta.embed.embed.collection_is_hybrid", return_value=False)
     @patch("carta.embed.embed.ensure_collection")
     def test_upsert_uses_file_path_for_point_id(self, mock_ensure, mock_hybrid, mock_post):
@@ -328,7 +328,7 @@ class TestPathBasedPointIds:
 class TestEmptyChunkGuard:
     """upsert_chunks must drop empty/whitespace-only chunks before embedding."""
 
-    @patch("carta.embed.embed.requests.post")
+    @patch("requests.post")
     @patch("carta.embed.embed.collection_is_hybrid", return_value=False)
     @patch("carta.embed.embed.ensure_collection")
     def test_empty_chunks_are_not_upserted(self, mock_ensure, mock_hybrid, mock_post):
@@ -379,14 +379,14 @@ class TestGetEmbeddingValidation:
     search path as 'no results / nothing embedded'.
     """
 
-    @patch("carta.embed.embed.requests.post")
+    @patch("requests.post")
     def test_raises_on_empty_embedding_vector(self, mock_post):
         from carta.embed.embed import get_embedding
         mock_post.return_value = MagicMock(status_code=200, json=lambda: {"embedding": []})
         with pytest.raises(RuntimeError, match="empty|invalid"):
             get_embedding("CAN bus")
 
-    @patch("carta.embed.embed.requests.post")
+    @patch("requests.post")
     def test_raises_on_missing_embedding_key(self, mock_post):
         from carta.embed.embed import get_embedding
         mock_post.return_value = MagicMock(status_code=200, json=lambda: {})
@@ -425,11 +425,11 @@ class TestBm25ModelIndexQueryParity:
                 for c in enc.call_args_list]
 
     def _query_model(self, cfg):
-        from carta.embed.pipeline import _hybrid_query_collection
+        from carta.search.hybrid import _hybrid_query_collection
         from carta.embed.sparse import SparseVec, bm25_model_for
         client = MagicMock()
         client.query_points.return_value = MagicMock(points=[])
-        with patch("carta.embed.pipeline.embed_sparse_query",
+        with patch("carta.search.hybrid.embed_sparse_query",
                    return_value=SparseVec(indices=[1], values=[1.0])) as enc:
             _hybrid_query_collection(client, "p_doc", "q", [0.0] * 768, 5,
                                      prefetch_limit=40, bm25_model=bm25_model_for(cfg))

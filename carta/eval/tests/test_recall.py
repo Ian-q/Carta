@@ -208,7 +208,7 @@ def _main(argv, results, monkeypatch, seen_cfgs=None):
     monkeypatch.setattr("sys.argv", ["carta", *argv])
     with patch("carta.cli.find_config", return_value=Path("/fake/.carta/config.yaml")), \
          patch("carta.config.load_config", return_value=CFG), \
-         patch("carta.embed.pipeline.run_search", side_effect=fake_run_search):
+         patch("carta.search.search.run_search", side_effect=fake_run_search):
         try:
             cli.main()
         except SystemExit as e:
@@ -283,7 +283,7 @@ def test_cli_search_error_exits_1(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["carta", "eval", "recall", str(p)])
     with patch("carta.cli.find_config", return_value=Path("/fake/.carta/config.yaml")), \
          patch("carta.config.load_config", return_value=CFG), \
-         patch("carta.embed.pipeline.run_search", side_effect=ConnectionError("down")):
+         patch("carta.search.search.run_search", side_effect=ConnectionError("down")):
         with pytest.raises(SystemExit) as e:
             cli.main()
     assert e.value.code == 1
@@ -311,7 +311,7 @@ def test_docs_search_fn_checks_contains_against_passages_too():
     from carta.eval.recall import docs_search_fn
     hits = [{"source": "docs/spec.md", "excerpt": "loose match", "score": 0.5,
              "passages": [{"excerpt": "cutoff at 98 C", "page": 4, "section_heading": ""}]}]
-    with patch("carta.embed.pipeline.run_search", return_value=hits):
+    with patch("carta.search.search.run_search", return_value=hits):
         out = docs_search_fn({"search": {}})("q", 10)
     assert "loose match" in out[0]["text"] and "cutoff at 98 C" in out[0]["text"]
 

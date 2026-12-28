@@ -140,7 +140,7 @@ def test_no_module_reads_ollama_url_from_config_directly():
     assert offenders == [], f"read embed.ollama_url via carta.config helpers: {offenders}"
 
 
-@patch("carta.embed.embed.QdrantClient")
+@patch("carta.embed.embed.make_client")
 def test_document_embeds_use_ingest_url(_client_cls):
     from carta.embed import embed as embed_mod
     seen = []
@@ -159,7 +159,7 @@ def test_document_embeds_use_ingest_url(_client_cls):
     assert seen == [INGEST]
 
 
-@patch("carta.embed.embed.QdrantClient")
+@patch("carta.embed.embed.make_client")
 def test_document_embeds_single_host_unchanged(_client_cls):
     from carta.embed import embed as embed_mod
     seen = []
@@ -198,19 +198,19 @@ def test_image_descriptions_use_ingest_url(tmp_path):
 
 
 def test_query_embed_uses_query_url():
-    from carta.embed import pipeline
+    import carta.search.hybrid
     seen = []
-    with patch.object(pipeline, "get_embedding",
+    with patch("carta.search.hybrid.get_embedding",
                       side_effect=lambda q, **kw: seen.append(kw["ollama_url"]) or [0.0]):
-        pipeline._embed_query_or_raise("invented query", _cfg(ingest=INGEST), ["demo_doc"])
+        carta.search.hybrid._embed_query_or_raise("invented query", _cfg(ingest=INGEST), ["demo_doc"])
     assert seen == [QUERY]
 
 
 def test_query_embed_error_names_query_host():
-    from carta.embed import pipeline
-    with patch.object(pipeline, "get_embedding", side_effect=requests.ConnectionError("x")):
+    import carta.search.hybrid
+    with patch("carta.search.hybrid.get_embedding", side_effect=requests.ConnectionError("x")):
         with pytest.raises(RuntimeError, match="localhost:11434"):
-            pipeline._embed_query_or_raise("q", _cfg(ingest=INGEST), ["demo_doc"])
+            carta.search.hybrid._embed_query_or_raise("q", _cfg(ingest=INGEST), ["demo_doc"])
 
 
 def test_hook_query_extractor_and_judge_use_query_url():
@@ -255,6 +255,13 @@ def _tags(*models, digest="sha-a"):
     return r
 
 
+@pytest.fixture(autouse=True)
+def _no_real_posts(monkeypatch):
+    """The OCR build check POSTs to the ingest host: never let it reach a network."""
+    monkeypatch.setattr("carta.backend.requests.post",
+                        MagicMock(side_effect=requests.ConnectionError("no network in tests")))
+
+
 def _fake_get(routes):
     """routes: {url prefix: response or exception}."""
     def get(url, **kw):
@@ -279,7 +286,7 @@ def _by_name(items):
 
 def test_endpoints_single_host_checks_one_ollama():
     from carta.hook import health
-    with patch("carta.hook.health.requests.get", side_effect=_fake_get({
+    with patch("requests.get", side_effect=_fake_get({
         "http://localhost:6333": _ok(),
         QUERY: _tags("embedder:latest"),
     })):
@@ -295,7 +302,7 @@ def test_endpoints_single_host_still_checks_ocr_and_vision_models():
     # Doctor-in-project skips phase 3's fixed model list in favour of phase 5, so
     # a single-host project must still hear about a missing OCR/vision model here.
     from carta.hook import health
-    with patch("carta.hook.health.requests.get", side_effect=_fake_get({
+    with patch("requests.get", side_effect=_fake_get({
         "http://localhost:6333": _ok(),
         QUERY: _tags("embedder:latest"),
     })):
@@ -308,7 +315,7 @@ def test_endpoints_single_host_still_checks_ocr_and_vision_models():
 
 def test_endpoints_split_host_all_good():
     from carta.hook import health
-    with patch("carta.hook.health.requests.get", side_effect=_fake_get({
+    with patch("requests.get", side_effect=_fake_get({
         "http://localhost:6333": _ok(),
         QUERY: _tags("embedder:latest"),
         INGEST: _tags("embedder:latest", "glm-ocr:latest", "qwen3-vl:8b"),
@@ -324,7 +331,7 @@ def test_endpoints_split_host_all_good():
 
 def test_endpoints_ingest_host_missing_models():
     from carta.hook import health
-    with patch("carta.hook.health.requests.get", side_effect=_fake_get({
+    with patch("requests.get", side_effect=_fake_get({
         "http://localhost:6333": _ok(),
         QUERY: _tags("embedder:latest"),
         INGEST: _tags("something-else:1b"),
@@ -337,7 +344,7 @@ def test_endpoints_ingest_host_missing_models():
 
 def test_endpoints_embed_model_build_mismatch_is_an_error():
     from carta.hook import health
-    with patch("carta.hook.health.requests.get", side_effect=_fake_get({
+    with patch("requests.get", side_effect=_fake_get({
         "http://localhost:6333": _ok(),
         QUERY: _tags("embedder:latest", digest="sha-local"),
         INGEST: _tags("embedder:latest", "glm-ocr:latest", "qwen3-vl:8b", digest="sha-gpu"),
@@ -348,7 +355,7 @@ def test_endpoints_embed_model_build_mismatch_is_an_error():
 
 def test_endpoints_ingest_host_down_is_a_warning_query_down_is_an_error():
     from carta.hook import health
-    with patch("carta.hook.health.requests.get", side_effect=_fake_get({
+    with patch("requests.get", side_effect=_fake_get({
         "http://localhost:6333": _ok(),
         QUERY: requests.ConnectionError("refused"),
         INGEST: requests.ConnectTimeout("timed out"),
@@ -363,7 +370,7 @@ def test_endpoints_ingest_host_down_is_a_warning_query_down_is_an_error():
 def test_endpoints_remote_qdrant_down_points_at_the_network():
     from carta.hook import health
     q = "http://vectors.example:6333"
-    with patch("carta.hook.health.requests.get", side_effect=_fake_get({
+    with patch("requests.get", side_effect=_fake_get({
         q: requests.ConnectTimeout("timed out"),
         QUERY: _tags("embedder:latest"),
     })):
@@ -378,7 +385,7 @@ def test_endpoints_slow_remote_round_trip_warns():
     q = "http://vectors.example:6333"
     clock = iter([0.0, 2.5] + [10.0] * 20)
     with patch("carta.hook.health.time.monotonic", side_effect=lambda: next(clock)), \
-         patch("carta.hook.health.requests.get", side_effect=_fake_get({
+         patch("requests.get", side_effect=_fake_get({
              q: _ok(), QUERY: _tags("embedder:latest")})):
         items = _by_name(health.check_endpoints(_cfg(qdrant=q)))
     assert items["endpoint_qdrant"].status == "warn"
@@ -443,3 +450,30 @@ def test_doctor_phase3_defers_model_checks_to_phase5(tmp_path):
         checker._phase3_models()
     models = [c for c in checker.checks if getattr(c, "name", "") == "ollama_models"]
     assert models and models[0].status == "skip"
+
+
+# --- #229: a glm-ocr build that never ends a page ----------------------------
+
+@pytest.mark.parametrize("version,model_info,renderer,status", [
+    ("0.40.17", {}, "glm-ocr", "warn"),
+    ("0.24.0", {}, "glm-ocr", "pass"),            # the older runner knew the token
+    ("0.40.17", {"tokenizer.ggml.eot_token_id": 59253}, "glm-ocr", "pass"),
+    ("0.40.17", {}, "", None),                    # another OCR model: no opinion
+])
+def test_ocr_build_check(version, model_info, renderer, status):
+    from carta.hook import health
+    shown, ver = MagicMock(), MagicMock()
+    shown.json.return_value = {"model_info": model_info, "renderer": renderer, "details": {}}
+    ver.json.return_value = {"version": version}
+    with patch("carta.backend.requests.post", return_value=shown), \
+         patch("carta.backend.requests.get", return_value=ver):
+        item = health.check_ocr_build("http://ollama.example:11434", "my-ocr:latest")
+    assert (item and item.status) == status
+    if status == "warn":
+        assert "ollama pull" in item.suggestion and "--retry-failed" in item.suggestion
+
+
+def test_ocr_build_check_is_silent_when_the_host_does_not_answer():
+    from carta.hook import health
+    with patch("carta.backend.requests.post", side_effect=requests.ConnectionError("x")):
+        assert health.check_ocr_build("http://ollama.example:11434", "glm-ocr:latest") is None

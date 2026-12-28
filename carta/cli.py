@@ -76,6 +76,57 @@ def _maybe_tune_workers(cfg: dict, skip: bool) -> dict:
     return cfg
 
 
+# Commands that cannot do their job without a server; the others that may contact one
+# carry on without it.
+_NEEDS_SERVER = ("embed", "search", "focus", "audit", "eval", "remember", "export", "recall")
+
+
+def _trust_gate(args) -> None:
+    """Before a typed command contacts a server its config names on another machine, ask
+    whether this machine trusts it (``carta.trust``). Exits when a command that needs one
+    may not use it. ``carta.backend`` refuses the request whatever happens here."""
+    cmd = args.command
+    action = getattr(args, f"{cmd.replace('-', '_')}_action", None)
+    fatal = cmd in _NEEDS_SERVER
+    prompt = True
+    if cmd == "embed" and getattr(args, "if_due", False):
+        return                                  # a scheduler runs it: never asks
+    if cmd == "import":
+        if args.qdrant_url:
+            return      # cmd_import asks about that server, run_import whose name it is
+        fatal = True
+    elif cmd == "sessions":
+        if (action not in ("index", "import-claude-mem") or args.dry_run
+                or getattr(args, "approved_endpoints", None)):
+            return                              # approve asks itself; the rest are hooks
+        fatal = True
+    elif cmd == "hook":
+        if action != "explain":
+            return                              # `check` runs from a git hook
+        fatal = True
+    elif cmd == "claude-md":
+        if action == "record":
+            return
+    elif cmd == "doctor":
+        prompt = not (args.json or args.yes or args.fix)
+    elif cmd not in ("scan", "status", *_NEEDS_SERVER):
+        return
+    from carta import trust
+    from carta.config import load_config
+    try:
+        cfg = load_config(find_config())
+    except Exception:
+        return                                  # the command reports it (or needs none)
+    if cmd in ("doctor", "status"):
+        # Both report an untrusted server themselves; only a terminal is worth asking.
+        if prompt and trust.interactive() and not getattr(args, "json", False):
+            trust.gate(cfg if cmd == "doctor" or args.check else None, fatal=False)
+        else:
+            trust.gate(None)                    # CARTA_TRUSTED_ORIGINS only
+        return
+    trust.gate(cfg, fatal=fatal)
+
+
 def _notify_if_update(cfg_path=None, cfg=None):
     """Call maybe_notify if we have a config context. Silently skips on error."""
     try:
@@ -118,9 +169,37 @@ def cmd_scan(args):
             print(f"  {s['doc']}: {s['suggested']} ({s['score']:.2f})")
     _notify_if_update(cfg_path, cfg)
 
-def cmd_embed(args):
+def _cmd_embed_if_due(args):
+    """``carta embed --if-due`` (#194): before the pipeline imports, so "not yet" is
+    fast."""
     from carta.config import load_config
-    from carta.embed.pipeline import run_embed, run_embed_file
+    from carta.embed.schedule import run_if_due
+
+    if args.files or args.visual or args.repair or args.retry_failed:
+        print("Error: --if-due takes no files and does not combine with --visual, "
+              "--retry-failed or --repair.", file=sys.stderr)
+        sys.exit(2)
+    cfg_path = find_config()
+    cfg = load_config(cfg_path)
+    if not cfg["modules"].get("doc_embed"):
+        print("doc_embed module is disabled in config.", file=sys.stderr)
+        sys.exit(1)
+    if args.timeout is not None:
+        cfg["embed"]["file_timeout_s"] = args.timeout
+    try:  # as `carta embed` does, so `carta status` lists a scheduler-only project
+        from carta.registry import register_project
+        register_project(cfg_path.parent.parent, cfg["project_name"], cfg.get("qdrant_url"))
+    except Exception:
+        pass
+    sys.exit(run_if_due(cfg_path.parent.parent, cfg, cfg_path.parent / "embed.lock"))
+
+
+def cmd_embed(args):
+    # `is True`: rejects truthy MagicMocks in tests, as below.
+    if getattr(args, "if_due", False) is True:
+        _cmd_embed_if_due(args)
+    from carta.config import load_config
+    from carta.embed.orchestrator import run_embed, run_embed_file
     from carta.embed.lock import acquire as _acquire_embed_lock, EmbedLockHeld
     from carta.ui import Progress
     import time
@@ -183,21 +262,44 @@ def cmd_embed(args):
         _notify_if_update(cfg_path, cfg)
         sys.exit(1 if summary["failed"] else 0)
 
+    # --purge-orphans: delete the points of deleted documents (#221), after asking.
+    if getattr(args, "purge_orphans", False) is True:
+        from carta.embed.repair import purge_orphaned_points
+
+        def _confirm_purge(n_files: int, n_points: int) -> bool:
+            print("A checkout on another machine that shares this Qdrant may still have them.")
+            if args.yes:
+                return True
+            if not sys.stdin.isatty():
+                print("Nothing deleted: re-run with --yes to purge them.")
+                return False
+            return input(f"Delete {n_points} point(s) of {n_files} file(s)? [y/N] "
+                         ).strip().lower() in ("y", "yes")
+
+        asked = []
+        summary = purge_orphaned_points(
+            cfg_path.parent.parent, cfg,
+            confirm=lambda f, p: asked.append(_confirm_purge(f, p)) or asked[-1],
+            include_unverified=getattr(args, "include_unverified", False) is True)
+        _notify_if_update(cfg_path, cfg)
+        sys.exit(1 if summary["failed"] or asked == [False] else 0)
+
     # --visual: slow pass-2 drainer — OCR text + ColPali per pending page, then exit.
     # `is True` (not `if args.visual`) — rejects truthy MagicMocks in tests.
     if getattr(args, "visual", False) is True:
-        from carta.embed.pipeline import run_visual_embed
+        from carta.embed.visual_drain import run_visual_embed
         repo_root = cfg_path.parent.parent
         retry_failed = getattr(args, "retry_failed", False) is True
-        summary = run_visual_embed(repo_root, cfg, verbose=True, retry_failed=retry_failed)
-        status = summary.get("status", "")
-        if status == "visual_unavailable":
-            sys.exit(1)
+        summary = run_visual_embed(repo_root, cfg, verbose=True, retry_failed=retry_failed,
+                                   redo_repeated=getattr(args, "redo_repeated", False) is True)
         print(
             f"carta embed --visual: {summary['pages_embedded']} page(s) embedded, "
             f"{summary['pages_failed']} failed, across {summary['files']} file(s).",
             flush=True,
         )
+        if summary.get("vectors_added"):
+            print(f"  {summary['vectors_added']} page vector(s) added to pages drained "
+                  f"earlier without ColPali.", flush=True)
         missing = summary.get("files_missing") or []
         if missing:
             print(
@@ -211,6 +313,15 @@ def cmd_embed(args):
             print(
                 f"  {len(timed_out)} page(s) timed out (embed.visual_timeout_s) and "
                 f"stay pending for the next run.",
+                flush=True,
+            )
+        n_degraded = summary.get("pages_degraded", 0)
+        if n_degraded:
+            print(
+                f"  {n_degraded} page(s) kept text from a model call that never finished "
+                f"properly; repeated endings were trimmed. `carta doctor` tells you when the "
+                f"OCR model build is the cause. After fixing it, redo them with "
+                f"`carta embed --visual --retry-failed`.",
                 flush=True,
             )
         n_desc = summary.get("descriptions_failed", 0)
@@ -241,7 +352,8 @@ def cmd_embed(args):
                 progress.file(idx, file_path.name)
                 t0 = time.monotonic()
                 try:
-                    result = run_embed_file(file_path, cfg, force=True, progress=progress)
+                    result = run_embed_file(
+                        file_path, cfg, force=True, progress=progress, typed=True)
                     elapsed = time.monotonic() - t0
                     progress.done(chunks=result.get("chunks", 0), elapsed=elapsed)
                     embedded += 1
@@ -319,13 +431,14 @@ def cmd_search(args):
     if not cfg["modules"].get("doc_search"):
         print("doc_search module is disabled in config.", file=sys.stderr)
         sys.exit(1)
-    from carta.embed.pipeline import run_search
+    from carta.search.search import run_search
     query = " ".join(args.query)
     # Only pay for stage snapshots when --trace will actually read them.
     trace_stages = {} if getattr(args, "trace", None) else None
     try:
         results = run_search(query, cfg, verbose=True, trace_stages=trace_stages,
-                             hypothetical=getattr(args, "hypothetical", None))
+                             hypothetical=getattr(args, "hypothetical", None),
+                             hyde_sparse=getattr(args, "hyde_sparse", None))
     except RuntimeError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
@@ -461,7 +574,8 @@ def cmd_focus(args):
     if not cfg["modules"].get("doc_search"):
         print("doc_search module is disabled in config.", file=sys.stderr)
         sys.exit(1)
-    from carta.embed.pipeline import run_focus
+    from carta.embed.containment import write_problem
+    from carta.search.focus import run_focus
     repo_root = cfg_path.parent.parent
     query = " ".join(args.query) if args.query else ""
     try:
@@ -496,8 +610,12 @@ def cmd_focus(args):
         print(f"[{r['score']:.2f}] {r['source']} {page_s}{head_s} — {r['excerpt']}")
         if r.get("image_b64"):
             import base64
-            cache_dir.mkdir(parents=True, exist_ok=True)
             img_path = cache_dir / f"{stem}-p{page}.png"
+            why = write_problem(repo_root, img_path, cfg)
+            if why:
+                print(f"        page image not saved: {why}", file=sys.stderr)
+                continue
+            cache_dir.mkdir(parents=True, exist_ok=True)
             img_path.write_bytes(base64.b64decode(r["image_b64"]))
             print(f"        ↳ page image: {img_path}")
     _notify_if_update(cfg_path, cfg)
@@ -589,7 +707,12 @@ def cmd_init(args):
         c = load_config(cp)
         register_project(cp.parent.parent, c["project_name"], c.get("qdrant_url"))
     except Exception:
-        pass
+        c = None
+
+    # A config that was already here can name other servers, or another project's name.
+    from carta import trust
+    if trust.gate(c, fatal=False) and c is not None:
+        trust.claim(c)
 
     _notify_if_update()
 
@@ -638,7 +761,7 @@ def _doctor_sidecar_hygiene(repo_root: Path, fix: bool, quiet: bool) -> dict:
     branch); the visual drain skips them. Dry unless ``fix``: then all of them
     are MOVED to ``.carta/quarantine/<timestamp>/`` keeping their paths, never
     deleted. Qdrant points are not touched (`carta embed --repair` purges
-    orphaned ``_visual`` points). Returns the ``sidecar_hygiene`` JSON field.
+    orphaned ``_visual`` points, `carta embed --purge-orphans` text ones). Returns the ``sidecar_hygiene`` JSON field.
     """
     from carta.embed.induct import iter_canonical_sidecars
     from carta.embed.sidecar_walk import find_junk_sidecars, quarantine_sidecars
@@ -679,7 +802,8 @@ def _doctor_sidecar_hygiene(repo_root: Path, fix: bool, quiet: bool) -> dict:
                 print("  ✅ no orphan sidecars")
             else:
                 print(f"  ⚠️  {len(orphans)} orphan sidecar(s) — the source file is missing "
-                      f"(the visual drain skips them; their Qdrant points are left in place)")
+                      f"(the visual drain skips them; their Qdrant points are left in place "
+                      f"— once quarantined, `carta embed --purge-orphans` deletes them)")
                 for o in out["orphan_samples"]:
                     print(f"       {o['source']}  ({o['sidecar']})")
                 if len(orphans) > len(out["orphan_samples"]):
@@ -776,6 +900,42 @@ def _doctor_retired_config_keys(cfg_path: Path, quiet: bool) -> list[str]:
     return found
 
 
+def _doctor_sessions(cfg_path: Path, quiet: bool) -> dict:
+    """Session memory: whether the hooks may index this project automatically, i.e.
+    ``sessions.enabled`` in the repo config AND a machine-local approval for the
+    current endpoints (``carta.sessions.consent``). Filesystem only; never raises."""
+    try:
+        from carta.config import load_config, sessions_auto_enabled
+        from carta.sessions import consent
+        cfg = load_config(cfg_path)
+        root = cfg_path.parent.parent
+        enabled = sessions_auto_enabled(cfg)
+        state, rec = consent.status(cfg, root)
+        try:
+            eps = consent.endpoints(cfg)
+        except consent.EndpointError as e:
+            eps = {"error": str(e)}
+        info = {"enabled": enabled, "approval": state,
+                "endpoints": eps,
+                "approved_at": (rec or {}).get("approved") if state == consent.APPROVED
+                else None}
+        line = consent.describe(cfg, root)
+        if "error" in eps:
+            line += f" (endpoint refused: {consent.safe_text(eps['error'])})"
+    except Exception as e:
+        return {"error": str(e)}
+    if not quiet:
+        print("\n🧠 Session memory")
+        if not enabled:
+            print("  ℹ️  automatic indexing off (sessions.enabled is not true)"
+                  + (f"; approval: {line}" if state != consent.MISSING else ""))
+        elif state == consent.APPROVED:
+            print(f"  ✅ hooks index automatically: {line}")
+        else:
+            print(f"  ⚠️  sessions.enabled is true, but the hooks index nothing: {line}")
+    return info
+
+
 def _doctor_quarantine_ignored(repo_root: Path, quiet: bool) -> Optional[bool]:
     """Warn when ``.carta/quarantine/`` exists but git does not ignore it (#174).
 
@@ -861,6 +1021,7 @@ def cmd_doctor(args):
         hygiene["quarantine_ignored"] = _doctor_quarantine_ignored(
             cfg_path.parent.parent, quiet=bool(args.json))
         _doctor_retired_config_keys(cfg_path, quiet=bool(args.json))
+        sessions_info = _doctor_sessions(cfg_path, quiet=bool(args.json))
         try:
             from carta.config import load_config
             from carta.embed.integrity import scan_corpus_integrity
@@ -871,6 +1032,7 @@ def cmd_doctor(args):
                 doc = result.to_dict()
                 doc["corpus_integrity"] = report
                 doc["sidecar_hygiene"] = hygiene
+                doc["sessions"] = sessions_info
                 print(_json.dumps(doc, indent=2))
             else:
                 print("\n📦 Corpus integrity")
@@ -879,9 +1041,11 @@ def cmd_doctor(args):
                 stale_enr = report.get("stale_enrichments", [])
                 orphan_enr = report.get("orphaned_enrichments", [])
                 changed = report.get("changed_since_embed", [])
+                orphan_text = report.get("orphaned_text_files", {})
                 if (not report["affected_files"] and not report["stuck_stale"]
                         and not visual_mm and not orphan_vis and not stale_enr
-                        and not orphan_enr and not changed):
+                        and not orphan_enr and not changed and not orphan_text
+                        and not report.get("repeated_ocr_pages")):
                     print("  ✅ no issues found")
                 else:
                     for slug, files in report["slug_collisions"].items():
@@ -930,6 +1094,15 @@ def cmd_doctor(args):
                             "  → source is missing/renamed — relocate the source "
                             "or re-point the enrichment doc (not `--repair`)"
                         )
+                    if orphan_text:
+                        n_pts = sum(sum(c.values()) for c in orphan_text.values())
+                        print(f"  ⚠️  {len(orphan_text)} deleted file(s) still searchable "
+                              f"({n_pts} text point(s), no source and no sidecar):")
+                        for fp in list(orphan_text)[:10]:
+                            print(f"       {fp}")
+                        if len(orphan_text) > 10:
+                            print(f"       … and {len(orphan_text) - 10} more")
+                        print("  → run `carta embed --purge-orphans` to review and delete them")
                     if changed:
                         print(f"  ⚠️  {len(changed)} file(s) changed since they were "
                               f"embedded — the index holds an older version:")
@@ -939,6 +1112,16 @@ def cmd_doctor(args):
                             print(f"       … and {len(changed) - 10} more")
                         print("  → run `carta embed` to re-embed them")
                 # Informational, not failures: printed whatever the verdict above.
+                kept = report.get("missing_kept_files", {})
+                if kept:
+                    from carta.embed.orphans import kept_lines
+                    print(f"  ℹ️  {len(kept)} file(s) with points are missing here but not known "
+                          f"to be deleted; left alone:")
+                    for line in kept_lines(k["reason"] for k in kept.values()):
+                        print(f"       {line}")
+                    if any(k["unverified"] for k in kept.values()):
+                        print("     → `carta embed --purge-orphans --include-unverified` deletes "
+                              "those git has no record of")
                 unhashed = report.get("unhashed_sidecars", [])
                 if unhashed:
                     print(
@@ -952,11 +1135,19 @@ def cmd_doctor(args):
                         f"  ℹ️  {len(untracked)} sidecar(s) predate per-page OCR chunk "
                         f"counts; `carta embed --repair` records them (no re-embed)"
                     )
+                repeated = report.get("repeated_ocr_pages", {})
+                if repeated:
+                    print(
+                        f"  ⚠️  {sum(len(p) for p in repeated.values())} page(s) in "
+                        f"{len(repeated)} file(s) have stored OCR text that repeats itself; "
+                        f"redo them with `carta embed --visual --redo-repeated` "
+                        f"(`carta audit` lists the pages)"
+                    )
                 failed_desc = report.get("visual_failed_pages", {})
                 if failed_desc:
                     print(
                         f"  ℹ️  {sum(failed_desc.values())} page(s) in {len(failed_desc)} "
-                        f"file(s) have failed image descriptions; retry with "
+                        f"file(s) have failed or unfinished OCR/description calls; retry with "
                         f"`carta embed --visual --retry-failed`"
                     )
         except Exception as e:
@@ -966,6 +1157,7 @@ def cmd_doctor(args):
                 doc = result.to_dict()
                 doc["corpus_integrity"] = {"skipped": str(e)}
                 doc["sidecar_hygiene"] = hygiene
+                doc["sessions"] = sessions_info
                 print(_json.dumps(doc, indent=2))
             else:
                 print(f"\n📦 Corpus integrity: check skipped ({e})")
@@ -995,6 +1187,7 @@ def cmd_audit(args):
     """
     from carta.audit.audit import run_audit
     from carta.config import load_config
+    from carta.embed.containment import inside_repo, require_writable
     import json
 
     cfg_path = find_config()
@@ -1008,10 +1201,14 @@ def cmd_audit(args):
 
         # Write report to JSON
         output_file = repo_root / output_path
+        if inside_repo(repo_root, output_path):
+            require_writable(repo_root, output_file, cfg)
         output_file.write_text(json.dumps(result, indent=2))
 
         # Print summary
         summary = result["summary"]
+        if summary.get("error"):
+            print(f"Error: {summary['error']}", file=sys.stderr)
         print(f"\nAudit complete: {summary['total_issues']} issues found")
         if summary["total_issues"] > 0:
             for cat, count in summary["by_category"].items():
@@ -1158,8 +1355,8 @@ def _cmd_eval_substring(args, json_stream=None):
     import copy
     import json
     from carta.config import load_config
-    from carta.eval.harness import format_slices, run_eval
-    from carta.embed.pipeline import run_search
+    from carta.eval.harness import format_abstention, format_slices, row_mark, run_eval
+    from carta.search.search import run_search
 
     cfg_path = find_config()
     cfg = load_config(cfg_path)
@@ -1214,7 +1411,7 @@ def _cmd_eval_substring(args, json_stream=None):
         print("by tag:")
         for tag, t in metrics["by_tag"].items():
             print(f"  {tag:<16} n={t['n']:<3}  recall@{k}={t['recall_at_k']:.3f}  MRR={t['mrr']:.3f}")
-    for line in format_slices(metrics):
+    for line in format_abstention(metrics) + format_slices(metrics):
         print(line)
     if rerank_requested:
         print(f"rerank: applied on {rerank_applied_count}/{query_count} queries")
@@ -1232,9 +1429,8 @@ def _cmd_eval_substring(args, json_stream=None):
     else:
         print("rerank: not requested")
     for row in metrics["per_query"]:
-        mark = row["first_hit_rank"] if row["first_hit_rank"] is not None else "MISS"
         flag = f"  (reject@{row['first_reject_rank']})" if row["reject_violation"] else ""
-        print(f"  [{mark}] {row['q']}{flag}")
+        print(f"  [{row_mark(row)}] {row['q']}{flag}")
     compare_text = _eval_attach_compare(args, baseline, metrics)
     if compare_text:
         print(compare_text)
@@ -1305,16 +1501,50 @@ def cmd_export(args):
 def cmd_import(args):
     """Restore a shared embeddings bundle into the local Qdrant and wire up .carta/."""
     from carta.share import run_import
+    from carta import trust
+    qdrant_url = getattr(args, "qdrant_url", None)
+    if qdrant_url:
+        qdrant_url = trust.gate_url(trust.QDRANT, qdrant_url)
     try:
         cfg_path = find_config()
         carta_dir = cfg_path.parent
-        from carta.config import load_config
-        qdrant_url = load_config(cfg_path).get("qdrant_url")
+        if not qdrant_url:
+            from carta.config import load_config
+            qdrant_url = load_config(cfg_path).get("qdrant_url")
     except FileNotFoundError:
-        # Fresh machine, no local config yet — restore into ./.carta and let
-        # run_import read qdrant_url from the bundled config.
+        # Fresh machine, no local config yet — restore into ./.carta. run_import takes
+        # qdrant_url from the bundled config, asking first when it is another machine.
         carta_dir = Path.cwd() / ".carta"
-        qdrant_url = None
+
+    def confirm_url(url: str) -> bool:
+        print(f"This bundle's config names a Qdrant server on another machine: {url}\n"
+              "Its collections would be uploaded there, and this project's searches and "
+              "embeds would use it from now on.")
+        try:
+            yes = input(f"Use {url}? [y/N] ").strip().lower() in ("y", "yes")
+        except EOFError:
+            return False
+        if yes:
+            trust.trust_origins([url], via="carta import")
+        return yes
+
+    def confirm_replace(names: list[str]) -> bool:
+        print("These existing collections do not belong to this directory's project:\n  "
+              + "\n  ".join(names))
+        try:
+            return input("Delete and replace them? [y/N] ").strip().lower() in ("y", "yes")
+        except EOFError:
+            return False
+
+    def confirm_name(why: str) -> bool:
+        print(f"The project to restore as is not this directory's: {why}.\n"
+              "Its searches would then use the bundle's documents too.")
+        try:
+            return input("Restore under that name? [y/N] ").strip().lower() in ("y", "yes")
+        except EOFError:
+            return False
+
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
     try:
         summary = run_import(
             args.bundle,
@@ -1323,6 +1553,10 @@ def cmd_import(args):
             project=args.project,
             force=args.force,
             verbose=True,
+            confirm_url=confirm_url if interactive else None,
+            replace_project=getattr(args, "replace_project", None),
+            confirm_replace=confirm_replace if interactive else None,
+            confirm_name=confirm_name if interactive else None,
         )
     except (RuntimeError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
@@ -1367,10 +1601,16 @@ def cmd_status(args):
             register_project(repo_root, name, qdrant_url)
         except Exception:
             pass
+        from carta import trust
+        trusted = not trust.problems(cfg)
         current = status_mod.gather_project_status(
             repo_root, name=name, qdrant_url=qdrant_url,
-            check=check, ollama_url=ollama_url,
+            check=check and trusted, ollama_url=ollama_url,
         )
+        current["trusted"] = trusted
+    from carta.registry import registry_problem
+    if registry_problem():
+        print(f"Warning: {registry_problem()}. Other projects are not listed.", file=sys.stderr)
 
     # Candidate projects, in display order: the registry, then git worktrees of
     # every known project, then (with --scan) unregistered configs on disk. The
@@ -1485,7 +1725,9 @@ def cmd_status(args):
         # One probe per distinct endpoint, so a dead URL is flagged on every row.
         reach = {}
         for snap in others:
-            url = snap.get("qdrant_url")
+            snap["trusted"], url = status_mod.trusted_qdrant_url(snap["path"])
+            if not snap["trusted"]:
+                continue                        # not contacted
             if url and url not in reach:
                 reach[url] = status_mod.probe_qdrant(url)
             snap["endpoint_reachable"] = reach.get(url) if url else None
@@ -1561,7 +1803,9 @@ def _maybe_claude_md_nudge(result, scfg, repo_root):
     try:
         if not scfg.get("claude_md_nudge", True):
             return
-        if getattr(result, "scanned", 0) and (repo_root / "CLAUDE.md").exists():
+        from carta.hook.claude_md import claude_md_problem
+        if (getattr(result, "scanned", 0) and (repo_root / "CLAUDE.md").exists()
+                and claude_md_problem(repo_root) is None):
             print(
                 f"  ↪ {result.scanned} doc(s) changed — CLAUDE.md may need a sync; "
                 f"run /claude-md-sync (or `carta claude-md check`).",
@@ -1596,6 +1840,10 @@ def cmd_claude_md(args):
         print(json.dumps({"recorded": True, "last_synced": now_iso}))
         sys.exit(0)
 
+    from carta import trust
+    if trust.problems(cfg):
+        print(json.dumps({"scanned": False, "reason": trust.REFUSED, "findings": []}))
+        sys.exit(0)
     try:
         out = claude_md.scan_claude_md(repo_root, cfg)
     except Exception as e:
@@ -1789,6 +2037,18 @@ def cmd_recall(args):
     run_recall(args)
 
 
+def cmd_auth(args):
+    """Machine-local keys for a remote Qdrant/Ollama (carta.auth, #192)."""
+    from carta.auth import run
+    run(args)
+
+
+def cmd_trust(args):
+    """Which servers on other machines Carta may use (carta.trust)."""
+    from carta.trust import run
+    run(args)
+
+
 def cmd_sessions(args):
     """Session memory: `carta sessions index` (see carta/sessions/cli.py)."""
     from carta.sessions.cli import run
@@ -1838,6 +2098,14 @@ def cmd_hook(args):
             sys.exit(0)
         stage = args.stage
         diff = getattr(args, "diff", None)
+        from carta import trust
+        if diff is not None and trust.interactive():
+            trust.gate(cfg, fatal=False)    # a person runs --diff; git runs the rest
+        elif diff is not None:
+            trust.gate(None)
+        if trust.problems(cfg):
+            print(f"carta stale-scan: skipped, {trust.REFUSED}", file=sys.stderr)
+            sys.exit(0)
         try:
             if diff is not None:
                 range_spec = diff or f"{stale_scan._default_branch(repo_root)}...HEAD"
@@ -1880,7 +2148,8 @@ def cmd_hook(args):
     sys.exit(1)
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
+    """The ``carta`` argument parser: every subcommand and its flags."""
     parser = argparse.ArgumentParser(prog="carta")
     parser.add_argument("--version", action="version", version=f"carta {__version__}")
     sub = parser.add_subparsers(dest="command")
@@ -1891,8 +2160,8 @@ def main():
         action="store_true",
         help="Do not install Carta skills to ~/.claude/skills or .claude/skills",
     )
-    sub.add_parser("scan")
-    embed_p = sub.add_parser("embed")
+    sub.add_parser("scan", help="Structural doc scan to .carta/scan-results.json (no LLM)")
+    embed_p = sub.add_parser("embed", help="Embed pending and changed documents into Qdrant")
     embed_p.add_argument(
         "files",
         nargs="*",
@@ -1921,11 +2190,39 @@ def main():
              "in an earlier drain (recorded as visual_failed in the sidecar).",
     )
     embed_p.add_argument(
+        "--if-due",
+        action="store_true",
+        help="For a scheduler (see docs/scheduled-embed.md): do nothing when the last run is "
+             "newer than embed.if_due_interval_hours, nothing changed, or an embed is "
+             "already running. Prints only problems.",
+    )
+    embed_p.add_argument(
+        "--redo-repeated",
+        action="store_true",
+        help="With --visual: first re-queue pages whose stored OCR text is one phrase "
+             "repeated over and over. A page's old text is replaced only once its new "
+             "text is stored.",
+    )
+    embed_p.add_argument(
         "--repair",
         action="store_true",
         help="Detect and repair corpus-integrity issues (point-ID collisions, "
              "empty chunks, count mismatches), then exit.",
     )
+    embed_p.add_argument(
+        "--purge-orphans",
+        action="store_true",
+        help="List the text points of deleted documents (no source and no sidecar, "
+             "deleted on this branch's history), ask, delete them, then exit.",
+    )
+    embed_p.add_argument(
+        "--include-unverified",
+        action="store_true",
+        help="With --purge-orphans: also delete the points of missing files git has no "
+             "record of (never committed, or cut off by a shallow clone).",
+    )
+    embed_p.add_argument("--yes", "-y", action="store_true",
+                         help="With --purge-orphans: delete without asking.")
 
     audit_p = sub.add_parser(
         "audit",
@@ -1964,7 +2261,13 @@ def main():
         help="A short passage phrased the way the docs would state the answer (your best "
              "guess; it need not be correct). Blended into the semantic match (HyDE) to "
              "find documents worded differently from the question; keywords still match "
-             "on the query.",
+             "on the query unless --hyde-sparse.",
+    )
+    search_p.add_argument(
+        "--hyde-sparse", action=argparse.BooleanOptionalAction, default=None,
+        help="Also add the --hypothetical to the keyword (BM25) query, with the query "
+             "weighted search.hyde.sparse_query_repeat times (default 1). Overrides "
+             "search.hyde.sparse (default off). No effect without --hypothetical.",
     )
     search_p.add_argument(
         "--trace", metavar="SUBSTRING",
@@ -2083,8 +2386,18 @@ def main():
         help="Restore under a different project name (rewrites collection names)",
     )
     import_p.add_argument(
+        "--qdrant-url", metavar="URL",
+        help="Qdrant server to restore into (default: this project's config, else the "
+             "bundle's; a bundle's server on another machine needs your confirmation)",
+    )
+    import_p.add_argument(
         "--force", action="store_true",
-        help="Overwrite any collections that already exist",
+        help="Overwrite this project's collections if they already exist",
+    )
+    import_p.add_argument(
+        "--replace-project", metavar="NAME",
+        help="With --force: also allow replacing existing collections of project NAME when "
+             "it is not this directory's project (otherwise import asks)",
     )
 
     status_p = sub.add_parser(
@@ -2187,10 +2500,49 @@ def main():
     impact_p.add_argument("--json", action="store_true", help="Print the result as JSON")
     impact_p.set_defaults(impact_usage=impact_p.format_usage())
 
+    from carta.auth import add_parser as _add_auth_parser
+    _add_auth_parser(sub)
+    from carta.trust import add_parser as _add_trust_parser
+    _add_trust_parser(sub)
+
     from carta.sessions.cli import add_parser as _add_sessions_parser
     from carta.sessions.cli import add_recall_parser as _add_recall_parser
     _add_sessions_parser(sub)
     _add_recall_parser(sub)
+    return parser
+
+
+# Subcommand -> handler. Each handler takes the parsed args; main() turns what
+# escapes it into an exit code.
+COMMANDS = {
+    "init": cmd_init,
+    "scan": cmd_scan,
+    "embed": cmd_embed,
+    "search": cmd_search,
+    "flag": cmd_flag,
+    "focus": cmd_focus,
+    "audit": cmd_audit,
+    "doctor": cmd_doctor,
+    "eval": cmd_eval,
+    "remember": cmd_remember,
+    "update": cmd_update,
+    "statusline": cmd_statusline,
+    "export": cmd_export,
+    "import": cmd_import,
+    "status": cmd_status,
+    "hook": cmd_hook,
+    "claude-md": cmd_claude_md,
+    "graph": cmd_graph,
+    "impact": cmd_impact,
+    "sessions": cmd_sessions,
+    "auth": cmd_auth,
+    "trust": cmd_trust,
+    "recall": cmd_recall,
+}
+
+
+def main():
+    parser = build_parser()
 
     # `graph replay` owns its options (it also runs as a module), so they are
     # passed through untouched; every other command rejects unknown arguments.
@@ -2200,36 +2552,13 @@ def main():
     elif extra:
         parser.error("unrecognized arguments: " + " ".join(extra))
 
-    dispatch = {
-        "init": cmd_init,
-        "scan": cmd_scan,
-        "embed": cmd_embed,
-        "search": cmd_search,
-        "flag": cmd_flag,
-        "focus": cmd_focus,
-        "audit": cmd_audit,
-        "doctor": cmd_doctor,
-        "eval": cmd_eval,
-        "remember": cmd_remember,
-        "update": cmd_update,
-        "statusline": cmd_statusline,
-        "export": cmd_export,
-        "import": cmd_import,
-        "status": cmd_status,
-        "hook": cmd_hook,
-        "claude-md": cmd_claude_md,
-        "graph": cmd_graph,
-        "impact": cmd_impact,
-        "sessions": cmd_sessions,
-        "recall": cmd_recall,
-    }
-
-    if args.command not in dispatch:
+    if args.command not in COMMANDS:
         parser.print_help()
         sys.exit(1)
 
     try:
-        dispatch[args.command](args)
+        _trust_gate(args)
+        COMMANDS[args.command](args)
     except KeyboardInterrupt:
         sys.exit(130)
     except FileNotFoundError as e:

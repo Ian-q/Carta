@@ -14,7 +14,12 @@
 # The sessions below belong to an invented "widgets" project. The test
 # carta/sessions/tests/test_recall.py builds matching synthetic transcripts and
 # scores this file end to end. Aim for 20+ queries in a real set.
+#
+# `abstain: true` marks a query with no answer in the history: the right result is an
+# empty one. It takes no `expect` and is scored apart from recall and MRR.
+# `asked_on` fixes what "two weeks ago" means, so the set scores the same next year.
 target: sessions
+asked_on: 2026-03-19
 queries:
   - q: "the time we made the counter safe to use from several threads"
     expect: ["session:sess-counter"]
@@ -31,3 +36,12 @@ queries:
   - q: "locking change on the feature branch for widgets"
     expect: ["feat/widgets"]
     tags: [by-branch]
+  - q: "what did we change two weeks ago on the settings page"
+    expect: ["session:sess-theme"]
+    slice: temporal
+  - q: "when did we move the widgets to a different database"
+    abstain: true
+    slice: abstention
+  - q: "the meeting about translating the app into Welsh"
+    abstain: true
+    slice: abstention

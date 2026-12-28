@@ -285,7 +285,7 @@ def docs_search_fn(cfg: dict, stats_sink: Optional[dict] = None) -> SearchFn:
     """
     import copy
 
-    from carta.embed.pipeline import run_search
+    from carta.search.search import run_search
 
     search_cfg = copy.deepcopy(cfg)
 
@@ -314,8 +314,8 @@ def sessions_search_fn(cfg: dict) -> SearchFn:
     def _search(query: str, k: int) -> list[dict]:
         nonlocal client
         if client is None:
-            from qdrant_client import QdrantClient
-            client = QdrantClient(url=cfg["qdrant_url"], timeout=10)
+            from carta.qdrant import make_client
+            client = make_client(url=cfg["qdrant_url"], timeout=10)
         hits = recall(query, cfg, limit=k, passages=3, client=client)
         out = []
         for h in hits:

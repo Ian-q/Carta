@@ -5,7 +5,7 @@ description: Embed documents into the Carta knowledge graph and enrich newly emb
 
 # /doc-embed Skill
 
-Embed documents into the Carta knowledge graph, enrich newly embedded files with spec summaries, and update sidecar `.embed-meta.yaml` files.
+Embed documents into the Carta knowledge graph and enrich newly embedded files with spec summaries in their `.embed-meta.yaml` sidecars.
 
 ---
 
@@ -22,32 +22,22 @@ carta scan
 
 > Uses the installed `carta` CLI. If it isn't on your PATH, run `python -m carta scan` instead (from the repo root).
 
-Identify any files flagged `embed_induction_needed` in the scan results — these require a sidecar `.embed-meta.yaml` before embedding.
+Files flagged `embed_induction_needed` have no sidecar yet. You do not need to create one:
+`carta embed` inducts them itself.
 
 ---
 
-## Step 2: Induction — handle un-inducted files
+## Step 2: Induction is automatic
 
-For each file flagged `embed_induction_needed`:
-
-1. Check if a `.embed-meta.yaml` sidecar already exists for the file. Sidecars live under `.carta/sidecars/`, mirroring the source file's repo-relative path (e.g. `docs/reference/foo.pdf` → `.carta/sidecars/docs/reference/foo.pdf.embed-meta.yaml`; older sidecars may use the extension-stripped `foo.embed-meta.yaml`, which still counts) — they are **not** colocated beside the file.
-   - If yes: read it and confirm it has at minimum `slug`, `doc_type`, and `status` fields.
-   - If no: create a minimal sidecar with:
-     ```yaml
-     slug: "<kebab-case-filename>"
-     doc_type: "<inferred from parent directory>"
-     status: pending
-     indexed_at: null
-     chunk_count: null
-     collection: "<project_name>_doc"
-     spec_summary: null
-     notes: ""
-     ```
-2. Report how many files were inducted and how many already had sidecars.
+Do not hand-write `.embed-meta.yaml` sidecars. `carta embed` writes a sidecar for every pending
+file (`generate_sidecar_stub` in `carta/embed/induct.py`) under `.carta/sidecars/`, mirroring the
+source's repo-relative path with its extension kept (`docs/reference/foo.pdf` →
+`.carta/sidecars/docs/reference/foo.pdf.embed-meta.yaml`). Hand-written stubs risk fields that
+differ from the ones the pipeline expects.
 
 ---
 
-## Step 3: Run the Python embed pipeline
+## Step 3: Run the embed pipeline
 
 Run the embed command:
 
@@ -55,7 +45,7 @@ Run the embed command:
 carta embed
 ```
 
-Wait for the command to complete. Capture stdout/stderr. The command will report which files were newly embedded and which were skipped (already up to date).
+Wait for the command to complete. Capture stdout/stderr. The command reports which files were newly embedded, which were re-embedded because their content changed, and which were skipped (already up to date). To embed specific files right away, name them: `carta embed <file>...`. Image-heavy PDF pages are queued for a slower visual pass, which runs with `carta embed --visual`.
 
 Parse the output to build a list of newly embedded files.
 
@@ -64,6 +54,9 @@ Parse the output to build a list of newly embedded files.
 ## Step 4: Spawn parallel agents
 
 ### Enrichment Agent
+
+The `spec_summary` and `used_in` fields are agent-only metadata: nothing in Carta's code reads them,
+and they do not affect search. Write them for the human and agent readers of the sidecar.
 
 For each newly embedded document:
 
@@ -74,8 +67,7 @@ For each newly embedded document:
    - For manuals/guides: include `overview`, `key_procedures`, `warnings`, `index_sections`.
    - For general docs: include `summary`, `key_topics`, `related_docs`.
 4. Write the `spec_summary` back to the `.embed-meta.yaml` sidecar.
-5. Update sidecar `status` to `embedded`.
-6. For each path listed in `used_in` in the sidecar: read the referenced document and check for potential spec conflicts. If found, append a TRIAGE entry to `docs/BACKLOG/TRIAGE.md`:
+5. For each path listed in `used_in` in the sidecar: read the referenced document and check for potential spec conflicts. If found, append a TRIAGE entry to `docs/BACKLOG/TRIAGE.md`:
 
 ```markdown
 ### DOC-NNN [doc-embed] <component>: <short description>

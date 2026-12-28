@@ -138,7 +138,7 @@ class TestDiscoverCollections:
             }
         }
         
-        with patch("carta.search.scoped.requests.get", return_value=mock_response):
+        with patch("requests.get", return_value=mock_response):
             result = discover_collections("http://localhost:6333")
         
         assert "myproject_doc" in result
@@ -150,14 +150,14 @@ class TestDiscoverCollections:
         mock_response = MagicMock()
         mock_response.status_code = 500
         
-        with patch("carta.search.scoped.requests.get", return_value=mock_response):
+        with patch("requests.get", return_value=mock_response):
             result = discover_collections("http://localhost:6333")
         
         assert result == []
 
     def test_handles_connection_error(self):
         """Should return empty list on connection failure."""
-        with patch("carta.search.scoped.requests.get", side_effect=Exception("Connection refused")):
+        with patch("requests.get", side_effect=Exception("Connection refused")):
             result = discover_collections("http://localhost:6333")
         
         assert result == []

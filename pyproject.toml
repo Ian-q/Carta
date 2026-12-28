@@ -93,6 +93,7 @@ include = ["carta*"]
 version = {attr = "carta.__version__"}
 
 [tool.pytest.ini_options]
+markers = ["real_trust: do not treat made-up test servers as trusted (carta/trust.py)"]
 # Per-test ceiling (#186): a test that hangs (a stuck subprocess, a socket
 # with no timeout) fails with a traceback instead of eating the CI job.
 # Generous because the suite also runs on loaded laptops; override one test

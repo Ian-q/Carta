@@ -284,6 +284,9 @@ def test_real_hook_process_against_unroutable_remote_exits_0_quickly(tmp_path):
     (tmp_path / ".carta" / "config.yaml").write_text(yaml.safe_dump(cfg))
     env = {**os.environ, "CARTA_HOME": str(tmp_path / "home")}
     env.pop("CARTA_HOOK_DEBUG", None)
+    trust = [sys.executable, "-m", "carta.cli", "trust", "--yes",
+             "http://192.0.2.1:6333", "http://192.0.2.1:11434"]
+    subprocess.run(trust, check=True, capture_output=True, env=env, cwd=tmp_path, timeout=60)
     r = subprocess.run(
         [sys.executable, "-c", "from carta.hook.hook import main; main()"],
         input=json.dumps({"prompt": "an invented prompt"}), capture_output=True, text=True,
