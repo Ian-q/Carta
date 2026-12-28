@@ -5,13 +5,16 @@ and cross-project recall configuration.
 """
 import re
 from typing import Optional
-import requests
+
+from carta import backend
 
 # Pattern: {project_name}_{type}
 CARTA_COLLECTION_PATTERN = re.compile(r"^(\w+)_(doc|notes|session|visual)$")
 
 # Valid collection types
 COLLECTION_TYPES = ["doc", "notes", "session", "visual"]
+# Created by `carta init` before 0.10.0; still found on older servers and in bundles.
+RETIRED_COLLECTION_TYPES = ["quirk"]
 
 SEARCH_SCOPES = ("repo", "shared")
 
@@ -87,8 +90,8 @@ def discover_collections(qdrant_url: str, timeout: int = 5) -> list[str]:
         List of Carta collection names
     """
     try:
-        response = requests.get(
-            f"{qdrant_url}/collections",
+        response = backend.qdrant(
+            "get", qdrant_url, "/collections",
             timeout=timeout
         )
         response.raise_for_status()

@@ -11,6 +11,9 @@ import yaml
 
 from carta.embed.filetypes import AUDIO_SUFFIXES, INDUCTION_CHECK_SUFFIXES
 from carta.graph.paths import ALWAYS_EXCLUDED_DIRS, is_excluded_rel
+from carta.embed.containment import (
+    SourceGuard, docs_root_problem, inside_repo, require_writable,
+)
 from carta.embed.sidecar_walk import iter_sidecar_files
 
 
@@ -163,8 +166,7 @@ def check_broken_related(doc_path: Path, frontmatter: dict, repo_root: Path, doc
     for rel_path in frontmatter.get("related") or []:
         if not isinstance(rel_path, str) or not rel_path.strip():
             continue
-        target = repo_root / rel_path
-        if target.exists():
+        if inside_repo(repo_root, rel_path) and (repo_root / rel_path).exists():
             continue
         # With a doc_index use the resolver: only flag if NO tier resolves it.
         if doc_index is not None:
@@ -396,7 +398,8 @@ except ImportError:
     QdrantClient = None  # type: ignore[assignment,misc]
 
 try:
-    from carta.embed.pipeline import get_embedding, collection_name
+    from carta.embed.embed import get_embedding
+    from carta.config import collection_name
 except Exception:
     get_embedding = None  # type: ignore[assignment]
     collection_name = None  # type: ignore[assignment]
@@ -412,7 +415,8 @@ class RelatedSuggestUnavailable(Exception):
 def _is_backend_unavailable(exc: BaseException) -> bool:
     """True for "nothing to ask" failures; False for real ones that must be reported."""
     import requests
-    if isinstance(exc, (requests.ConnectionError, requests.Timeout)):
+    from carta.trust import UntrustedServer
+    if isinstance(exc, (requests.ConnectionError, requests.Timeout, UntrustedServer)):
         return True
     try:
         import httpx
@@ -466,7 +470,12 @@ def _query_related(
 
     try:
         vec = get_embedding(doc_text, ollama_url=ollama_url, model=model)
-        client = QdrantClient(url=cfg.get("qdrant_url", "http://localhost:6333"), timeout=5)
+        # Not carta.qdrant.make_client: this path treats qdrant-client as optional
+        # (QdrantClient is None when it is missing, checked above), and tests
+        # patch carta.scanner.scanner.QdrantClient.
+        from carta.qdrant import client_kwargs
+        client = QdrantClient(**client_kwargs(
+            url=cfg.get("qdrant_url", "http://localhost:6333"), timeout=5))
         # query_dense passes using="dense" on named-vector (hybrid) collections, which
         # Qdrant requires there; without it every query 400'd and was swallowed (#178).
         hits = query_dense(client, coll, vec, limit=6, with_payload=True)
@@ -621,10 +630,13 @@ def _iter_sidecar_files(repo_root: Path, cfg: dict):
     sidecars_root = repo_root / ".carta" / "sidecars"
     if not sidecars_root.exists():
         return
+    guard = SourceGuard(repo_root, cfg)
     for p in iter_sidecar_files(repo_root):  # nested/junk copies skipped
         data = parse_sidecar(p)
         current_path = data.get("current_path") if data else None
         if current_path:
+            if guard.source(current_path) is None:
+                continue
             if is_excluded(repo_root / current_path, cfg, repo_root):
                 continue
             if not is_canonical_sidecar(p, current_path, repo_root):
@@ -672,9 +684,11 @@ def check_sidecar_broken_related(
     """Flag related_docs entries in sidecar that don't resolve to real files."""
     issues = []
     rel_sidecar = str(sidecar_path.relative_to(repo_root))
-    for rel_path in sidecar_data.get("related_docs") or []:
-        target = repo_root / rel_path
-        if not target.exists():
+    related = sidecar_data.get("related_docs")
+    for rel_path in related if isinstance(related, list) else []:
+        if (not isinstance(rel_path, str) or "\0" in rel_path
+                or not inside_repo(repo_root, rel_path)
+                or not (repo_root / rel_path).exists()):
             issues.append({
                 "type": "sidecar_broken_related",
                 "severity": "warning",
@@ -705,9 +719,11 @@ def _get_embed_scan_dirs(cfg: dict) -> list:
 
 
 def check_embed_induction_needed(repo_root: Path, cfg: dict = None) -> list:
-    """Flag embeddable files (PDFs, audio) that have no sidecar or status: pending."""
+    """Flag embeddable files (PDFs, audio) with no sidecar or an unfinished one."""
+    from carta.embed.staleness import REPICKABLE_STATUSES
     issues = []
     scan_dirs = _get_embed_scan_dirs(cfg or {})
+    guard = SourceGuard(repo_root, cfg)
     for scan_dir in scan_dirs:
         dir_path = repo_root / scan_dir
         if not dir_path.exists():
@@ -717,6 +733,8 @@ def check_embed_induction_needed(repo_root: Path, cfg: dict = None) -> list:
                 continue
             if f.name.startswith("."):
                 continue
+            if guard.problem(f) is not None:
+                continue  # `carta embed` will not read it
             rel = str(f.relative_to(repo_root))
             sidecar = get_sidecar_path(f, repo_root)
             if not sidecar.exists():
@@ -728,12 +746,13 @@ def check_embed_induction_needed(repo_root: Path, cfg: dict = None) -> list:
                 })
             else:
                 data = parse_sidecar(sidecar)
-                if data and data.get("status") == "pending":
+                if data and data.get("status") in REPICKABLE_STATUSES:
                     issues.append({
                         "type": "embed_induction_needed",
                         "severity": "warning",
                         "doc": rel,
-                        "detail": "Sidecar exists but status is 'pending' — not yet embedded.",
+                        "detail": f"Sidecar exists but status is '{data['status']}' — "
+                                  f"not yet embedded.",
                     })
     return issues
 
@@ -747,6 +766,7 @@ def check_embed_drift(repo_root: Path, cfg: dict = None) -> list:
     import os
     issues = []
     scan_dirs = _get_embed_scan_dirs(cfg or {})
+    guard = SourceGuard(repo_root, cfg)
     for scan_dir in scan_dirs:
         dir_path = repo_root / scan_dir
         if not dir_path.exists():
@@ -756,6 +776,8 @@ def check_embed_drift(repo_root: Path, cfg: dict = None) -> list:
                 continue
             if f.name.startswith("."):
                 continue
+            if guard.problem(f) is not None:
+                continue  # `carta embed` will not read it
             sidecar = get_sidecar_path(f, repo_root)
             if not sidecar.exists():
                 continue  # no sidecar = pending, not drift
@@ -786,6 +808,7 @@ def check_embed_lfs_not_pulled(repo_root: Path, cfg: dict = None) -> list:
     """Flag embeddable files that are Git LFS pointers (content not pulled)."""
     issues = []
     scan_dirs = _get_embed_scan_dirs(cfg or {})
+    guard = SourceGuard(repo_root, cfg)
     for scan_dir in scan_dirs:
         dir_path = repo_root / scan_dir
         if not dir_path.exists():
@@ -794,6 +817,8 @@ def check_embed_lfs_not_pulled(repo_root: Path, cfg: dict = None) -> list:
             if f.suffix.lower() not in _EMBED_EXTENSIONS:
                 continue
             if f.name.startswith("."):
+                continue
+            if guard.problem(f) is not None:
                 continue
             try:
                 head = f.read_bytes()[:128]
@@ -821,7 +846,10 @@ def check_embed_transcript_unprocessed(repo_root: Path, cfg: dict = None) -> lis
     if not transcripts_dir.exists() or not inputs_dir.exists():
         return issues
 
+    guard = SourceGuard(repo_root, cfg)
     for transcript in transcripts_dir.glob("*.txt"):
+        if guard.problem(transcript, typed=True) is not None:
+            continue
         stem = transcript.stem
         summary = processed_dir / f"{stem}-summary.md" if processed_dir.exists() else None
         if summary and summary.exists():
@@ -914,6 +942,9 @@ def run_scan(
 
     effective_output = output_path if output_path is not None else repo_root / "scan-results.json"
 
+    if inside_repo(repo_root, str(effective_output)):
+        require_writable(repo_root, effective_output, cfg)
+
     # Load previous scan for baseline hash
     previous_scan = _load_previous_scan(effective_output)
     previous_hash = previous_scan.get("run_at_git_hash") if previous_scan else None
@@ -929,9 +960,16 @@ def run_scan(
     docs_root_rel = cfg.get("docs_root", "docs/").rstrip("/")
     docs_root = repo_root / docs_root_rel
     tracked_docs: list[Path] = []
-    if docs_root.exists():
+    docs_problem = docs_root_problem(repo_root, str(cfg.get("docs_root") or "docs/"))
+    if docs_problem:
+        print(f"Warning: docs not scanned: {docs_problem}. Fix docs_root in "
+              f".carta/config.yaml.", file=sys.stderr, flush=True)
+    elif docs_root.exists():
+        # Their text is sent to the embedding server (_query_related), so each file is
+        # checked: a link may lead outside the repository.
+        guard = SourceGuard(repo_root, cfg)
         for p in docs_root.rglob("*.md"):
-            if not is_excluded(p, cfg, repo_root):
+            if not is_excluded(p, cfg, repo_root) and guard.problem(p) is None:
                 tracked_docs.append(p)
 
     # Parse frontmatter for all tracked docs

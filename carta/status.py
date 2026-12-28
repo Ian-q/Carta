@@ -14,19 +14,21 @@ import time
 from pathlib import Path
 
 from carta.embed.induct import read_sidecar, sidecar_path
+from carta.embed.containment import SourceGuard
+from carta.embed.schedule import age_text, index_age
 from carta.embed.sidecar_walk import iter_sidecar_files
 from carta.embed.staleness import (
-    REEMBED_KINDS, UNHASHED_CHANGED, UNHASHED_UNCHANGED, classify,
+    REEMBED_KINDS, REPICKABLE_STATUSES, UNHASHED_CHANGED, UNHASHED_UNCHANGED, classify,
 )
 from carta.statusline import (
     _pid_alive, _fmt_elapsed, _fmt_chunks, STALE_WINDOW_S,
     _RESET, _DIM, _CYAN, _GREEN, _RED,
 )
 
-# The embed pipeline writes "embedded" on success (carta/embed/pipeline.py); "done"
+# The embed pipeline writes "embedded" on success (carta/embed/file_embed.py); "done"
 # is accepted for legacy/forward compatibility. Both roll up to the "done" count.
 _DONE_STATUSES = ("embedded", "done")
-_CORPUS_STATUSES = ("pending", "stale", "extraction_failed", "no_text_content")
+_CORPUS_STATUSES = ("stale", "extraction_failed", "no_text_content")
 
 
 def _read_json(path: Path):
@@ -99,6 +101,7 @@ def _gather_corpus(repo_root: Path) -> dict:
     sidecars = Path(repo_root) / ".carta" / "sidecars"
     if not sidecars.is_dir():
         return counts
+    guard = SourceGuard(repo_root)
     for sc in iter_sidecar_files(repo_root):  # nested/junk copies skipped
         data = read_sidecar(sc)
         if not data:
@@ -107,6 +110,8 @@ def _gather_corpus(repo_root: Path) -> dict:
         st = data.get("status")
         if st in _DONE_STATUSES:
             counts["done"] += 1
+        elif st in REPICKABLE_STATUSES:  # the next `carta embed` picks these up (#221)
+            counts["pending"] += 1
         elif st in _CORPUS_STATUSES:
             counts[st] += 1
         else:
@@ -124,7 +129,7 @@ def _gather_corpus(repo_root: Path) -> dict:
         # Canonical sidecars only — a nested junk copy (e.g. under
         # sidecars/.worktrees/) names a real source it does not own.
         cur = data.get("current_path")
-        if cur:
+        if cur and guard.problem(cur) is None:
             try:
                 src = Path(repo_root) / cur
                 own = sidecar_path(src, Path(repo_root)) == sc
@@ -141,8 +146,8 @@ def _gather_corpus(repo_root: Path) -> dict:
 def _gather_check(name: str, qdrant_url: str, ollama_url: str | None) -> dict:
     out = {"qdrant": {"reachable": False}, "ollama": {"reachable": False}}
     try:
-        from qdrant_client import QdrantClient
-        client = QdrantClient(url=qdrant_url, timeout=2)
+        from carta.qdrant import make_client
+        client = make_client(url=qdrant_url, timeout=2)
         prefix = f"{name}_"
         collections = {}
         for c in client.get_collections().collections:
@@ -154,9 +159,8 @@ def _gather_check(name: str, qdrant_url: str, ollama_url: str | None) -> dict:
     except Exception:
         out["qdrant"] = {"reachable": False}
     try:
-        import requests
-        url = (ollama_url or "").rstrip("/") + "/api/tags"
-        resp = requests.get(url, timeout=2)
+        from carta import backend
+        resp = backend.ollama("get", ollama_url or "", "/api/tags", timeout=2)
         out["ollama"] = {"reachable": resp.status_code == 200}
     except Exception:
         out["ollama"] = {"reachable": False}
@@ -175,6 +179,10 @@ def gather_project_status(repo_root, *, name: str, qdrant_url, check: bool = Fal
         "corpus": _gather_corpus(repo_root),
         "check": None,
     }
+    try:
+        snap["index_age"] = index_age(repo_root, now=now)
+    except Exception:
+        snap["index_age"] = None
     if check:
         snap["check"] = _gather_check(name, qdrant_url, ollama_url)
     return snap
@@ -301,6 +309,18 @@ def scan_for_projects(root, max_depth: int = SCAN_MAX_DEPTH) -> list:
     return found
 
 
+def trusted_qdrant_url(root) -> tuple:
+    """``(whether this machine approved the project's servers, its qdrant_url)``, from
+    its config; ``(False, None)`` when that cannot be loaded. Never raises."""
+    try:
+        from carta import trust
+        from carta.config import load_config
+        cfg = load_config(Path(root) / ".carta" / "config.yaml")
+        return not trust.problems(cfg), cfg["qdrant_url"]
+    except Exception:
+        return False, None
+
+
 def probe_qdrant(url) -> bool:
     """True if anything answers ``GET <url>/collections`` within 2 s.
 
@@ -310,8 +330,8 @@ def probe_qdrant(url) -> bool:
     if not url:
         return False
     try:
-        import requests
-        requests.get(str(url).rstrip("/") + "/collections", timeout=2)
+        from carta import backend
+        backend.qdrant("get", str(url), "/collections", timeout=2)
         return True
     except Exception:
         return False
@@ -426,11 +446,18 @@ def format_current(snap: dict, *, color: bool = True) -> str:
     )
     lines = [header, "  " + _embed_line(snap["embed"], color),
              "  " + _corpus_line(snap["corpus"], color)]
+    age = snap.get("index_age")
+    if age and age["old"]:
+        lines.append("  age     " + _col(color, _YELLOW, age_text(age))
+                     + " — run carta embed, or schedule carta embed --if-due")
     flag_line = _flag_line(snap["corpus"], color)
     if flag_line:
         lines.append("  " + flag_line)
     if snap.get("worktrees"):
         lines.append("  " + _worktree_note(snap["worktrees"]))
+    if snap.get("trusted") is False:
+        lines.append("  trust   " + _col(color, _YELLOW, "not approved on this machine")
+                     + ", so nothing is sent — run carta trust")
     lines += ["  " + ln for ln in _qdrant_lines(snap, color)]
     return "\n".join(lines)
 
@@ -456,9 +483,14 @@ def format_other(snap: dict, *, color: bool = True) -> str:
             parts.append(f"{co['stale']} stale")
         if co.get("changed"):
             parts.append(f"{co['changed']} changed")
-        if co["total"] and not co["pending"] and not co["stale"] and not co.get("changed"):
+        if co.get("other"):
+            parts.append(f"{co['other']} other")
+        if co["total"] and not any(co.get(k) for k in ("pending", "stale", "changed", "other")):
             parts.append("all done")
         summary = " · ".join(parts)
+    age = snap.get("index_age")
+    if age and age["old"]:
+        summary += " · " + _col(color, _YELLOW, age_text(age))
     if snap.get("worktrees"):
         summary += " · " + _worktree_note(snap["worktrees"])
     line = f"  {snap['name']:<14} {word} {summary}   {_home_path(snap['path'])}"
@@ -468,7 +500,9 @@ def format_other(snap: dict, *, color: bool = True) -> str:
     if snap.get("qdrant_url"):
         line += "\n  " + " " * 15 + _col(color, _DIM, f"qdrant {snap['qdrant_url']}")
         reachable = snap.get("endpoint_reachable")
-        if reachable is False:
+        if snap.get("trusted") is False:
+            line += " " + _col(color, _YELLOW, "not trusted here, not checked")
+        elif reachable is False:
             line += " " + _col(color, _RED, "unreachable")
         elif reachable is True:
             line += " " + _col(color, _GREEN, "up")

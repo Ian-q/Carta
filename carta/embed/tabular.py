@@ -6,7 +6,7 @@ targets). Numeric columns contribute a header + range summary only, never cell
 values. The full rendering (including numeric-only sheet stubs) doubles as the
 companion-note transparency artifact under .carta/companions/.
 
-Design: docs/superpowers/specs/2026-07-02-spreadsheet-companion-notes-design.md
+Design: docs/archive/superpowers/specs/2026-07-02-spreadsheet-companion-notes-design.md
 """
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ import re
 import sys
 from pathlib import Path
 from typing import Iterator, Optional
+
+from carta.embed.containment import inside_carta_dir
 
 # --- Tuning surface (pinned by tests) ---------------------------------------
 NUMERIC_THRESHOLD = 0.8   # >= this fraction of non-empty cells numeric -> numeric column
@@ -224,8 +226,14 @@ def companion_rel_path(rel_path: Path) -> Path:
 
 
 def write_companion(repo_root: Path, rel_path: Path, content: str) -> Optional[Path]:
-    """Write the transparency artifact. Fail-open: it is not load-bearing."""
+    """Write the transparency artifact. Fail-open: it is not load-bearing.
+
+    Written only if it resolves to a place inside ``.carta/companions``."""
     target = repo_root / companion_rel_path(rel_path)
+    if not inside_carta_dir(repo_root, "companions", target):
+        print(f"Warning: companion note not written: {target} is not inside "
+              f".carta/companions", file=sys.stderr, flush=True)
+        return None
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")

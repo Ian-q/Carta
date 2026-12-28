@@ -8,10 +8,10 @@ cosine for relevance (see `_gate_zone`).
 
   top hit's dense cosine < low_threshold          → noise gate (silent exit)
   else top hit within agree_rank in BOTH lanes    → fast-path inject (no Ollama)
-  else                                            → Ollama judge with timeout;
+  else                                            → judge (cross-encoder by
+                                                     default, Ollama with
+                                                     judge_backend: ollama);
                                                      inject on yes, skip on no
-                                                     or timeout (HOOK-05: no
-                                                     injection on timeout)
 
 A top hit with no dense_score (sparse-only, or a producer that omits the field)
 can never be silenced — it goes to the judge.
@@ -39,17 +39,16 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import requests
-
 # stdout carries only the JSON context block, and Claude Code adds whatever a
 # UserPromptSubmit hook prints there to the prompt. PyMuPDF (imported below via the
 # embed pipeline) writes its own notices to stdout by default, e.g. the `fitz`
 # deprecation line; send them to stderr. Set before the import, which reads it once.
 os.environ.setdefault("PYMUPDF_MESSAGE", "fd:2")
 
+from carta import backend  # noqa: E402
 from carta.config import (find_config, load_config, NOTE_DOC_TYPES,  # noqa: E402
                           ollama_keep_alive, query_ollama_url)
-from carta.embed.pipeline import run_search  # noqa: E402
+from carta.search.search import run_search  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -114,7 +113,27 @@ def _run() -> None:
         _debug(lambda: "carta-hook: proactive_recall disabled in config — nothing to do")
         sys.exit(0)
 
+    # 4. Pre-gate (#166): prompts that ask nothing skip recall before any
+    # model or network call. The trace still gets a record, tagged with the reason.
+    skip = _prefilter_skip(prompt, cfg)
+    if skip:
+        _debug(lambda: f"carta-hook: silent skip={skip} (proactive_recall.skip_non_questions)")
+        _emit_trace(prompt if len(prompt) <= 500 else prompt[-500:], [], "silent", None,
+                    time.monotonic(), hook_search_cfg(cfg), judge_status="not_called",
+                    injected=False, skip=skip)
+        sys.exit(0)
+
     decision = _decide_bounded(prompt, cfg)
+    if decision is not None and decision.untrusted:
+        # Nothing was sent (carta.trust). Tell the user once per session, unless the
+        # SessionStart hook already did.
+        from carta import trust
+        note = trust.notice_once(data.get("session_id"))
+        if note:
+            sys.__stdout__.write(json.dumps({"systemMessage": note}))
+            sys.__stdout__.flush()
+        _debug(lambda: f"carta-hook: {trust.REFUSED}")
+        sys.exit(0)
     if decision is None:
         # The hard ceiling fired: something below ignored its own timeout. Leave
         # now — the worker is a daemon thread, and os._exit skips waiting on any
@@ -146,6 +165,21 @@ def _run() -> None:
     if decision.inject:
         _inject(decision.hits)
     sys.exit(0)
+
+
+def _prefilter_skip(prompt: str, cfg: dict) -> str | None:
+    """The pre-gate's skip reason, or None. Runs when
+    `proactive_recall.skip_non_questions` is true (the default); any error means "do
+    not skip", so a broken rule can only cost latency, never block or silence a prompt."""
+    try:
+        if (cfg.get("proactive_recall", {}) or {}).get("skip_non_questions", True) is not True:
+            return None
+        from carta.hook.prefilter import skip_reason
+        return skip_reason(prompt)
+    except Exception as e:
+        print(f"carta-hook: pre-gate error, running recall as usual: {_one_line(str(e))}",
+              file=sys.stderr)
+        return None
 
 
 def _one_line(msg: str, limit: int = 240) -> str:
@@ -233,6 +267,7 @@ class Decision:
     hits: list = field(default_factory=list)
     search_error: str | None = None
     backends_down: list = field(default_factory=list)  # one line per unreachable remote (#106)
+    untrusted: bool = False               # refused by carta.trust, nothing contacted
     zone: str = "silent"                  # "silent" | "judge" | "inject"
     zone_reason: str = ""
     thresholds: dict = field(default_factory=dict)
@@ -314,11 +349,13 @@ def _fmt(x) -> str:
     return "none" if x is None else f"{x:.3f}" if isinstance(x, float) else str(x)
 
 
-def decide(prompt: str, cfg: dict) -> Decision:
+def decide(prompt: str, cfg: dict, *, use_down_cache: bool = True) -> Decision:
     """Run query extraction, search, gate and judge for one prompt — no side effects.
 
     Does not consult `modules.proactive_recall` (the caller does), does not inject
     and does not write a trace. Search errors are returned in `search_error`.
+    `use_down_cache=False` probes remote backends even when one was just seen down
+    (`carta hook explain`: the person asking wants the state now).
     """
     pr = cfg.get("proactive_recall", {})
     high_threshold = pr.get("high_threshold", 0.85)
@@ -334,18 +371,47 @@ def decide(prompt: str, cfg: dict) -> Decision:
         "max_results": max_results,
     })
 
+    # Before anything leaves this machine, the connect probe included: the config is the
+    # repository author's, and it says where this prompt would go.
+    from carta import trust
+    if trust.problems(cfg):
+        d.untrusted = True
+        d.search_error = trust.REFUSED
+        d.zone_reason = "servers or project not approved on this machine"
+        d.timings_ms["total"] = 0
+        return d
+    trust.claim(cfg)        # the first use here makes the name this project's
+
     # Remote backends first (#106): one parallel TCP connect per non-loopback
     # endpoint under connect_timeout_s. A tailnet that is down makes every later
     # step wait out its full timeout, so find out in one short, bounded step and
     # skip the rest. Loopback endpoints are not probed (they fail instantly anyway).
-    from carta.hook.reach import DEFAULT_CONNECT_TIMEOUT_S, probe
+    # A backend seen down in the last down_cache_s is not probed again (#192).
+    from carta.hook import down_cache
+    from carta.hook.reach import DEFAULT_CONNECT_TIMEOUT_S, Unreachable, probe
     connect_timeout_s = pr.get("connect_timeout_s", DEFAULT_CONNECT_TIMEOUT_S)
     d.thresholds["connect_timeout_s"] = connect_timeout_s
     t_probe = time.monotonic()
     d.started_at = t_probe
     if connect_timeout_s and connect_timeout_s > 0:
-        down = probe({"Qdrant": cfg.get("qdrant_url", ""),
-                      "Ollama (query)": query_ollama_url(cfg)}, connect_timeout_s)
+        remotes = {"Qdrant": (backend.QDRANT, cfg.get("qdrant_url", "")),
+                   "Ollama (query)": (backend.OLLAMA, query_ollama_url(cfg))}
+        ttl = down_cache.ttl_s(cfg)
+        down = []
+        if use_down_cache:
+            for name, (service, url) in remotes.items():
+                why = down_cache.recent(service, url, ttl, connect_timeout_s)
+                if why:
+                    down.append(Unreachable(name, url, why))
+        if not down:
+            down = probe({name: url for name, (_, url) in remotes.items()}, connect_timeout_s,
+                         default_ports={"Qdrant": 6333})
+            failed = {u.name: u.reason for u in down}
+            for name, (service, url) in remotes.items():
+                if name not in failed:
+                    down_cache.clear(service, url)
+                elif ttl > 0:
+                    down_cache.record(service, url, failed[name], connect_timeout_s)
         d.timings_ms["connect"] = int((time.monotonic() - t_probe) * 1000)
         if down:
             d.backends_down = [str(u) for u in down]
@@ -532,6 +598,7 @@ def _emit_trace(
     judge_score: float | None = None,
     judge_status: str | None = None,
     injected: bool | None = None,
+    skip: str | None = None,
 ) -> None:
     """Append one trace record. Swallows everything — the hook must fail open.
 
@@ -586,6 +653,9 @@ def _emit_trace(
             rec["judge_status"] = judge_status
         if injected is not None:
             rec["injected"] = injected
+        # Only on prompts the #166 pre-gate skipped; absent on every other record.
+        if skip is not None:
+            rec["skip"] = skip
         append_trace(search_cfg.get("project_name", ""), rec)
     except Exception:
         pass
@@ -611,8 +681,8 @@ def _extract_query(prompt: str, cfg: dict, info: dict | None = None) -> str:
     try:
         ollama_url = query_ollama_url(cfg)
         model = cfg["proactive_recall"]["ollama_model"]
-        resp = requests.post(
-            f"{ollama_url}/api/chat",
+        resp = backend.ollama(
+            "post", ollama_url, "/api/chat",
             json={
                 "model": model,
                 "messages": [

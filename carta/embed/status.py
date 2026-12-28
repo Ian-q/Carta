@@ -12,6 +12,8 @@ import sys
 import time
 from pathlib import Path
 
+from carta.embed.containment import write_problem
+
 STATUS_FILENAME = "embed-status.json"
 SCHEMA = 1
 
@@ -26,7 +28,16 @@ class StatusWriter:
     def __init__(self, repo_root: Path, enabled: bool = True):
         self.path = Path(repo_root) / ".carta" / STATUS_FILENAME
         self.enabled = enabled
+        if enabled:
+            why = (write_problem(repo_root, self.path)
+                   or write_problem(repo_root, self._tmp()))
+            if why:
+                print(f"Warning: no status file: {why}", file=sys.stderr, flush=True)
+                self.enabled = False
         self._state: dict = {}
+
+    def _tmp(self) -> Path:
+        return self.path.with_suffix(self.path.suffix + ".tmp")
 
     def start(self, total: int) -> None:
         if not self.enabled:
@@ -83,7 +94,7 @@ class StatusWriter:
         self._write()
 
     def _write(self) -> None:
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        tmp = self._tmp()
         try:
             with tmp.open("w") as f:
                 json.dump(self._state, f)

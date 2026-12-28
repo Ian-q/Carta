@@ -56,16 +56,26 @@ to create a new collection dense-only (its schema would be fixed that way for go
 falls back to dense-only with a notice on stderr rather than returning nothing. Measured on a real technical-docs corpus
 (~160 markdown docs + 214 datasheet PDFs, local models — `nomic-embed-text` + `Qdrant/bm25`):
 
-**Text retrieval** — markdown eval, 20 queries:
+**Current eval — 84 queries built not to saturate** (answers deep in long PDFs, vocabulary
+mismatch between question and doc, design rationale, plausible-but-wrong hard negatives):
+
+| Pipeline | recall@5 | MRR |
+|---|---:|---:|
+| **Hybrid (BM25 + dense, RRF)**, `carta search` | **0.655** | **0.554** |
+| MCP `carta_search`, no hypothetical (measured when it was dense-only) | 0.54 | 0.463 |
+| MCP `carta_search` + a Claude-written hypothetical ([HyDE](#hypothetical-answers-hyde)) | 0.77 | **0.698** |
+
+**Earlier sets** (kept for the per-layer deltas; the 62-query set saturated, which is why the
+84-query set replaced it). Markdown eval, 20 queries:
 
 | Pipeline | recall@5 | MRR |
 |---|---:|---:|
 | Dense only (cosine) | 0.550 | 0.402 |
 | **Hybrid (BM25 + dense, RRF)** | **0.700** | **0.546** |
 
-On an expanded **62-query** set over the same corpus (adds datasheet, supplier, and patent
-reference docs): hybrid alone scores **0.790 / 0.641**, and the LLM reranker (`qwen3.5:9b`,
-candidate pool 40) lifts it to **0.871 / 0.778** — with `rerank: applied on 61/62 queries`
+On the earlier **62-query** set over the same corpus (adds datasheet, supplier, and patent
+reference docs): hybrid alone scored **0.790 / 0.641**, and the LLM reranker (`qwen3.5:9b`,
+candidate pool 40) lifted it to **0.871 / 0.778** — with `rerank: applied on 61/62 queries`
 confirming the reranker actually ran on every scored query but one.
 
 **Visual retrieval** — datasheet eval, 14 queries:
@@ -188,7 +198,7 @@ Add the Carta marketplace to your `~/.claude/settings.json`:
 }
 ```
 
-Then install and enable the `carta-cc` plugin via `/plugins` in Claude Code. That's it — hooks and skills are registered automatically. Run `/carta-init` in any project to bootstrap Carta there.
+Then install and enable the `carta-cc` plugin via `/plugins` in Claude Code. That's it — the skills, the hooks and the `carta-mcp` server are registered automatically. Run `/carta-init` in any project to bootstrap Carta there.
 
 ### CLI install (pip / uvx / curl)
 
@@ -212,6 +222,11 @@ curl -fsSL https://raw.githubusercontent.com/Ian-q/Carta/main/carta/install/inst
 
 See **[docs/install.md](docs/install.md)** for pipx vs venv, PATH, PlatformIO conflicts, and `--pip-args` syntax.
 
+Without the plugin, `carta init` copies the hook scripts into `.carta/hooks/` but registers
+nothing with Claude Code (it never writes `.claude/settings.json`), and it adds no MCP server for
+Claude Code. [docs/install.md](docs/install.md#using-carta-without-the-claude-code-plugin) shows
+how to register the recall hook and `carta-mcp` yourself.
+
 ---
 
 ## Setup (5 minutes)
@@ -233,7 +248,9 @@ Both services are optional if you only want structural audit without embedding o
 
 **After init:**
 
-1. Edit `.carta/config.yaml` — set your `project_name`, `docs_root`, and `excluded_paths`
+1. Edit `.carta/config.yaml` — set your `project_name`, `docs_root`, and `excluded_paths` (a list
+   you set replaces the default list rather than adding to it, so keep the defaults you still want;
+   see `carta/install/config.yaml.example`)
 2. Add frontmatter to a few key docs:
 
 ```yaml
@@ -266,18 +283,89 @@ only the repo's own `.claude/settings*.json` turns the plugin off, init copies i
 `.claude/skills` at most, never `~/.claude/skills`. `carta doctor` then reports the skills as
 provided by the plugin instead of missing.
 
-| Skill | What it does |
+The five skills come first in the table below, then the commands you will reach for most. The
+full command list (every `carta` subcommand and its main flags) and the seven MCP tools Claude
+can call (`carta_search`, `carta_focus`, `carta_embed`, `carta_scan`, `carta_remember`,
+`carta_impact`, `carta_recall`) are in
+[CLAUDE.md](CLAUDE.md#carta-surface--authoritative-reference), the one maintained reference;
+`carta <command> --help` gives the exact flags.
+
+| Skill / command | What it does |
 |-------|-------------|
 | `/carta-init` | Bootstrap Carta in a new project (generates `.carta/config.yaml`) |
 | `/doc-audit` | Structural + semantic audit, generates `docs/AUDIT_REPORT.md` |
 | `/doc-embed` | Ingest PDFs, manuals, and audio transcripts into Qdrant. Supports `.pdf`, `.md`, `.csv`, `.xlsx` (xlsx needs the `spreadsheet` extra: `pipx inject carta-cc openpyxl`) |
 | `/doc-search` | Natural language search over the embedded knowledge base |
+| `/claude-md-sync` | Reconcile CLAUDE.md against the docs: finds sections an authoritative doc has superseded, drafts corrections for you to approve, then stamps the sync (`carta claude-md check` / `record`) |
 | `carta focus` / `carta_focus` | Deep retrieval scoped to one file: page-anchored passages, an outline (omit query), and table/figure pages as images. Two-step partner to `/doc-search` (locate → go deep) |
 | `carta remember` / `carta_remember` | Save a curated project note (quirk / bug-note / helpful-note) as a repo markdown file and embed it. `--about <file>` records which file the note is about |
 | `carta impact` / `carta_impact` | Reverse lookup: given the files you changed (or a git range), the docs that name them or that git history shows changing with them, ranked and labelled, with the lines to re-read. No model, no Qdrant, no Ollama |
-| `carta recall` / `carta_recall` | Search past Claude Code sessions of this project ("we fixed this last week"): date, worktree, issue/PR refs and the matching passages, each with its citation (transcript path, session id, turn range). A model-written summary whose quote is not found in the cited transcript turns is marked unverified. Filters: `--since 14d`, `--worktree`, `--branch`. Sessions are indexed by `carta sessions index --backfill`, and by the Stop/SessionEnd hook once the project sets `sessions.enabled: true` (off by default) |
-| `carta sessions brief` | The session-start primer: recent sessions of this worktree, then this repo, one line each, ending with a `[session t<turns>]` citation, at most 15 lines, no model call; an unverified summary is never shown. Printed at session start only when `sessions.enabled: true` |
+| `carta recall` / `carta_recall` | Search past Claude Code sessions of this project ("we fixed this last week"): date, worktree, issue/PR refs and the matching passages, each with its citation (transcript path, session id, turn range). A model-written summary whose quote is not found in the cited transcript turns is marked unverified. A time phrase in the query ("in early March", "two weeks ago") ranks the sessions active then first. Filters: `--since 14d`, `--worktree`, `--branch`. Sessions are indexed by `carta sessions index --backfill`, and by the Stop/SessionEnd hook once the project sets `sessions.enabled: true` (off by default) **and** you approve it on this machine with `carta sessions approve` (see [Session memory consent](#session-memory-consent)); a session that crashed before SessionEnd is caught up at the next SessionStart |
+| `carta sessions brief` | The session-start primer: recent sessions of this worktree, then this repo, one line each, ending with a `[session t<turns>]` citation, at most 15 lines, no model call; an unverified summary is never shown. Printed at session start only when `sessions.enabled: true` and the project is approved (`carta sessions approve`); enabled but unapproved, one line saying how to approve |
 | `carta sessions import-claude-mem` | One-off import of this project's history from a claude-mem store (read-only) into the sessions collection, for sessions whose transcripts are gone. Records are marked `source: claude-mem`, `verified: false`: searchable by recall (flagged UNVERIFIED, with a citation), never in the brief. Sessions already indexed from a transcript, or with a transcript still on disk, are skipped. `--dry-run` counts by month; `--purge` removes every import |
+
+### Trusted servers
+
+A project's `.carta/config.yaml` says which Qdrant and Ollama to use, and in a cloned repo someone
+else wrote it. So Carta asks once per server: do you trust this one? The answer is kept on this
+machine, in `~/.carta/trust.json`, and covers every project. Servers on your own computer are
+trusted automatically.
+
+- The first command you type that needs a new server shows its address and asks. Without a terminal
+  it stops and tells you to run `carta trust`.
+- Hooks and MCP tools never ask and never contact a server you have not trusted. Recall stays off
+  in that project, and Claude Code shows one line about it per session. `carta doctor` and
+  `carta status` report it too.
+- A project also needs your approval if it uses another project's name, a key you saved, or
+  `cross_project_recall`. Otherwise a cloned repo could read your other projects from a server
+  you trust.
+
+`carta trust` reviews the current project, `carta trust --list` shows your answers, and
+`carta trust --revoke URL` takes one back. For CI and the details, see
+[docs/split-host.md](docs/split-host.md#trusted-servers).
+
+**Upgrading:** if your projects use a server on another machine, recall and the MCP tools pause
+there until you answer. Run any command such as `carta status` in a terminal: the first one lists
+the servers all your registered projects use and asks once for all of them. If everything runs on
+your own computer, nothing changes, unless two checkouts share a project name, or a checkout that is
+gone had it too; those are listed in the same question. More in the
+[upgrade notes](docs/split-host.md#trusted-servers).
+
+### Session memory consent
+
+The session hooks read your Claude Code transcripts (your prompts, the assistant's final replies,
+the files and commits a session named) and send them to the Qdrant and Ollama in the project's
+`.carta/config.yaml`. That file is usually committed, so it says what the repository's author
+wants, not what you agreed to: a cloned repo could set `sessions.enabled: true` and point
+`qdrant_url` at a server it controls. So automatic indexing needs two things:
+
+1. `sessions.enabled: true` in the project config, and
+2. your approval on this machine: `carta sessions approve` in the project. It prints the Qdrant
+   and Ollama URLs session records would go to and asks you to confirm (`--yes` skips the
+   question). The approval is stored outside every repo, in `~/.carta/sessions-approved.json`
+   (`$CARTA_HOME` if set), for this project's main checkout (its worktrees included) and those
+   two URLs. If the config later names a different Qdrant or Ollama, the approval no longer
+   counts until you run `carta sessions approve` again, and an index run started by a hook
+   re-checks against the config it actually loads, so an edit made while it waits cannot
+   redirect it. `carta sessions approve --revoke` withdraws it. Only bare origins can be approved
+   (`http(s)://host[:port]`, at most a trailing `/`): a path, query, fragment, `user@`,
+   backslash, `%`, control or non-ASCII character, or an unusual host is refused. The prompt
+   shows the origin with the port the client really uses (a Qdrant URL without a port means
+   6333, an Ollama URL without one means 80/443), and hook-started indexing connects to that
+   stored origin rather than to the config string.
+
+Without both, the hooks index nothing and contact nothing; the SessionStart hook prints one line
+saying how to approve. The SessionStart catch-up looks back at most 14 days (less if
+`sessions.window_days` is smaller) and never picks up a transcript last modified before you
+approved; run `carta sessions index --backfill` yourself for older sessions. Commands you run by
+hand (`carta sessions index`, `carta recall`, `carta sessions brief`) do not need this approval, since
+running them is the consent (their servers must still be [trusted](#trusted-servers), which
+approving also does); `carta sessions index` prints where it is sending records. `carta doctor`
+shows the approval under "Session memory".
+
+**Upgrading:** if a project already had `sessions.enabled: true`, its hooks stop indexing after
+the upgrade until you run `carta sessions approve` once in that project (once per project, per
+machine). Nothing already indexed is touched.
 
 ---
 
@@ -320,7 +408,12 @@ embed:
   ollama_model: nomic-embed-text:latest
   max_generations: 2               # version_history entries kept when a changed file is re-embedded
   stale_alert_threshold: 0.30      # warn after `carta embed` when this fraction of files is still stale
+  if_due_interval_hours: 20        # `carta embed --if-due` skips while the last run is newer
+  index_stale_days: 14             # `carta status` flags an index older than this (0 = never)
 ```
+
+To keep an index fresh without thinking about it, schedule `carta embed --if-due`: see
+[docs/scheduled-embed.md](docs/scheduled-embed.md).
 
 ### Search reranking
 
@@ -367,6 +460,17 @@ eval`). The proactive-recall hook **never reranks** (and never loads ColPali) �
 every prompt and blocks submission, so it always uses the fast fused order; its gray-zone judge
 handles relevance filtering.
 
+**How the hook decides.** It looks at the top hit only. If the dense lane's cosine for it is below
+`proactive_recall.low_threshold` (0.65), nothing in the docs answers the prompt and the hook stays
+silent. If the top hit ranks first in both the BM25 and the dense lane (`agree_rank`, default 1),
+it injects without asking anyone. Everything else goes to the gray-zone judge: inject on yes,
+silent on no. When the judge cannot answer (a timeout, a missing model, fastembed or Ollama
+unavailable), that is not read as "no": a top hit whose cosine is above `high_threshold` (0.85)
+still injects, and anything below stays silent. `carta hook explain "<prompt>"` prints the
+decision for one prompt, with the scores, thresholds, judge result and any backend it could not
+reach (`--json` for machine-readable output, `--probe` to also time a judge call against
+`judge_timeout_s`).
+
 **The gray-zone judge is a cross-encoder, not an LLM.** When retrieval is neither clearly on
 topic nor measurably irrelevant, the hook asks one question — does any of this answer the
 prompt — and a cross-encoder answers exactly that question directly. The default
@@ -404,14 +508,26 @@ fine and a slow prompt is not.
 With a remote backend the hook also opens one TCP connection to each non-local backend before
 doing anything else (`proactive_recall.connect_timeout_s`, default 1 s). If the VPN is down or the
 host is asleep, the hook prints one line and lets the prompt through. To keep queries local while
-`carta embed` uses a GPU machine, set `embed.ingest_ollama_url`. See
+`carta embed` uses a GPU machine, set `embed.ingest_ollama_url`. A backend that failed the probe is
+skipped without probing for `proactive_recall.down_cache_s` (default 60 s). If the remote Qdrant
+or Ollama needs a key, save it with `carta auth set` (never in the config). See
 [docs/split-host.md](docs/split-host.md).
+
+**Skipping prompts that ask nothing.** The hook stays silent, before any embedding or search, for
+prompts that are not information needs: the notice Claude Code submits when a background command
+completes or is stopped, bare slash commands (`/clear`, `/review-pr 42`), and short confirmations
+("yes", "go ahead", "commit this", "api error, please continue"). The whole prompt has to fit one of
+those shapes, so "yes, but why does the parser fail?", `/plan the cache rework` and a pasted stack
+trace are still searched. Skips are traced with a `"skip"` field (`task_notification`,
+`slash_command` or `confirmation`), and `carta hook explain "<prompt>"` shows them. Set
+`proactive_recall.skip_non_questions: false` to search every prompt.
 
 ### Hypothetical answers (HyDE)
 
 A short question and the passage that answers it often share almost no words — especially when
 the answer is buried deep in a long PDF. Give the search a **hypothetical answer** and it blends
-that into the semantic match (the keyword lane still uses the query):
+that into the semantic match (the keyword lane still uses the query unless you turn on the
+option below):
 
 ```bash
 carta search "why do cached pages sometimes show old prices" \
@@ -426,7 +542,18 @@ vocabulary-mismatch and design-rationale questions), Claude-written hypothetical
 CLI's hybrid search), and MRR **0.55 → 0.65** on the hybrid
 CLI path. Carta never writes the hypothetical itself: a local `qwen3.5:9b` writer did not help, and
 the caller that benefits is already a frontier model. Full measurement in
-[the design spec](docs/superpowers/specs/2026-09-21-hyde-hypothetical-query-design.md).
+[the design spec](docs/archive/superpowers/specs/2026-09-21-hyde-hypothetical-query-design.md).
+
+**Keyword lane (opt-in).** `search.hyde.sparse: true` (or `--hyde-sparse` on one search) also adds
+the hypothetical to the BM25 query, so its vocabulary widens the keyword match too. The config key
+applies to the MCP tool as well. On the same 84 queries (re-embedded corpus, Claude-written
+hypotheticals) it lifted MRR **0.64 → 0.79** and recall@5 **0.80 → 0.90** over the semantic-only
+blend, with no recall loss on the exact-lookup queries. With passages written by a local
+`qwen3.5:9b` it made no reliable difference, so turn it on where a frontier model writes the
+hypothetical. `search.hyde.sparse_query_repeat` (default 1) weights the query's own terms more
+heavily; higher values only shrank the gain. These numbers are with
+reranking off: with a hypothetical in both lanes, every cross-encoder reranker tried lowered MRR by
+0.15 to 0.17, so do not expect them with `search.rerank.enabled: true`.
 
 ### Graph-aware retrieval (opt-in)
 
@@ -671,7 +798,7 @@ most-edited docs and 0.226 for basename grep. Without the three hub docs only 21
 left, which is too few to call (0.276 against 0.564 and 0.287). The docs edited alongside code
 here (README, changelog) do not name files, and the docs that do name files are dated plans
 nobody edits again. Numbers, populations and the reading of them are in
-[the spec](docs/superpowers/specs/2026-10-09-graph-arm-edge-store-design.md#results).
+[the spec](docs/archive/superpowers/specs/2026-10-09-graph-arm-edge-store-design.md#results).
 
 Symbol edges can be scored the same way: `--arm both=mention+symbol@max --symbols ctags`. The replay
 may only use what a commit's parent had, so `--symbols ctags` re-runs universal-ctags on each
@@ -811,7 +938,7 @@ no repository or period was held back. In particular the union's recall@5 edge o
 alone is the best of several fusion settings tried on that one population, with a lower bound of
 +0.009; treat it as "not worse" until it is confirmed on later history or a third repository. Numbers, populations and what is
 still open are in
-[the spec](docs/superpowers/specs/2026-10-09-graph-arm-edge-store-design.md#co-change-edges-130).
+[the spec](docs/archive/superpowers/specs/2026-10-09-graph-arm-edge-store-design.md#co-change-edges-130).
 
 ### Capturing notes (quirks, bug notes, helpful notes)
 
@@ -819,8 +946,8 @@ The write side of session memory. When you (or Claude) learn something durable a
 project, save it:
 
 ```bash
-carta remember "EZKontrol bench tests silently fail unless motor CAN is powered" \
-  --type quirk --title "EZKontrol bench power" --tags can,bench
+carta remember "Bench tests of the motor controller silently fail unless its CAN bus is powered" \
+  --type quirk --title "Motor controller bench power" --tags can,bench
 ```
 
 or from Claude via the `carta_remember` MCP tool. Notes are plain markdown files with
@@ -974,6 +1101,8 @@ Drains the visual queue. For each pending page it runs:
 1. glm-ocr text extraction → ingested into the hybrid text index
 2. ColPali page-image embedding → stored in the `_visual` collection
 
+With `embed.colpali_enabled: false`, or without the `visual` extra, step 2 is skipped: the ColPali model is never loaded, and pages are marked done after step 1. Their numbers are kept in the sidecar (`visual_text_only`), so the first `carta embed --visual` after you turn ColPali on adds the missing page vectors without repeating the OCR.
+
 Each page is checkpointed (`visual_pending → visual_done`) as it completes, so the pass is resumable — interrupt at any time and re-run; only unfinished pages are retried. A page that makes no progress for `embed.visual_timeout_s` (a hung vision model, or a generation that never ends) is cancelled, counted as failed and left pending, and the drain moves on. The limit is on inactivity, not total time: every finished model call counts as progress, so a deep-tier page that needs dozens of tiles is not cut off while its tiles keep finishing. A cancelled page stops at its next streamed line or step and writes nothing; if it has not stopped within `vision_call_timeout_s` + 60 s, the drain ends early rather than run two pages at once (the rest stay pending). A sidecar whose source file is gone is skipped with one line per file and not counted as a failure; `carta doctor` lists such orphan sidecars and `carta doctor --fix` moves them to `.carta/quarantine/` (their Qdrant points are left alone; `carta embed --repair` purges orphaned `_visual` points).
 
 The sidecar also records, per page, how many OCR text chunks the drain stored (`visual_text_chunks`), so `carta doctor` can compare the text pass and the drain against Qdrant separately. An image description that fails (a timeout, or a request larger than `vision_num_ctx`) does not hold the page back: the page is marked done with what did succeed, the failed call is recorded under `visual_failed`, and the end-of-run summary counts them. Re-run those pages with:
@@ -981,6 +1110,32 @@ The sidecar also records, per page, how many OCR text chunks the drain stored (`
 ```bash
 carta embed --visual --retry-failed
 ```
+
+**OCR that never finishes.** Every OCR and description call has an output cap (`embed.vision_max_tokens`, default 8192) and a time limit (`embed.vision_call_max_s`, default 600), and is stopped early once its output repeats itself. When a call is aborted or hits a limit, Carta keeps the text it read, trims the repeated end, and records the page under `visual_failed` with a `degraded` reason, so `--retry-failed` can redo it.
+
+The usual cause is an old copy of `glm-ocr`. Copies pulled before the model was republished in October 2026 lack the metadata that tells Ollama 0.30 and later where a page ends, so nearly every call is aborted or repeats the page. `carta doctor` warns about this; the fix is `ollama pull glm-ocr:latest` on the Ollama host.
+
+Text stored by earlier Carta versions may already contain such repetitions. `carta doctor` counts the affected pages and `carta audit` lists them; both only read. To redo just those pages:
+
+```bash
+carta embed --visual --redo-repeated
+```
+
+A page's old text is replaced only once its new text has been stored, and its ColPali page vector is kept. The check looks for one phrase, cell or page repeated back to back over at least 600 characters; it does not catch repetitions that count upwards ("Row 1", "Row 2", ...).
+
+**Deep scan on demand.** When search keeps missing a document whose answer sits in its line art
+or fine print, flag it:
+
+```bash
+carta flag docs/reference/controller-schematic.pdf --reason "pin table not found by search"
+carta flag                                        # list flagged files, oldest first
+carta flag docs/reference/controller-schematic.pdf --clear
+```
+
+A flag marks the file high-priority and, for a PDF, queues every page again. The next
+`carta embed --visual` drains flagged files first, with the deep tier (`embed.deep_scan`: higher
+render DPI and overlapping tiles). Point ids are stable, so the redo overwrites the earlier pages
+in place. The file must sit under `docs_root`.
 
 **Typical workflow:**
 
@@ -1054,6 +1209,15 @@ data-quality issues — no Ollama calls required:
 - **Visual drift** — a `_visual` collection that disagrees with the sidecar, reconciled per page:
   a page marked done with no point, a point for a page neither done nor queued, or duplicate
   points. A queued page that still has its old point is not drift (the re-drain overwrites it).
+- **Deleted files still searchable** — text points with neither a source file nor a sidecar.
+  `carta embed --purge-orphans` lists them, asks, and deletes them (`--yes` skips the question);
+  `carta embed`, `--repair` and `doctor --fix` leave them. In a git repository a missing file counts
+  as deleted only when the current branch's history deleted it. These are left alone, with the
+  reason printed: a file that another git worktree or registered checkout still has, one that only
+  another branch has, one deleted but not committed, and everything while a git worktree is not on
+  disk (mount it, or run `git worktree prune`). Files git has no record of (never committed, or cut
+  off by a shallow clone) are deleted only with `--include-unverified` added. A checkout on another
+  machine that shares the Qdrant server cannot be seen, so read the list first.
 
 Findings are included in `carta doctor`'s JSON output alongside the existing environment checks.
 
@@ -1064,7 +1228,8 @@ carta embed --repair
 ```
 
 Purges and force re-embeds all files flagged by the integrity checks, and fixes stuck-stale sidecars
-in place. Sidecars written before the drain recorded its per-page OCR chunk counts get those counts
+in place. For a flagged file that no longer exists, the points are purged and its sidecar goes back to
+`pending`, so the file is embedded again if it returns. Sidecars written before the drain recorded its per-page OCR chunk counts get those counts
 filled in from Qdrant: a sidecar write, with no re-embed and no model calls. The summary reports: repaired / purged / flagged `extraction_failed` / queued-for-visual /
 failed.
 
@@ -1120,25 +1285,46 @@ command on each side.
 carta export                       # -> ./carta-<project>-<date>.tar.gz
 carta export -o ~/share/carta.tar.gz
 carta export --no-visual           # skip the _visual collection (smaller bundle)
+carta export --include-sessions    # also bundle session memory (left out by default)
 ```
 
-This snapshots the project's Qdrant collections (`_doc`, `_notes`, `_session`, and
-`_visual` unless `--no-visual`) and packs them with a copy of `config.yaml`, the
+This snapshots the project's Qdrant collections (`_doc`, `_notes`, and `_visual` unless
+`--no-visual`) and packs them with a copy of `config.yaml`, the
 `sidecars/` metadata, and a manifest into a single `.tar.gz`. The visual collection
-is included by default.
+is included by default. Session-memory collections are not: they hold text from your Claude
+Code transcripts (whatever was typed or pasted into a session), so they travel only with
+`--include-sessions`.
 
 **On the receiving machine** (Qdrant running, same `qdrant/qdrant` version):
 
 ```bash
 carta import carta-myproject-20260608.tar.gz
 carta import bundle.tar.gz --project otherproject   # restore under a different name
-carta import bundle.tar.gz --force                  # overwrite existing collections
+carta import bundle.tar.gz --force                  # overwrite this project's existing collections
+carta import bundle.tar.gz --qdrant-url http://localhost:6333   # choose the Qdrant server
 ```
 
 Import restores each collection, writes `config.yaml` and any missing sidecars into
 `.carta/`, and then `carta search` works immediately — no re-embedding. Existing
 sidecars are never overwritten; existing collections block the import unless
 `--force` is passed.
+
+Import does not trust the bundle. It checks everything in the manifest before it contacts
+a server or writes a file, and refuses bundles with links or paths that lead outside them.
+It restores into `--qdrant-url` if you give one, else the `qdrant_url` in this project's
+existing config, else the one in the bundle. If the bundle's server is on another machine,
+import asks first; without a terminal it stops and tells you to pass `--qdrant-url`.
+
+If the project has no `config.yaml` yet, import writes one with the server you actually used
+and only those bundle settings that must match the imported vectors: the embedding models,
+chunking and hybrid search. Everything else (Ollama URLs, `docs_root` and other paths,
+`excluded_paths`, session memory, hooks) uses the defaults. Import lists what it left out, so
+you can add back what you want.
+
+`--force` replaces collections only when they belong to this directory's project. For another
+project's collections, or in a directory with no config, import lists them and asks; without a
+terminal, pass `--replace-project NAME`. A bundle for a different project than this
+directory's is refused with `--force` unless you also pass `--project`.
 
 **Notes**
 

@@ -6,7 +6,6 @@ import sys
 import time
 import uuid
 
-import requests
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance,
@@ -20,9 +19,11 @@ from qdrant_client.models import (
     VectorParams,
 )
 
+from carta import backend
 from carta.embed.cancel import check_cancel
 from carta.config import (collection_name, collection_for_doc_type, ingest_ollama_url,
                           ollama_keep_alive)
+from carta.qdrant import make_client
 
 # nomic-embed-text produces 768-dimensional vectors
 VECTOR_DIM = 768
@@ -126,8 +127,8 @@ def get_embedding(
     """
     attempt_text = text
     for attempt in range(_OVERFLOW_MAX_ATTEMPTS):
-        resp = requests.post(
-            f"{ollama_url}/api/embeddings",
+        resp = backend.ollama(
+            "post", ollama_url, "/api/embeddings",
             json={"model": model, "prompt": f"{prefix}{attempt_text}", "keep_alive": ollama_keep_alive()},
             timeout=timeout,
         )
@@ -342,7 +343,7 @@ def upsert_chunks(chunks: list[dict], cfg: dict, client: QdrantClient = None,
 
     if client is None:
         qdrant_url = cfg["qdrant_url"]
-        client = QdrantClient(url=qdrant_url, timeout=UPSERT_CLIENT_TIMEOUT_S)
+        client = make_client(url=qdrant_url, timeout=UPSERT_CLIENT_TIMEOUT_S)
     check_cancel(cancel_event)  # not even a create_collection once cancelled
     ensure_collection(client, coll_name, allow_dense_only=dense_only_allowed(cfg))
 
@@ -536,7 +537,7 @@ def upsert_visual_pages(
 
     if client is None:
         qdrant_url = cfg["qdrant_url"]
-        client = QdrantClient(url=qdrant_url, timeout=UPSERT_CLIENT_TIMEOUT_S)
+        client = make_client(url=qdrant_url, timeout=UPSERT_CLIENT_TIMEOUT_S)
     check_cancel(cancel_event)  # not even a create_collection once cancelled
     ensure_visual_collection(client, coll_name)
 

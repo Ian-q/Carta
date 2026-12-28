@@ -111,8 +111,8 @@ def _stale_judge(section_text: str, candidate: dict, cfg: dict):
     → caller fails open). True only when the judge cites a clause that genuinely
     conflicts with a claim in the section — not merely related/corroborating text."""
     sc = cfg.get("hooks", {}).get("stale_scan", {})
-    from carta.config import query_ollama_url
-    ollama_url = query_ollama_url(cfg)
+    from carta.config import stale_judge_ollama_url
+    ollama_url = stale_judge_ollama_url(cfg)
     model = sc.get("ollama_model", "qwen3.5:9b")
     timeout_s = sc.get("judge_timeout_s", 30)
     system = (
@@ -268,7 +268,7 @@ def run_stale_scan(repo_root, cfg, changed_docs, *, search_fn=None, judge_fn=Non
     # one with access to run_search's stage snapshots.
     truncated: list[int] = []
     if search_fn is None:
-        from carta.embed.pipeline import run_search
+        from carta.search.search import run_search
 
         def search_fn(q):  # noqa: E731 - closure over `truncated` by design
             stages: dict = {}

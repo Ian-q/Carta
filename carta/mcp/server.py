@@ -16,10 +16,13 @@ from pathlib import Path
 from mcp.server.fastmcp import FastMCP
 from typing import Literal, Optional, Union
 
+from carta import trust
 from carta.config import find_config, load_config, ConfigError
-from carta.embed.pipeline import (
-    run_search, run_focus, run_embed_file, run_embed, FILE_TIMEOUT_S, QueryEmbeddingError,
-)
+from carta.embed.containment import OutsideRepoError, read_page_png
+from carta.embed.orchestrator import run_embed_file, run_embed, FILE_TIMEOUT_S
+from carta.search.focus import run_focus
+from carta.search.hybrid import QueryEmbeddingError
+from carta.search.search import run_search
 from carta.embed.lock import embed_lock, EmbedLockHeld
 from carta.scanner.scanner import check_embed_induction_needed, check_embed_drift
 
@@ -53,6 +56,15 @@ def _load_cfg() -> dict:
     Raises ConfigError or FileNotFoundError if not found.
     """
     return load_config(find_config())
+
+
+def _trust_error(cfg: dict) -> dict | None:
+    """The error for a config whose servers this machine has not approved. Claude can
+    call these tools in any cloned repo, so they never ask and never contact one."""
+    if trust.problems(cfg):
+        return {"error": "not_trusted", "detail": trust.REFUSED}
+    trust.claim(cfg)
+    return None
 
 
 def _repo_root_from_cfg() -> Path:
@@ -108,8 +120,8 @@ def carta_search(
                need to be correct: it is blended into the semantic match so documents
                worded differently from the question are found (measured on the dense
                lane alone: MRR +0.24, recall@5 0.54 -> 0.77 on a hard eval set). It moves the semantic (dense)
-               lane only; the keyword lane and the visual (page-image) lane still
-               search with `query`.
+               lane; the keyword lane searches with `query` alone unless the project
+               sets `search.hyde.sparse`, and the visual (page-image) lane always does.
 
     Returns:
         List of result dicts: {score, source, page, section_heading, excerpt,
@@ -131,6 +143,9 @@ def carta_search(
         return {"error": "invalid_request",
                 "detail": f"Invalid scope: {scope}. Must be one of {', '.join(_SEARCH_SCOPES)}."}
 
+    refused = _trust_error(cfg)
+    if refused:
+        return refused
     try:
         # The CLI's run_search, so agents get the ranking `carta search` and
         # `carta eval` measure (#179). Only the depth differs: the agent picks it.
@@ -151,9 +166,9 @@ def carta_search(
     formatted = []
     for r in results:
         if r.get("type") == "visual" and not r.get("image_b64") and r.get("png_path"):
-            png = repo_root / r["png_path"]
-            if png.exists():
-                r = {**r, "image_b64": _load_image_as_base64(png)}
+            png = read_page_png(repo_root, cfg.get("embed"), r["png_path"])
+            if png is not None:
+                r = {**r, "image_b64": base64.b64encode(png).decode("ascii")}
         formatted.append(_format_search_result(r))
     return formatted
 
@@ -188,6 +203,9 @@ def carta_focus(source: str, query: str = "", top_k: int = 15) -> list[dict] | d
     except (ConfigError, FileNotFoundError) as e:
         return {"error": "service_unavailable", "detail": str(e)}
 
+    refused = _trust_error(cfg)
+    if refused:
+        return refused
     try:
         results = run_focus(source, cfg, query=query, limit=top_k)
     except RuntimeError as e:
@@ -222,23 +240,6 @@ def carta_focus(source: str, query: str = "", top_k: int = 15) -> list[dict] | d
 mcp_server.add_tool(carta_focus)
 
 
-def _load_image_as_base64(png_path: Path) -> str:
-    """Load a PNG file and return as base64-encoded string.
-
-    Args:
-        png_path: Path to the PNG file.
-
-    Returns:
-        Base64-encoded image data.
-    """
-    try:
-        with open(png_path, "rb") as f:
-            return base64.b64encode(f.read()).decode("utf-8")
-    except Exception as e:
-        _logger.warning("Failed to load image %s: %s", png_path, e)
-        return ""
-
-
 @mcp_server.tool()
 def carta_embed(
     scope: Literal["stale", "file", "all"] = "all",
@@ -261,6 +262,14 @@ def carta_embed(
     except (ConfigError, FileNotFoundError) as e:
         return {"error": "service_unavailable", "detail": str(e)}
 
+    refused = _trust_error(cfg)
+    if refused:
+        return refused
+    try:                            # as `carta embed` does, so `carta status` lists it
+        from carta.registry import register_project
+        register_project(_repo_root_from_cfg(), cfg["project_name"], cfg.get("qdrant_url"))
+    except Exception:
+        pass
     # Backward compat: if scope is not in valid enum and path is None, treat scope as path
     if scope not in ("stale", "file", "all") and path is None:
         path = scope
@@ -312,6 +321,8 @@ def _carta_embed_scoped(scope, path, force, cfg) -> dict:
             return result
         except FileNotFoundError as e:
             return {"error": "file_not_found", "detail": str(e)}
+        except OutsideRepoError as e:
+            return {"error": "invalid_request", "detail": str(e)}
         except concurrent.futures.TimeoutError:
             return {"error": "timeout", "detail": f"Embed exceeded {FILE_TIMEOUT_S}s timeout for {path}"}
         except RuntimeError as e:
@@ -393,6 +404,9 @@ def _remember(text: str, *, note_type: str = "helpful-note", title: str = "",
         repo_root = _repo_root_from_cfg()
     except (ConfigError, FileNotFoundError) as e:
         return {"error": "service_unavailable", "detail": str(e)}
+    refused = _trust_error(cfg)
+    if refused:
+        return refused
     try:
         from carta.memory.capture import capture_note
         result = capture_note(cfg, repo_root, text, note_type=note_type,
@@ -510,6 +524,9 @@ def _recall(query: str, since: str = "", worktree: str = "", branch: str = "",
         return {"error": "service_unavailable", "detail": str(e)}
     if not (cfg.get("modules") or {}).get("session_memory", True):
         return {"error": "disabled", "detail": "modules.session_memory is false"}
+    refused = _trust_error(cfg)
+    if refused:
+        return refused
     try:
         from carta.sessions.recall import RecallUnavailable, parse_since, recall
         since_ts = parse_since(since or None)
@@ -547,7 +564,9 @@ def carta_recall(
     numbers and the final message. For project documentation use carta_search.
 
     Args:
-        query: what is remembered about the session, in plain words.
+        query: what is remembered about the session, in plain words. A time phrase in it
+            ("in early March", "two weeks ago", "the week before Christmas") ranks the
+            sessions active then first, without dropping the others.
         since: only sessions started within a span ("14d", "36h", "2w") or since a
             date ("YYYY-MM-DD"); "" = all time.
         worktree: only sessions run in this worktree ("." = the current one).
@@ -558,13 +577,14 @@ def carta_recall(
         {"results": [{"rank", "score", "session_id", "date", "started_at", "ended_at",
         "repo", "worktree", "branch", "title", "first_prompt", "summary", "issues",
         "prs", "commits", "transcript_path", "transcript_exists", "source",
-        "verified", "source_citation", "passages": [{"chunk_index", "text",
+        "verified", "date_match", "source_citation", "passages": [{"chunk_index", "text",
         "turn_start", "turn_end"}], "citation": {"transcript_path", "session_id",
         "turn_start", "turn_end", "transcript_exists", "resolves_to"},
         "summary_status", "outcomes"}]}, best first. Cite a session by its citation;
         "resolves_to": "record" means the transcript was pruned and the text is the
         copy kept in the index. A "summary_status" of "unverified" means the
         summary's quote was not found in the transcript: do not repeat it as fact.
+        "date_match" is the time phrase from the query a session satisfies, or "".
         verified=false marks derived text with no transcript behind it (a claude-mem
         import, source="claude-mem"): treat it as a lead, not a quote, and cite it by
         "source_citation" (the store row, session ids, time span), not "citation".

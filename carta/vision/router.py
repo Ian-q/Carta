@@ -14,28 +14,37 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-import requests
 
 try:
     import fitz  # PyMuPDF
 except ImportError:
     fitz = None  # type: ignore
 
+from carta import backend
 from carta.mupdf_util import mupdf_quiet
 from carta.vision.classifier import PageAnalyzer, PageClass, PageProfile
+from carta.vision.stream_guard import read_stream
 
 
 def vision_request_body(
-    model: str, prompt: str, image_b64: str, *, stream: bool, num_ctx: int = 0
+    model: str, prompt: str, image_b64: str, *, stream: bool, num_ctx: int = 0,
+    max_tokens: int = 0,
 ) -> dict:
     """Ollama /api/generate body for one OCR/vision call.
 
     ``num_ctx`` > 0 is sent as ``options.num_ctx`` (#148): without it Ollama runs
     the request at the server's default context, which one page image can exceed.
+    ``max_tokens`` > 0 is sent as ``options.num_predict`` (#229): Ollama's default
+    lets a model that never stops run until the context window is full.
     """
     body: dict = {"model": model, "prompt": prompt, "images": [image_b64], "stream": stream}
+    options = {}
     if num_ctx and num_ctx > 0:
-        body["options"] = {"num_ctx": int(num_ctx)}
+        options["num_ctx"] = int(num_ctx)
+    if max_tokens and max_tokens > 0:
+        options["num_predict"] = int(max_tokens)
+    if options:
+        body["options"] = options
     return body
 
 
@@ -195,7 +204,7 @@ class SmartRouter:
         self.ocr_model: str = embed.get("ocr_model", "glm-ocr:latest")
         self.vision_model: str = embed.get("ollama_vision_model", "qwen3-vl:8b")
         # OCR + vision are ingest work: the GPU host in a split-host setup (#116).
-        from carta.config import ingest_ollama_url, vision_num_ctx
+        from carta.config import ingest_ollama_url, vision_call_limits, vision_num_ctx
         self.ollama_url: str = ingest_ollama_url(cfg)
         self.flattened_min_yield: int = embed.get("vision_flattened_min_yield", 50)
         self.max_images_per_page: int = embed.get("vision_max_images_per_page", 4)
@@ -212,6 +221,11 @@ class SmartRouter:
         # default (often 4096) is smaller than one full-page image for current
         # vision models; the request then fails with HTTP 400. 0 = send nothing.
         self.num_ctx: int = vision_num_ctx(cfg)
+        # Output cap and total time limit of one call (#229): the per-read timeout
+        # above never fires while a runaway generation keeps producing tokens.
+        self.max_tokens, self.call_max_s = vision_call_limits(cfg)
+        if self.call_max_s:  # a raised per-read timeout raises the total with it
+            self.call_max_s = max(self.call_max_s, float(self.vision_call_timeout))
         # Model calls that failed, per page (#148): the drain records them on the
         # sidecar so `carta embed --visual --retry-failed` can redo the page.
         self._failures: dict[int, list[dict]] = {}
@@ -250,7 +264,7 @@ class SmartRouter:
                              it once the file is fully embedded.
 
         Returns:
-            List of chunk dicts compatible with pipeline.py expectations.
+            List of chunk dicts compatible with carta/embed/file_embed.py expectations.
         """
         if fitz is None:
             raise RuntimeError("PyMuPDF (fitz) not available")
@@ -272,6 +286,7 @@ class SmartRouter:
                     checkpoint_path, self.vision_model, self.ocr_model
                 )
                 checkpoint_lock = threading.Lock()
+                redo: set[int] = set()  # pages with a failed or unfinished call
 
                 def persist_checkpoint():
                     """Snapshot ``completed`` to disk (caller holds checkpoint_lock)."""
@@ -280,7 +295,8 @@ class SmartRouter:
                         pdf_path,
                         self.vision_model,
                         self.ocr_model,
-                        [{"page_num": p, "chunks": completed[p]} for p in sorted(completed)],
+                        [{"page_num": p, "chunks": completed[p]} for p in sorted(completed)
+                         if p not in redo],
                     )
 
                 page_specs: list[tuple[int, Any, PageProfile]] = []
@@ -318,8 +334,12 @@ class SmartRouter:
                     # is abandoned, so it must not write the checkpoint (#181).
                     if cancel_event is not None and cancel_event.is_set():
                         return
+                    with self._failures_lock:
+                        unfinished = page_num in self._failures
                     with checkpoint_lock:
                         completed[page_num] = chunks
+                        if unfinished:  # a resumed run redoes the page (#229)
+                            redo.add(page_num)
                         persist_checkpoint()
                     if progress_callback:
                         try:
@@ -489,6 +509,7 @@ class SmartRouter:
         if len(ocr_text) >= self.flattened_min_yield:
             return [self._make_chunk(page_num, 0, ocr_text, "glm-ocr", page_class_str)]
         # Low yield — page is likely a photo or decorative image, try LLaVA
+        self._note_degraded(page_num, 0, ocr_text, self.ocr_model)
         try:
             vision_text = self._call_ollama_vision(
                 png_bytes, model=self.vision_model, prompt=LLAVA_PROMPT,
@@ -501,8 +522,9 @@ class SmartRouter:
                 file=sys.stderr, flush=True,
             )
             self._note_failure(page_num, self.vision_model, 0, exc)
-            # Return the low-yield OCR result rather than discarding it
-            return [self._make_chunk(page_num, 0, ocr_text, "glm-ocr", page_class_str)]
+            # Return the low-yield OCR result rather than discarding it (as plain
+            # text: a degraded result was already recorded above)
+            return [self._make_chunk(page_num, 0, str(ocr_text), "glm-ocr", page_class_str)]
 
     def extract_page_deep(
         self,
@@ -634,6 +656,7 @@ class SmartRouter:
         model_used: str,
         page_class_str: str,
     ) -> dict:
+        self._note_degraded(page_num, image_index, text, model_used)
         return {
             "doc_type": "image_description",
             "page_num": page_num,
@@ -641,7 +664,7 @@ class SmartRouter:
             "text": text,
             "model_used": model_used,
             "page_class": page_class_str,
-            "content_type": page_class_str,  # consumed by pipeline._build_vision_metadata
+            "content_type": page_class_str,  # consumed by file_embed._build_vision_metadata
         }
 
     def _note_failure(self, page_num: int, model: str, image_index: int, exc: Exception) -> None:
@@ -650,10 +673,25 @@ class SmartRouter:
         with self._failures_lock:
             self._failures.setdefault(int(page_num), []).append(rec)
 
+    def _note_degraded(self, page_num: int, image_index: int, text: str, model: str) -> None:
+        """Record a call whose text is kept although it did not finish (#229)."""
+        problem = getattr(text, "problem", None)
+        if not problem:
+            return
+        rec = {"model": getattr(text, "model", "") or model, "image_index": int(image_index),
+               "error": getattr(text, "detail", "")[:300], "degraded": problem}
+        with self._failures_lock:
+            self._failures.setdefault(int(page_num), []).append(rec)
+
     def pop_failures(self, page_num: int) -> list[dict]:
         """Return and forget the failed calls recorded for ``page_num``."""
         with self._failures_lock:
             return self._failures.pop(int(page_num), [])
+
+    def failed_pages(self) -> dict[int, list[dict]]:
+        """Every page with a failed or unfinished call, and its records."""
+        with self._failures_lock:
+            return {p: list(recs) for p, recs in sorted(self._failures.items())}
 
     def _call_ollama_vision(
         self,
@@ -668,7 +706,9 @@ class SmartRouter:
         With stream=True, the timeout applies per-read rather than per-complete-response,
         so dense tables that generate thousands of tokens don't hit the configured timeout wall.
         The flip side is that a runaway generation never times out on its own:
-        a set ``cancel_event`` ends the call at the next streamed line (#183).
+        a set ``cancel_event`` ends the call at the next streamed line (#183), and
+        ``read_stream`` stops it at the output cap, the total time limit or a
+        visible repetition. The returned text then carries a ``problem`` (#229).
         """
         if cancel_event is None:
             cancel_event = self.cancel_event
@@ -677,9 +717,10 @@ class SmartRouter:
         # first done:true line, leaving the body undrained — without an explicit
         # close urllib3 will not return the connection to the pool, leaking a
         # socket per page over a long visual drain.
-        with requests.post(
-            f"{self.ollama_url}/api/generate",
-            json=vision_request_body(model, prompt, b64, stream=True, num_ctx=self.num_ctx),
+        with backend.ollama(
+            "post", self.ollama_url, "/api/generate",
+            json=vision_request_body(model, prompt, b64, stream=True, num_ctx=self.num_ctx,
+                                     max_tokens=self.max_tokens),
             timeout=timeout,
             stream=True,
         ) as resp:
@@ -687,17 +728,8 @@ class SmartRouter:
                 raise RuntimeError(
                     f"Ollama returned {resp.status_code}: {resp.text[:200]}"
                 )
-            parts: list[str] = []
-            for line in resp.iter_lines():
-                if cancel_event is not None and cancel_event.is_set():
-                    raise RuntimeError("vision call cancelled (page timed out)")
-                if not line:
-                    continue
-                chunk = json.loads(line)
-                parts.append(chunk.get("response", ""))
-                if chunk.get("done"):
-                    break
-            return "".join(parts).strip()
+            return read_stream(resp.iter_lines(), model=model, cancel_event=cancel_event,
+                               max_seconds=self.call_max_s)
 
 
 def extract_image_descriptions_intelligent(
@@ -706,6 +738,7 @@ def extract_image_descriptions_intelligent(
     progress_callback: Optional[Any] = None,
     cancel_event: Optional[threading.Event] = None,
     checkpoint_path: Optional[Path] = None,
+    failures: Optional[dict] = None,
 ) -> list[dict]:
     """Extract image descriptions from PDF using smart page routing.
 
@@ -721,15 +754,20 @@ def extract_image_descriptions_intelligent(
                            char_count: total chars extracted for this page; 0 for skipped pages.
         cancel_event: Optional threading.Event; if set, stops page iteration early.
         checkpoint_path: Optional path for per-page resume state (see SmartRouter.extract_pdf).
+        failures: Optional dict, filled with ``{page: [record]}`` for the calls that
+                  failed or did not finish (#229), as SmartRouter.pop_failures gives them.
 
     Returns:
         List of dicts with keys: doc_type, page_num, image_index, text,
         model_used, page_class.
     """
     router = SmartRouter(cfg)
-    return router.extract_pdf(
+    chunks = router.extract_pdf(
         pdf_path,
         progress_callback=progress_callback,
         cancel_event=cancel_event,
         checkpoint_path=checkpoint_path,
     )
+    if failures is not None:
+        failures.update(router.failed_pages())
+    return chunks

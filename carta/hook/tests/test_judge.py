@@ -58,14 +58,14 @@ def test_ollama_json_returns_dict(monkeypatch):
     class _Resp:
         def json(self):
             return {"message": {"content": '{"conflict": true}'}}
-    monkeypatch.setattr("carta.hook.judge.requests.post", lambda *a, **k: _Resp())
+    monkeypatch.setattr("requests.post", lambda *a, **k: _Resp())
     assert judge.ollama_json("http://x", "m", "sys", "usr", timeout_s=1) == {"conflict": True}
 
 
 def test_ollama_json_none_on_http_error(monkeypatch):
     def _boom(*a, **k):
         raise RuntimeError("network down")
-    monkeypatch.setattr("carta.hook.judge.requests.post", _boom)
+    monkeypatch.setattr("requests.post", _boom)
     assert judge.ollama_json("http://x", "m", "sys", "usr", timeout_s=1) is None
 
 
@@ -93,6 +93,6 @@ def test_ollama_json_keeps_thinking(monkeypatch):
         sent.update(json)
         return _Resp()
 
-    monkeypatch.setattr("carta.hook.judge.requests.post", _post)
+    monkeypatch.setattr("requests.post", _post)
     judge.ollama_json("http://x", "m", "sys", "usr", timeout_s=1)
     assert "think" not in sent

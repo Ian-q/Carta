@@ -62,6 +62,7 @@ from carta.sessions.record import (
 )
 from carta.sessions import provenance as prov
 from carta.sessions.transcript import first_cwd, read_transcript
+from carta.qdrant import make_client
 
 STATE_VERSION = 1
 DOC_TYPE = "session"
@@ -94,13 +95,14 @@ def _sessions_cfg(cfg: dict) -> dict:
 
 
 def state_path(cfg: dict) -> Path:
+    from carta.config import name_in_path
     raw = _sessions_cfg(cfg).get("state_dir") or ""
     if raw:
         base = Path(os.path.expanduser(raw))
     else:
         from carta.registry import carta_home
         base = carta_home() / "sessions"
-    return base / cfg["project_name"] / "index-state.json"
+    return base / name_in_path(cfg) / "index-state.json"
 
 
 # ---------------------------------------------------------------------------
@@ -160,11 +162,14 @@ def ensure_sessions_collection(client: QdrantClient, coll: str, *,
 def session_filter(*, since_ts: int | None = None, until_ts: int | None = None,
                    repo: str | None = None, worktree: str | None = None,
                    session_id: str | None = None, date: str | None = None,
-                   branch: str | None = None) -> Filter | None:
+                   branch: str | None = None, active_since_ts: int | None = None,
+                   active_until_ts: int | None = None) -> Filter | None:
     """A Qdrant filter over session payloads; ``None`` when nothing is constrained.
 
     ``since_ts`` / ``until_ts`` bound the session's start time (epoch seconds,
     ``until_ts`` exclusive); ``date`` is the local calendar date of the start.
+    ``active_since_ts`` / ``active_until_ts`` keep sessions *running* at some point in
+    that window: a session resumed for weeks belongs to every week it was used in.
     """
     must = []
     for key, value in (("repo", repo), ("worktree", worktree), ("session_id", session_id),
@@ -174,6 +179,10 @@ def session_filter(*, since_ts: int | None = None, until_ts: int | None = None,
     if since_ts is not None or until_ts is not None:
         must.append(FieldCondition(key="start_ts", range=Range(
             gte=since_ts, lt=until_ts)))
+    if active_since_ts is not None:
+        must.append(FieldCondition(key="end_ts", range=Range(gte=active_since_ts)))
+    if active_until_ts is not None:
+        must.append(FieldCondition(key="start_ts", range=Range(lt=active_until_ts)))
     return Filter(must=must) if must else None
 
 
@@ -410,7 +419,7 @@ def run_index(cfg: dict, repo_root: Path, *, transcripts_dir: Path | None = None
             continue
 
         if client is None:
-            client = QdrantClient(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
+            client = make_client(url=cfg["qdrant_url"], timeout=UPSERT_CLIENT_TIMEOUT_S)
         generation = int(prev.get("generation", 0)) + 1
         try:
             n = index_record(rec, cfg, client, generation)

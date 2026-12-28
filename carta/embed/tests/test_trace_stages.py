@@ -7,7 +7,7 @@ carries the intermediate pools out to the tracer.
 """
 from unittest.mock import MagicMock
 
-import carta.embed.pipeline as pipeline
+import carta.search.search
 
 
 _BASE_CFG = {
@@ -19,11 +19,11 @@ _BASE_CFG = {
 
 def _run_search(monkeypatch, tmp_path, merged, cfg=None, **kwargs):
     """Drive run_search with _rrf_merge_collections stubbed to return `merged`."""
-    monkeypatch.setattr(pipeline, "_rrf_merge_collections", lambda *a, **k: list(merged))
-    monkeypatch.setattr(pipeline, "QdrantClient", lambda *a, **kw: MagicMock())
-    monkeypatch.setattr(pipeline, "find_config", lambda: str(tmp_path / ".carta" / "config.yaml"))
+    monkeypatch.setattr("carta.search.search._rrf_merge_collections", lambda *a, **k: list(merged))
+    monkeypatch.setattr("carta.search.search.make_client", lambda *a, **kw: MagicMock())
+    monkeypatch.setattr("carta.search.search.find_config", lambda: str(tmp_path / ".carta" / "config.yaml"))
     monkeypatch.setattr("carta.search.scoped.get_search_collections", lambda cfg, scope: [])
-    return pipeline.run_search("query", cfg or _BASE_CFG, **kwargs)
+    return carta.search.search.run_search("query", cfg or _BASE_CFG, **kwargs)
 
 
 def _docs(n, prefix="d"):
@@ -160,14 +160,14 @@ def test_collections_queried_excludes_one_that_did_not_answer(monkeypatch, tmp_p
     client = MagicMock()
     client.query_points.side_effect = fake_query_points
 
-    monkeypatch.setattr(pipeline, "QdrantClient", lambda *a, **kw: client)
-    monkeypatch.setattr(pipeline, "find_config", lambda: str(tmp_path / ".carta" / "config.yaml"))
+    monkeypatch.setattr("carta.search.search.make_client", lambda *a, **kw: client)
+    monkeypatch.setattr("carta.search.search.find_config", lambda: str(tmp_path / ".carta" / "config.yaml"))
     monkeypatch.setattr("carta.search.scoped.get_search_collections",
                         lambda cfg, scope: ["proj_doc", "proj_missing"])
-    monkeypatch.setattr(pipeline, "get_embedding", lambda *a, **k: [0.0] * 768)
+    monkeypatch.setattr("carta.search.hybrid.get_embedding", lambda *a, **k: [0.0] * 768)
 
     stages = {}
-    pipeline.run_search("query", _BASE_CFG, trace_stages=stages)
+    carta.search.search.run_search("query", _BASE_CFG, trace_stages=stages)
 
     assert stages["collections_queried"] == ["proj_doc"]
 

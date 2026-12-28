@@ -1,55 +1,64 @@
-# Handoff primer — 2026-10-17
+# Handoff primer — 2026-12-27
 
 Current state and the next moves, for a session picking this up cold. Rewritten at each
 handoff; it is not a log. Durable *why* lives in [`ROADMAP.md`](ROADMAP.md), operating
 lessons in [`field-notes.md`](field-notes.md), per-issue status on
-[Project #4](https://github.com/users/Ian-q/projects/4).
+[Project #4](https://github.com/users/Ian-q/projects/4), history in
+[`CHANGELOG.md`](../CHANGELOG.md).
 
 Private project names, paths and hosts are written as placeholders (`proj-a`, `~/work/…`,
 `qdrant.example.ts.net`, `192.0.2.10`); the real values are in the maintainer's auto-memory.
 
-**`main` = `7037d00` (0.18.0), pushed, suite 2530 passed / 3 skipped.** Working tree carries one
-intentional local edit (`.carta/config.yaml` — this machine's model/URL choices) plus two
-`.bak` files; leave them alone.
+**`main` is at 0.22.0** (0.21.0 and 0.21.1 were released on 2026-12-24 and 2026-12-27). CI runs the full suite on Python 3.11–3.14 plus a `wheel-smoke` job.
+History was rewritten on 2026-10-17 to purge private content: never push a branch or clone
+made before that date.
 
-## What just happened (2026-10-17)
+## What shipped since 0.20.0
 
-- **History rewrite.** A judge eval fixture (`carta/hook/eval/supersession_cases.yaml`) quoted a
-  private project's docs verbatim. It was purged from every commit with `git filter-repo`, names,
-  paths and hosts were replaced throughout (commit messages too), and all 56 tags were
-  rewritten. The fixture now holds fictional cases of the same shape. **Every SHA changed:**
-  never push a branch or clone made before this; re-fetch and rebuild work on the new `main`.
-  Local pre-rewrite branches were renamed `pre-rewrite/*`; a backup of the old history lives
-  outside the repo (see auto-memory). GitHub may still serve old commits by SHA until a
-  support purge.
-- **Tidy-up (#135):** MIT `LICENSE`, PyPI metadata (description, licence, URLs), untracked
-  scratch, `BUGS.md` removed, images moved to `docs/assets/`, issue template, merged remote
-  branches deleted and auto-delete-on-merge turned on.
-- **0.18.0 released:** the graph arm (#129–#131), HyDE (#126), cross-encoder judge (#127),
-  calibrated gate (#128), the judge-thinking fix (#125), eval metrics (#124). PyPI, GitHub
-  Release, version-bump commit and the local pipx install are all at 0.18.0.
+- **0.20.1 (#168–#172):** `carta embed` no longer moves git worktrees' committed sidecars into
+  the main tree (the legacy migration is fenced and never deletes); every sidecar reader walks
+  `.carta/sidecars/` through `iter_sidecar_files`, which skips nested and junk-name copies;
+  `carta doctor` reports them and `--fix` quarantines them; `carta init` no longer deletes the
+  installed plugin; the remaining private examples were replaced with fictional ones.
+- **Sprint 1 (#195–#204):** hook-script drift test (#184), skills only from the package and no
+  duplicate skills under the plugin (#176), quarantine git-ignored (#174), `carta status`
+  collapses worktrees (#175), MCP `carta_search` runs the CLI's `run_search` (#179) and
+  `carta_embed` keeps stdout clean (#177), fastembed is a core dependency and a missing BM25
+  encoder is loud (#180), cancelled embeds stop writing and sidecar writes are atomic
+  (#181/#182), the visual drain has a real timeout and skips orphans (#173/#183), packaging and
+  wheel smoke (#185), a hermetic, bounded test suite (#186), Python ≥ 3.11 (#188).
+- **Sprint 2 (#206–#210):** the BM25 lane indexes with the configured `bm25_model` (#159, model
+  half only), eval slices and paired-bootstrap CIs (`carta eval --compare`, #157), the
+  tag-driven release workflow with trusted publishing (#187), extension-preserving sidecar
+  names with an in-place legacy rename (#89), dead code and unread config keys removed (#190).
+- **Sprint 3 (#215, #191):** `carta/embed/pipeline.py` split by responsibility (it is now a
+  re-export shim; patch names where they are looked up), search and focus moved to
+  `carta/search/`, one Qdrant client factory (`carta/qdrant.py`), and `cli.build_parser()` with a
+  `COMMANDS` dispatch table. This docs refresh (#189) followed.
+- **0.21.1 (#222, #224):** `carta import` treats bundles as untrusted; index states that nothing
+  could clear, and `carta embed --purge-orphans`.
+- **Sprint 4 (#218, #223, #225, #227):** the hook's pre-gate for prompts that ask nothing (#166),
+  stored keys, per-component hosts and scheduled ingest (#192, #194), opt-in HyDE in the BM25
+  lane (#162), time phrases in session recall (#137).
+- **Untrusted repositories (#223, #230, #232):** `carta/trust.py` (server and project approval)
+  and `carta/embed/containment.py` (what may be read and written). New readers of repo files must
+  be listed in `carta/tests/test_file_readers.py`.
+- **OCR calls (#233):** an unfinished model call is no longer stored as a good page.
 
 ## Decisions already settled — do not re-derive these
 
-- **HyDE belongs to the caller.** A frontier caller's hypothetical answer lifts MCP search
-  MRR 0.463 → 0.698 (recall@5 0.54 → 0.77); a local `qwen3.5:9b` writer does **not** help
-  (CI crosses zero). Carta never generates one. Blend is `mean`, not hypothetical-only.
-- **A deliberately wrong answer is not a usable anchor.** Embeddings encode topic, not
-  truth. Subtracting one is neutral-to-harmful; its "opposite" vector found 0 of 84 golds.
-- **The recall judge is a cross-encoder, not an LLM.** AUC 0.915 vs unrelated chunks at
-  ~10 ms warm / 0.46 s cold in a fresh process — and the hook *is* a fresh process per
-  prompt, which is why Laya (53 ms warm but ~2 s cold + torch) lost despite similar AUC.
-- **Score LLM judges with logprobs, never a bare yes/no token.** `qwen3.5:2b` went 0.78 →
-  0.966 AUC on identical data from that change alone. A binary-vs-continuous comparison is
-  rigged; this mistake was made once already.
-- **The dense cosine does not separate relevant from irrelevant top hits** (71% of
-  unrelated ones outscore the weakest relevant one). It only separates "nothing answers
-  this" (0.600–0.659) from everything else — hence `low_threshold: 0.65` as a floor, with
-  the judge doing the discriminating.
-- **Reasoning models must be told not to think on budgeted surfaces**, and with a `format`
-  constraint Ollama does **not** count thinking tokens in `eval_count`, so it hides as
-  unexplained latency. The stale-scan judge deliberately *keeps* thinking (precision, and
-  it runs pre-push); a test pins that.
+The reasoning and numbers are in [`ROADMAP.md`](ROADMAP.md) "Design rationale"; in one line each:
+
+- **HyDE belongs to the caller** (MCP MRR 0.463 → 0.698 with a frontier hypothetical; a local 9b
+  writer does not help). Carta never generates one; the blend is `mean`.
+- **The recall judge is a cross-encoder, not an LLM** (AUC 0.915, ~10 ms warm / ~0.5 s cold).
+- **Score LLM judges with logprobs, never a bare yes/no token** (`qwen3.5:2b`: 0.78 → 0.966 AUC
+  on identical data from that change alone).
+- **The dense cosine is a floor, not a relevance score** — hence `low_threshold: 0.65`.
+- **Reasoning models must be told not to think on budgeted surfaces** (`think: false`); the
+  stale-scan judge deliberately keeps thinking.
+- **One sidecar walker, one exclusion rule** (`iter_sidecar_files`, `is_excluded_rel`); never
+  `rglob` `.carta/sidecars/`.
 
 ## Release mechanics
 
@@ -103,52 +112,65 @@ So:
    purpose (`github.event.deleted`), so expect one harmless failed run per deleted tag.
 4. Verify the endpoints, not the badge: `https://pypi.org/pypi/carta-cc/X.Y.Z/json` (the bare
    `/pypi/carta-cc/json` lags for minutes — see `docs/quirks/`) and the GitHub Release.
-   Locally, `pipx upgrade` sees the lag too: `pipx runpip carta-cc install --no-deps
-   carta-cc==X.Y.Z` installs past it without touching torch/fastembed.
+   Locally, `pipx upgrade` sees the lag too: `uv pip install -p
+   ~/.local/pipx/venvs/carta-cc/bin/python --no-deps carta-cc==X.Y.Z` installs past it without
+   touching torch/fastembed (`pipx runpip` is blocked when pipx uses a shared pip).
 
 PyPI must list a trusted publisher for `carta-cc` (owner `Ian-q`, repo `Carta`, workflow
 `release.yml`, environment `release`); without it the publish job fails with an OIDC error.
 
 ## Open threads
 
-- **#118 (reopened)** — it asks for a `SessionEnd`/`Stop` hook that reads the transcript
-  plus that session's trace lines and labels each injection used / ignored / unhelpful.
-  #128 only removed its stated complaint (guessed constants); the feedback loop does not
-  exist. Trace records already carry `judge_backend` and `judge_score` for those labels to
-  attach to. This is the only source of labels from *real behaviour* — an eval corpus can
-  say whether a doc answers a question, never whether an injection helped.
-- **The v2 eval set is uncommitted and exists on one disk**, at
-  `~/work/proj-a/.carta/eval/proj-a-v2.yaml` (untracked there). 84
-  queries, agent-built and machine-checked but **not hand-verified**; each carries an
-  `evidence` quote for review. It belongs in proj-a's git, **not** this public repo —
-  it is company content. The predecessor was lost from disk exactly this way.
-- **Watch the judge zone in practice.** It went from always-silent (the thinking bug) to
-  actively judging. If it turns noisy, the measured alternatives are `qwen3.5:2b` +
-  logprobs (AUC 0.940, 237 ms) or a resident-process judge; both are characterised.
-- **Laya** is not dead, just aimed wrong: its edge is one typed call answering several
-  questions at once (relevant? superseded? needs deep scan?). Revisit only if such a
-  multi-decision surface appears. Its loader wastes ~31 s randomly initialising weights it
-  immediately overwrites — wrap in `transformers.initialization.no_init_weights()`.
-- `qwen3.5:2b` (2.7 GB) sits on this Mac and is only used if `judge_backend: ollama`.
+Status and sizing live on the board; this is what a fresh session most likely needs.
+
+- **#229 glm-ocr on Ollama 0.30+.** Copies pulled before October 2026 lack the end-of-turn token
+  id and never end a page. The republished build has not been measured yet; do that before
+  redoing stored pages with `carta embed --visual --redo-repeated`.
+- **#137 session memory:** a two-week side-by-side with the older memory tool is all that is left;
+  #161 adds validity and supersession fields for notes and session records.
+- **HyDE in the BM25 lane is opt-in** (`search.hyde.sparse`) although it was the clearest gain
+  measured (MRR +0.151). Before making it the default, let `carta eval` take hypotheticals. It
+  should not be combined with a reranker: every one tried on top of it lowered MRR.
+- **Model comparison, next sprint:** #164/#165 visual and dense embedders. Clean the repeated OCR
+  text out of the corpus first (#229), or it skews the results. Also open: the #159 remainder
+  (BM25 `avg_len`, whole identifiers; code on the closed PR #167) and #163.
+- **Measured and dropped, do not repeat without new evidence:** #158 ettin cross-encoders, #160
+  fusion variants. Numbers are on the issues.
+- **#231** a folder renamed only by letter case is indexed twice; **#234** a retried page keeps
+  its old text when `two_pass_visual` is off; **#138** checkup of the largest project.
+- **#118 relevance feedback** — label each recall injection used / ignored / unhelpful from the
+  transcript plus that session's trace lines. The only source of labels from *real behaviour*.
+- **Known trust limits:** a `docs_root` symlink to an outside folder is accepted; the store in
+  `trust.json` has room for a per-project approval of it.
+- **Older open items:** #82 claude-md-sync heading collisions, #115 deep scan misses its motivating
+  schematic, #119 agent-driven metadata enrichment, #85 long-horizon OCR backend, #76 table-layout
+  recall tests.
+- **The v2 eval set is not in any repo.** 84 queries at `~/work/proj-a/.carta/eval/proj-a-v2.yaml`,
+  agent-built and machine-checked but not hand-verified. It belongs in proj-a's git, **never**
+  in this public repo.
+- Dependabot PRs for pinned actions (#212, #213) need a look before they go stale.
 
 ## Environment and gotchas that cost time
 
-- **Qdrant is remote** at `http://qdrant.example.ts.net:6333` (homelab, tailnet).
-  Ollama: this Mac holds only `nomic-embed-text` (+ `qwen3.5:2b`) by design — query
-  embedding stays local while ingest/OCR wants the homelab GPU at `192.0.2.10:11434`,
-  and one `ollama_url` cannot serve both (#116). The stale-scan 9b judge is absent here.
+- **Qdrant is remote** at `http://qdrant.example.ts.net:6333` (homelab, tailnet). Query
+  embedding stays local (this Mac holds `nomic-embed-text`); ingest, OCR and vision go to the
+  homelab GPU at `192.0.2.10:11434` through `embed.ingest_ollama_url`
+  ([`split-host.md`](split-host.md)). The stale-scan 9b judge is absent on this Mac.
 - **fastembed is a core dependency since #180** (the `[hybrid]` extra is a no-op alias).
   It can still be missing from a `--no-deps` or broken install, so anything
   defaulting to it must degrade gracefully — that is why `judge_backend` is `auto`. Run the
   suite **both ways**: a pytest plugin that makes `find_spec("fastembed")` return None *and*
   blocks the import (a finder merely returning None is a no-op and proves nothing).
-- **Tests must never touch a real model.** Three gray-zone tests once passed only because
-  this machine had the cross-encoder cached, so the real model scored their dummy text; CI
-  caught it. Patch `carta.search.rerank.score_pairs`. The BM25 encoder is faked for every
-  test by the root `conftest.py` (`offline_bm25`); `CARTA_REAL_MODEL_TESTS=1` runs the real one.
+- **Tests must never touch a real model or service.** The root `conftest.py` blocks the network
+  and real Qdrant/Ollama ports, isolates `HOME`, and fakes the BM25 encoder (`offline_bm25`;
+  `CARTA_REAL_MODEL_TESTS=1` runs the real one). Patch `carta.search.rerank.score_pairs` for
+  judge tests.
+- **Patch where a name is looked up.** `carta/embed/pipeline.py` only re-exports; a test that
+  patches `carta.embed.pipeline.X` no longer affects the code that runs.
 - **Branch code against another project**: run from that project with
-  `PYTHONPATH=~/dev/carta ~/.local/pipx/venvs/carta-cc/bin/python -m carta …`
-  (that venv holds torch/fastembed; the default python does not).
+  `PYTHONPATH=<carta checkout> ~/.local/pipx/venvs/carta-cc/bin/python -m carta …`
+  (that venv holds torch/fastembed; the default python does not). Needed only for unreleased
+  branches.
 - **Recalibration** (after changing `judge_model`, embedding model, or corpus):
   ```bash
   python -m carta.hook.eval.calibrate chunks <qdrant_url> <collection> chunks.jsonl
@@ -161,9 +183,11 @@ PyPI must list a trusted publisher for `carta-cc` (owner `Ian-q`, repo `Carta`, 
 
 ## Conventions to keep
 
-Superpowers flow for anything non-trivial (brainstorm → spec → plan → TDD → verify).
-Isolate multi-step work in a `git worktree` under `.claude/worktrees/` — this checkout gets
-concurrent branch switching. PRs squash-merge into `main`; **always write `Closes #N`** in
-the body (and do not over-claim it — #118 was closed wrongly once). New issues go on
-Project #4 with `Area` and `Size`. No proj-a/ProjectA content in this public repo —
-aggregate numbers only.
+Superpowers flow for anything non-trivial (brainstorm → spec → plan → TDD → verify); new specs
+and plans go in `docs/superpowers/{specs,plans}/` and move to `docs/archive/superpowers/` once
+shipped or abandoned. Isolate multi-step work in a `git worktree` under `.claude/worktrees/` —
+the main checkout gets concurrent branch switching. **`main` is protected by a ruleset: changes
+land by PR with the required CI checks green (no approval required); ask before an `--admin`
+merge.** **Always write `Closes #N`** in the PR body (and do not over-claim it — #118 was closed
+wrongly once). New issues go on Project #4 with `Area` and `Size`. No proj-a content in this
+public repo — aggregate numbers only.

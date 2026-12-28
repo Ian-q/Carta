@@ -88,7 +88,7 @@ class TestRememberAbout:
         from unittest.mock import patch
         from carta.mcp import server as mcp_server_mod
         with patch.object(mcp_server_mod, "_load_cfg",
-                          return_value={"project_name": "p", "qdrant_url": "u"}), \
+                          return_value={"project_name": "p", "qdrant_url": "http://q"}), \
              patch.object(mcp_server_mod, "_repo_root_from_cfg", return_value=tmp_path), \
              patch("carta.memory.capture.capture_note",
                    return_value={"path": "docs/notes/x.md", "collection": "p_notes",
@@ -204,15 +204,14 @@ class TestCartaSearchEmbeddingOutage:
 
     def test_returns_error_when_query_embedding_fails(self):
         import carta.mcp.server as server
-        from carta.embed import pipeline
         cfg = {"project_name": "p", "qdrant_url": "http://qdrant.invalid:6333",
                "embed": {"ollama_url": "http://x", "ollama_model": "m",
                          "colpali_enabled": False}}
         with patch.object(server, "_load_cfg", return_value=cfg), \
              patch.object(server, "_repo_root_from_cfg", return_value=Path("/fake")), \
-             patch.object(pipeline, "find_config",
+             patch("carta.search.search.find_config",
                           return_value=Path("/fake/.carta/config.yaml")), \
-             patch.object(pipeline, "get_embedding",
+             patch("carta.search.hybrid.get_embedding",
                    side_effect=RuntimeError("Ollama embedding failed (500): CUDA error ...")):
             result = server.carta_search("CAN bus miswire", top_k=5)
 

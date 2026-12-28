@@ -81,6 +81,8 @@ def per_query_scores(metrics: dict) -> list[tuple[str, list[str], dict[str, floa
             }))
         return out
     for row in metrics["per_query"]:
+        if row.get("abstain"):      # scored by abstention_scores, never as a miss
+            continue
         key = str(row["q"])
         # The substring format has no ids; a repeated query text keeps its occurrence order.
         seen[key] = seen.get(key, 0) + 1
@@ -93,6 +95,12 @@ def per_query_scores(metrics: dict) -> list[tuple[str, list[str], dict[str, floa
             "mrr": (1.0 / rank) if rank else 0.0,
         }))
     return out
+
+
+def abstention_scores(metrics: dict) -> dict[str, float]:
+    """``{query: 1.0 if it came back empty}`` for the set's ``abstain`` queries."""
+    return {str(row["q"]): float(row["abstained"])
+            for row in metrics.get("per_query") or [] if row.get("abstain")}
 
 
 # ---------------------------------------------------------------------------
@@ -150,6 +158,11 @@ def compare_runs(baseline: dict, candidate: dict, *, n_resamples: int = DEFAULT_
         by_slice[s] = {"n": len(rows),
                        "metrics": _compare_metrics([b for b, _ in rows], [c for _, c in rows],
                                                    names, **kw)}
+    base_abs, cand_abs = abstention_scores(baseline), abstention_scores(candidate)
+    both = [q for q in cand_abs if q in base_abs]
+    abstention = _compare_metrics([{"abstention": base_abs[q]} for q in both],
+                                  [{"abstention": cand_abs[q]} for q in both],
+                                  ["abstention"], **kw)["abstention"] if both else None
     return {
         "method": "paired bootstrap (percentile)",
         "n_resamples": n_resamples, "confidence": confidence, "seed": seed,
@@ -160,6 +173,7 @@ def compare_runs(baseline: dict, candidate: dict, *, n_resamples: int = DEFAULT_
         "metrics": _compare_metrics([b for _, _, b, _ in paired], [c for _, _, _, c in paired],
                                     names, **kw),
         "by_slice": by_slice,
+        "abstention": abstention,
     }
 
 
@@ -198,6 +212,8 @@ def format_compare(cmp: dict, baseline_path: str = "baseline") -> str:
               f"{cmp['n_resamples']} resamples, {pct}% CI, seed {cmp['seed']}")
     lines = [header]
     lines += _metric_lines(cmp["metrics"], cmp["k"], "  ")
+    if cmp.get("abstention"):
+        lines += _metric_lines({"abstention": cmp["abstention"]}, cmp["k"], "  ")
     for s, block in cmp["by_slice"].items():
         lines.append(f"  slice {s} (n={block['n']})")
         lines += _metric_lines(block["metrics"], cmp["k"], "    ")

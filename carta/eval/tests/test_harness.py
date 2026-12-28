@@ -195,3 +195,80 @@ def test_scalar_fields_are_one_entry_not_split_into_characters(tmp_path):
     assert q.expect == ["current-monitor-rev-b"]
     assert q.reject == ["current-monitor-rev-a"]
     assert q.tags == ["pdf-deep"]
+
+
+# ---------------------------------------------------------------------------
+# Abstention (#137)
+# ---------------------------------------------------------------------------
+
+def _write(tmp_path, text):
+    p = tmp_path / "set.yaml"
+    p.write_text(text)
+    return p
+
+
+def test_abstain_queries_are_scored_apart_from_recall(tmp_path):
+    from carta.eval.harness import run_eval
+    p = _write(tmp_path, """
+queries:
+  - q: found
+    expect: [alpha]
+  - q: quiet
+    abstain: true
+    slice: abstention
+  - q: noisy
+    abstain: true
+""")
+    answers = {"found": ["alpha.md"], "quiet": [], "noisy": ["beta.md", "gamma.md"]}
+    m = run_eval(p, lambda q, k: [{"file_path": f} for f in answers[q]], k=5)
+    assert m["recall_at_k"] == 1.0 and m["mrr"] == 1.0     # abstain rows do not dilute them
+    assert m["n_queries"] == 3 and m["n_answerable"] == 1
+    assert m["abstention"] == {"n": 2, "correct": 1, "rate": 0.5}
+    rows = {r["q"]: r for r in m["per_query"]}
+    assert rows["quiet"]["abstained"] is True and rows["noisy"]["abstained"] is False
+    assert rows["found"]["abstain"] is False
+    assert "abstention" not in m["by_slice"]               # no recall for unanswerable queries
+
+
+def test_abstain_with_expect_is_rejected(tmp_path):
+    import pytest
+    from carta.eval.harness import load_eval_set
+    p = _write(tmp_path, "queries:\n  - q: x\n    abstain: true\n    expect: [a]\n")
+    with pytest.raises(ValueError, match="abstain"):
+        load_eval_set(p)
+
+
+def test_missing_expect_still_fails_without_abstain(tmp_path):
+    import pytest
+    from carta.eval.harness import load_eval_set
+    with pytest.raises(ValueError, match="expect"):
+        load_eval_set(_write(tmp_path, "queries:\n  - q: x\n    abstain: false\n"))
+
+
+def test_set_without_abstain_reports_none(tmp_path):
+    from carta.eval.harness import run_eval
+    m = run_eval(_write(tmp_path, "queries:\n  - q: x\n    expect: [a]\n"),
+                 lambda q, k: [], k=5)
+    assert m["abstention"] is None and m["n_answerable"] == 1
+
+
+def test_compare_pairs_abstain_rows_on_their_own_metric(tmp_path):
+    from carta.eval.compare import compare_runs, format_compare
+    from carta.eval.harness import run_eval
+    p = _write(tmp_path, "queries:\n  - q: x\n    expect: [a]\n  - q: y\n    abstain: true\n")
+    noisy = run_eval(p, lambda q, k: [{"file_path": "a"}], k=5)
+    quiet = run_eval(p, lambda q, k: [{"file_path": "a"}] if q == "x" else [], k=5)
+    c = compare_runs(noisy, quiet)
+    assert c["n_paired"] == 1 and c["metrics"]["mrr"]["paired"]["diff"] == 0.0
+    assert c["abstention"]["paired"]["diff"] == 1.0
+    assert "abstention" in format_compare(c)
+
+
+def test_load_asked_on(tmp_path):
+    import pytest
+    from carta.eval.harness import load_asked_on
+    assert load_asked_on(_write(tmp_path, "queries: []\n")) is None
+    assert load_asked_on(_write(tmp_path, "asked_on: 2026-03-20\n")).isoformat() == \
+        "2026-03-20T12:00:00"
+    with pytest.raises(ValueError, match="asked_on"):
+        load_asked_on(_write(tmp_path, "asked_on: soon\n"))

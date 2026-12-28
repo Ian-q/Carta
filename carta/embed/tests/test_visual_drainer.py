@@ -1,7 +1,8 @@
 import pytest
 from unittest.mock import MagicMock
-from carta.embed import pipeline
-from carta.embed.pipeline import _visual_chunk_index_pass2
+import carta.embed.file_embed
+import carta.embed.visual_drain
+from carta.embed.visual_drain import _visual_chunk_index_pass2
 from carta.embed.embed import _point_id_versioned
 from carta.embed.visual_queue import VISUAL_PENDING_KEY, VISUAL_DONE_KEY
 
@@ -11,7 +12,7 @@ def _mock_router_embedder(monkeypatch):
 
     run_visual_embed / _visual_embed_one_page import these *locally* from their source
     modules (carta.embed.colpali, carta.vision.router), so the patch must target the
-    source modules — patching carta.embed.pipeline.* has no effect and lets the real
+    source modules — patching carta.embed.visual_drain.* has no effect and lets the real
     ColPaliEmbedder constructor run, which ImportErrors when the [visual] extra (torch)
     isn't installed (e.g. in CI).
     """
@@ -29,12 +30,12 @@ def _touch(repo, rel):
 
 
 def _drain_env(monkeypatch, queued, embed_one):
-    monkeypatch.setattr(pipeline, "_discover_visual_pending", lambda r: list(queued), raising=False)
-    monkeypatch.setattr(pipeline, "_update_sidecar", lambda *a, **k: None)
-    monkeypatch.setattr(pipeline, "_visual_embed_one_page", embed_one, raising=False)
+    monkeypatch.setattr("carta.embed.visual_drain._discover_visual_pending", lambda r: list(queued), raising=False)
+    monkeypatch.setattr("carta.embed.visual_drain._update_sidecar", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page", embed_one, raising=False)
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True, raising=False)
-    monkeypatch.setattr(pipeline, "QdrantClient", lambda **k: MagicMock())
-    monkeypatch.setattr(pipeline, "_delete_visual_orphans", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain._delete_visual_orphans", lambda *a, **k: None)
     _mock_router_embedder(monkeypatch)
 
 
@@ -50,7 +51,7 @@ def test_drain_skips_sidecar_whose_source_is_missing(monkeypatch, tmp_path, caps
     _drain_env(monkeypatch, [("sc_gone", gone), ("sc_here", here)],
                lambda sc, page, *a, **k: called.append((sc["current_path"], page)) or True)
 
-    summary = pipeline.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
+    summary = carta.embed.visual_drain.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
 
     assert called == [("docs/here.pdf", 1)]
     assert summary["pages_failed"] == 0
@@ -65,7 +66,7 @@ def test_drain_skips_sidecar_whose_source_is_missing(monkeypatch, tmp_path, caps
 def _fast_grace(monkeypatch):
     """Keep the post-timeout cancel grace short in tests (it is
     vision_call_timeout_s + _CANCEL_GRACE_EXTRA_S in production)."""
-    monkeypatch.setattr(pipeline, "_CANCEL_GRACE_EXTRA_S", 0)
+    monkeypatch.setattr("carta.embed.visual_drain._CANCEL_GRACE_EXTRA_S", 0)
 
 
 def test_drain_times_out_a_hung_page_and_continues(monkeypatch, tmp_path, capsys):
@@ -83,7 +84,7 @@ def test_drain_times_out_a_hung_page_and_continues(monkeypatch, tmp_path, capsys
         return {"text_chunks": 1, "failed_descriptions": []}
 
     _drain_env(monkeypatch, [("sc", sc)], embed_one)
-    summary = pipeline.run_visual_embed(
+    summary = carta.embed.visual_drain.run_visual_embed(
         tmp_path, {"qdrant_url": "x",
                    "embed": {"visual_timeout_s": 0.2, "vision_call_timeout_s": 2}})
 
@@ -112,7 +113,7 @@ def test_page_that_keeps_making_progress_is_not_timed_out(monkeypatch, tmp_path)
         return {"text_chunks": 1, "failed_descriptions": []}
 
     _drain_env(monkeypatch, [("sc", sc)], embed_one)
-    summary = pipeline.run_visual_embed(
+    summary = carta.embed.visual_drain.run_visual_embed(
         tmp_path, {"qdrant_url": "x",
                    "embed": {"visual_timeout_s": 0.5, "vision_call_timeout_s": 2}})
     assert summary["pages_embedded"] == 1
@@ -140,7 +141,7 @@ def test_timed_out_page_stops_before_the_next_page_starts(monkeypatch, tmp_path)
         return {"text_chunks": 1, "failed_descriptions": []}
 
     _drain_env(monkeypatch, [("sc", sc)], embed_one)
-    pipeline.run_visual_embed(
+    carta.embed.visual_drain.run_visual_embed(
         tmp_path, {"qdrant_url": "x",
                    "embed": {"visual_timeout_s": 0.2, "vision_call_timeout_s": 2}})
     assert events == ["start 1", "stop 1", "start 2"]
@@ -164,7 +165,7 @@ def test_drain_stops_when_a_timed_out_page_will_not_stop(monkeypatch, tmp_path, 
 
     _drain_env(monkeypatch, [("sc", sc)], embed_one)
     try:
-        summary = pipeline.run_visual_embed(
+        summary = carta.embed.visual_drain.run_visual_embed(
             tmp_path, {"qdrant_url": "x",
                        "embed": {"visual_timeout_s": 0.2, "vision_call_timeout_s": 0.2}})
     finally:
@@ -181,7 +182,7 @@ def test_visual_timeout_zero_means_unbounded(monkeypatch, tmp_path):
     sc = {"current_path": "docs/x.pdf", "slug": "x",
           VISUAL_PENDING_KEY: [1], VISUAL_DONE_KEY: []}
     _drain_env(monkeypatch, [("sc", sc)], lambda *a, **k: True)
-    summary = pipeline.run_visual_embed(
+    summary = carta.embed.visual_drain.run_visual_embed(
         tmp_path, {"qdrant_url": "x", "embed": {"visual_timeout_s": 0}})
     assert summary["pages_embedded"] == 1 and summary["pages_failed"] == 0
 
@@ -189,14 +190,14 @@ def test_visual_timeout_zero_means_unbounded(monkeypatch, tmp_path):
 def test_cancelled_page_writes_nothing(monkeypatch, tmp_path):
     """#183: once the watchdog cancels a page, the worker must not go on to
     upsert OCR text or run ColPali for it."""
-    from carta.embed.pipeline import _visual_embed_one_page, _PageWatch
+    from carta.embed.visual_drain import _visual_embed_one_page, _PageWatch
     from carta.vision.classifier import PageClass
     import sys
 
     upserts = []
-    monkeypatch.setattr(pipeline, "upsert_chunks",
+    monkeypatch.setattr("carta.embed.visual_drain.upsert_chunks",
                         lambda chunks, cfg, client=None: upserts.append(chunks) or len(chunks))
-    monkeypatch.setattr(pipeline, "upsert_visual_pages",
+    monkeypatch.setattr("carta.embed.visual_drain.upsert_visual_pages",
                         lambda pages, cfg, client=None: upserts.append(pages) or len(pages))
     watch = _PageWatch()
     fake_router = MagicMock()
@@ -219,7 +220,7 @@ def test_cancelled_page_writes_nothing(monkeypatch, tmp_path):
     sidecar = {"current_path": "docs/x.pdf", "slug": "x", "generation": 1,
                VISUAL_PENDING_KEY: [2], VISUAL_DONE_KEY: []}
 
-    with pytest.raises(pipeline._PageCancelled):
+    with pytest.raises(carta.embed.visual_drain._PageCancelled):
         _visual_embed_one_page(sidecar, 2, {"qdrant_url": "x", "embed": {}}, MagicMock(),
                                tmp_path, fake_router, fake_embedder, deep=True, watch=watch)
     assert upserts == []
@@ -229,17 +230,17 @@ def test_cancelled_page_writes_nothing(monkeypatch, tmp_path):
 def test_drainer_checkpoints_each_page(monkeypatch, tmp_path):
     _touch(tmp_path, "docs/x.pdf")
     sc = {"current_path": "docs/x.pdf", "slug": "x", VISUAL_PENDING_KEY: [1, 2], VISUAL_DONE_KEY: []}
-    monkeypatch.setattr(pipeline, "_discover_visual_pending", lambda repo_root: [("sc_path", sc)], raising=False)
+    monkeypatch.setattr("carta.embed.visual_drain._discover_visual_pending", lambda repo_root: [("sc_path", sc)], raising=False)
     written = []
-    monkeypatch.setattr(pipeline, "_update_sidecar", lambda sc_path, updates: written.append(dict(updates)))
-    monkeypatch.setattr(pipeline, "_visual_embed_one_page",
+    monkeypatch.setattr("carta.embed.visual_drain._update_sidecar", lambda sc_path, updates: written.append(dict(updates)))
+    monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page",
                         lambda sidecar, page, cfg, client, repo_root, router, embedder, verbose=False, deep=False, watch=None: True,
                         raising=False)
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True, raising=False)
-    monkeypatch.setattr(pipeline, "QdrantClient", lambda **k: MagicMock())
-    monkeypatch.setattr(pipeline, "_delete_visual_orphans", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain._delete_visual_orphans", lambda *a, **k: None)
     _mock_router_embedder(monkeypatch)
-    summary = pipeline.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {"visual_timeout_s": 0}})
+    summary = carta.embed.visual_drain.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {"visual_timeout_s": 0}})
     assert summary["pages_embedded"] == 2
     assert sc[VISUAL_PENDING_KEY] == [] and sc[VISUAL_DONE_KEY] == [1, 2]
 
@@ -250,17 +251,17 @@ def test_drainer_writes_status_file(monkeypatch, tmp_path):
     import json
     _touch(tmp_path, "docs/x.pdf")
     sc = {"current_path": "docs/x.pdf", "slug": "x", VISUAL_PENDING_KEY: [1, 2], VISUAL_DONE_KEY: []}
-    monkeypatch.setattr(pipeline, "_discover_visual_pending", lambda r: [("sc_path", sc)], raising=False)
-    monkeypatch.setattr(pipeline, "_update_sidecar", lambda *a, **k: None)
-    monkeypatch.setattr(pipeline, "_visual_embed_one_page",
+    monkeypatch.setattr("carta.embed.visual_drain._discover_visual_pending", lambda r: [("sc_path", sc)], raising=False)
+    monkeypatch.setattr("carta.embed.visual_drain._update_sidecar", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page",
                         lambda *a, **k: True, raising=False)
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True, raising=False)
-    monkeypatch.setattr(pipeline, "QdrantClient", lambda **k: MagicMock())
-    monkeypatch.setattr(pipeline, "_delete_visual_orphans", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain._delete_visual_orphans", lambda *a, **k: None)
     _mock_router_embedder(monkeypatch)
     (tmp_path / ".carta").mkdir()  # StatusWriter writes into an existing .carta/
 
-    pipeline.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
+    carta.embed.visual_drain.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
 
     status_path = tmp_path / ".carta" / "embed-status.json"
     assert status_path.exists(), "run_visual_embed must write embed-status.json"
@@ -273,25 +274,95 @@ def test_drainer_writes_status_file(monkeypatch, tmp_path):
 def test_drainer_leaves_failed_page_pending(monkeypatch, tmp_path):
     _touch(tmp_path, "docs/x.pdf")
     sc = {"current_path": "docs/x.pdf", "slug": "x", VISUAL_PENDING_KEY: [1], VISUAL_DONE_KEY: []}
-    monkeypatch.setattr(pipeline, "_discover_visual_pending", lambda r: [("sc", sc)], raising=False)
-    monkeypatch.setattr(pipeline, "_update_sidecar", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.visual_drain._discover_visual_pending", lambda r: [("sc", sc)], raising=False)
+    monkeypatch.setattr("carta.embed.visual_drain._update_sidecar", lambda *a, **k: None)
     def boom(*a, **k):
         raise RuntimeError("model crashed")
-    monkeypatch.setattr(pipeline, "_visual_embed_one_page", boom, raising=False)
+    monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page", boom, raising=False)
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True, raising=False)
-    monkeypatch.setattr(pipeline, "QdrantClient", lambda **k: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: MagicMock())
     _mock_router_embedder(monkeypatch)
-    summary = pipeline.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
+    summary = carta.embed.visual_drain.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
     assert summary["pages_embedded"] == 0
     assert summary["pages_failed"] == 1
     assert sc[VISUAL_PENDING_KEY] == [1]
 
 
-def test_drainer_preflight_when_visual_unavailable(monkeypatch, tmp_path):
-    monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: False, raising=False)
-    summary = pipeline.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
-    assert summary.get("status") == "visual_unavailable"
-    assert summary["pages_embedded"] == 0
+def _text_only_env(monkeypatch, tmp_path, *, available, sc):
+    """A real sidecar on disk, a router that OCRs, and a recording embedder."""
+    from carta.embed.induct import sidecar_path
+    import yaml
+    src = _touch(tmp_path, sc["current_path"])
+    sc_path = sidecar_path(src, tmp_path)
+    sc_path.parent.mkdir(parents=True, exist_ok=True)
+    sc_path.write_text(yaml.safe_dump(sc))
+    built, vectors, ocr = [], [], []
+    monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: available)
+    monkeypatch.setattr("carta.embed.colpali.ColPaliEmbedder",
+                        lambda **k: built.append(k) or MagicMock())
+    monkeypatch.setattr("carta.vision.router.SmartRouter", lambda cfg: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain._delete_visual_orphans", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.visual_drain._drain_text_counts", lambda *a: {})
+    monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page",
+                        lambda s, page, *a, **k: ocr.append(page) or
+                        {"text_chunks": 1, "failed_descriptions": []})
+    monkeypatch.setattr("carta.embed.visual_drain._colpali_one_page",
+                        lambda s, page, *a, **k: vectors.append(page))
+    return (lambda: yaml.safe_load(sc_path.read_text())), built, ocr, vectors
+
+
+@pytest.mark.parametrize("enabled,available,mode", [
+    (False, True, "off"), (None, False, "unavailable"), (True, False, "unavailable")])
+def test_drain_without_colpali_does_ocr_only(monkeypatch, tmp_path, enabled, available, mode):
+    """#226: opted out or not installed: OCR runs, no model is built, pages are done."""
+    sc = {"current_path": "docs/x.pdf", "slug": "x", VISUAL_PENDING_KEY: [1, 2],
+          VISUAL_DONE_KEY: []}
+    read, built, ocr, _ = _text_only_env(monkeypatch, tmp_path, available=available, sc=sc)
+    summary = carta.embed.visual_drain.run_visual_embed(
+        tmp_path, {"qdrant_url": "x", "embed": {"colpali_enabled": enabled}})
+    assert summary["colpali"] == mode
+    assert (summary["pages_embedded"], summary["pages_failed"]) == (2, 0)
+    assert built == [] and ocr == [1, 2]
+    after = read()
+    assert after[VISUAL_PENDING_KEY] == [] and after[VISUAL_DONE_KEY] == [1, 2]
+    assert after["visual_text_only"] == [1, 2]
+
+
+def test_turning_colpali_on_later_adds_only_the_vectors(monkeypatch, tmp_path):
+    """#226: page 9 is stale (no longer done) and page 3 already has its vector."""
+    sc = {"current_path": "docs/x.pdf", "slug": "x", VISUAL_PENDING_KEY: [],
+          VISUAL_DONE_KEY: [1, 2, 3], "visual_text_only": [1, 2, 9]}
+    read, built, ocr, vectors = _text_only_env(monkeypatch, tmp_path, available=True, sc=sc)
+    summary = carta.embed.visual_drain.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
+    assert len(built) == 1 and ocr == [] and vectors == [1, 2]
+    assert summary["vectors_added"] == 2
+    assert read()[VISUAL_DONE_KEY] == [1, 2, 3]
+    assert carta.embed.visual_drain.text_only_pages(read()) == []
+
+
+def test_page_without_an_embedder_writes_no_vector(monkeypatch, tmp_path):
+    """#226: the real page function never touches the _visual collection."""
+    import pymupdf
+    doc = pymupdf.open(); doc.new_page()
+    (tmp_path / "docs").mkdir(); doc.save(str(tmp_path / "docs/x.pdf"))
+    monkeypatch.setattr("carta.embed.visual_drain.upsert_visual_pages",
+                        lambda *a, **k: pytest.fail("no page vector expected"))
+    monkeypatch.setattr("carta.embed.visual_drain.upsert_chunks", lambda c, cfg, client=None: len(c))
+    router = MagicMock()
+    router._route.return_value = [{"text": "Pin 1 is VCC", "image_index": 0}]
+    router.pop_failures.return_value = []
+    out = carta.embed.visual_drain._visual_embed_one_page(
+        {"current_path": "docs/x.pdf", "slug": "x"}, 1, {"project_name": "p", "embed": {}},
+        MagicMock(), tmp_path, router, None)
+    assert out["text_chunks"] == 1
+
+
+def test_text_only_pages_are_not_visual_drift():
+    """#226: carta doctor must not report the missing vectors as damage."""
+    from carta.embed.integrity import _visual_page_drift
+    sc = {VISUAL_DONE_KEY: [1, 2], "visual_text_only": [1, 2]}
+    assert _visual_page_drift(sc, "docs/x.pdf", 0, set(), True) is None
 
 
 def test_pass2_chunks_carry_sidecar_generation(monkeypatch, tmp_path):
@@ -302,8 +373,7 @@ def test_pass2_chunks_carry_sidecar_generation(monkeypatch, tmp_path):
     doc_generation, so build_point defaulted those points to generation 1 and the
     next re-embed's cleanup deleted them permanently.
     """
-    from carta.embed.pipeline import _visual_embed_one_page
-    from carta.embed import pipeline
+    from carta.embed.visual_drain import _visual_embed_one_page
 
     # Sidecar says this file is generation 3
     sidecar = {
@@ -321,7 +391,7 @@ def test_pass2_chunks_carry_sidecar_generation(monkeypatch, tmp_path):
         captured_chunks.append(list(chunks))
         return len(chunks)
 
-    monkeypatch.setattr(pipeline, "upsert_chunks", fake_upsert)
+    monkeypatch.setattr("carta.embed.visual_drain.upsert_chunks", fake_upsert)
 
     # Fake fitz so no real PDF is opened
     fake_page = MagicMock()
@@ -334,7 +404,7 @@ def test_pass2_chunks_carry_sidecar_generation(monkeypatch, tmp_path):
     fake_fitz = MagicMock()
     fake_fitz.open.return_value = fake_doc
 
-    monkeypatch.setattr("carta.embed.pipeline.upsert_visual_pages", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.visual_drain.upsert_visual_pages", lambda *a, **k: None)
 
     # Router that returns one OCR chunk for the page
     fake_router = MagicMock()
@@ -404,7 +474,7 @@ def test_pass2_point_ids_disjoint_from_pass1():
 def test_inline_colpali_sweeps_orphans(monkeypatch, tmp_path):
     """_embed_visual_pages_colpali sweeps the file's orphans after upserting its pages."""
     import numpy as np
-    from carta.embed import pipeline
+    import carta.embed.file_embed
 
     class _FakeEmbedder:
         def __init__(self, **kw):
@@ -416,17 +486,17 @@ def test_inline_colpali_sweeps_orphans(monkeypatch, tmp_path):
 
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True, raising=False)
     monkeypatch.setattr("carta.embed.colpali.ColPaliEmbedder", lambda **kw: _FakeEmbedder(), raising=False)
-    monkeypatch.setattr(pipeline, "upsert_visual_pages", lambda pages, cfg, client=None, **kw: len(pages))
+    monkeypatch.setattr("carta.embed.file_embed.upsert_visual_pages", lambda pages, cfg, client=None, **kw: len(pages))
 
     swept = []
-    monkeypatch.setattr(pipeline, "_delete_visual_orphans",
+    monkeypatch.setattr("carta.embed.file_embed._delete_visual_orphans",
                         lambda client, cfg, rel_path, keep, **kw: swept.append((rel_path, list(keep))))
 
     pdf = tmp_path / "docs" / "x.pdf"
     pdf.parent.mkdir(parents=True)
     pdf.write_bytes(b"%PDF-1.4")
 
-    pipeline._embed_visual_pages_colpali(
+    carta.embed.file_embed._embed_visual_pages_colpali(
         pdf, {"slug": "x"}, {"project_name": "test", "embed": {}}, MagicMock(), tmp_path,
     )
 
@@ -437,18 +507,18 @@ def test_drainer_sweeps_orphans_after_clean_file(monkeypatch, tmp_path):
     """After a file drains cleanly, its visual orphans are swept with keep = visual_done."""
     _touch(tmp_path, "docs/x.pdf")
     sc = {"current_path": "docs/x.pdf", "slug": "x", VISUAL_PENDING_KEY: [1, 2], VISUAL_DONE_KEY: []}
-    monkeypatch.setattr(pipeline, "_discover_visual_pending", lambda r: [("sc", sc)], raising=False)
-    monkeypatch.setattr(pipeline, "_update_sidecar", lambda *a, **k: None)
-    monkeypatch.setattr(pipeline, "_visual_embed_one_page", lambda *a, **k: True, raising=False)
+    monkeypatch.setattr("carta.embed.visual_drain._discover_visual_pending", lambda r: [("sc", sc)], raising=False)
+    monkeypatch.setattr("carta.embed.visual_drain._update_sidecar", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page", lambda *a, **k: True, raising=False)
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True, raising=False)
-    monkeypatch.setattr(pipeline, "QdrantClient", lambda **k: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: MagicMock())
     _mock_router_embedder(monkeypatch)
 
     swept = []
-    monkeypatch.setattr(pipeline, "_delete_visual_orphans",
+    monkeypatch.setattr("carta.embed.visual_drain._delete_visual_orphans",
                         lambda client, cfg, rel_path, keep, **kw: swept.append((rel_path, list(keep))))
 
-    pipeline.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
+    carta.embed.visual_drain.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
 
     assert swept == [("docs/x.pdf", [1, 2])]
 
@@ -457,20 +527,20 @@ def test_drainer_skips_sweep_when_a_page_fails(monkeypatch, tmp_path):
     """If any page of a file fails this run, the file's sweep is skipped."""
     _touch(tmp_path, "docs/x.pdf")
     sc = {"current_path": "docs/x.pdf", "slug": "x", VISUAL_PENDING_KEY: [1], VISUAL_DONE_KEY: []}
-    monkeypatch.setattr(pipeline, "_discover_visual_pending", lambda r: [("sc", sc)], raising=False)
-    monkeypatch.setattr(pipeline, "_update_sidecar", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.visual_drain._discover_visual_pending", lambda r: [("sc", sc)], raising=False)
+    monkeypatch.setattr("carta.embed.visual_drain._update_sidecar", lambda *a, **k: None)
 
     def boom(*a, **k):
         raise RuntimeError("colpali failed")
-    monkeypatch.setattr(pipeline, "_visual_embed_one_page", boom, raising=False)
+    monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page", boom, raising=False)
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True, raising=False)
-    monkeypatch.setattr(pipeline, "QdrantClient", lambda **k: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: MagicMock())
     _mock_router_embedder(monkeypatch)
 
     swept = []
-    monkeypatch.setattr(pipeline, "_delete_visual_orphans", lambda *a, **k: swept.append(a))
+    monkeypatch.setattr("carta.embed.visual_drain._delete_visual_orphans", lambda *a, **k: swept.append(a))
 
-    pipeline.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
+    carta.embed.visual_drain.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
 
     assert swept == []
 
@@ -479,16 +549,15 @@ def test_delete_visual_orphans_keeps_only_listed_pages(monkeypatch):
     """_delete_visual_orphans sweeps {project}_visual for rel_path, keeping only
     the stable IDs of the given page numbers."""
     from unittest.mock import MagicMock
-    from carta.embed import pipeline
+    import carta.embed.file_embed
     from carta.embed.embed import _visual_point_id
 
     calls = []
-    monkeypatch.setattr(
-        pipeline, "delete_other_points",
+    monkeypatch.setattr("carta.embed.file_embed.delete_other_points",
         lambda client, collection_name, rel_path, keep_ids, **kw: calls.append((collection_name, rel_path, keep_ids)),
     )
 
-    pipeline._delete_visual_orphans(MagicMock(), {"project_name": "proj"}, "docs/x.pdf", [1, 2])
+    carta.embed.file_embed._delete_visual_orphans(MagicMock(), {"project_name": "proj"}, "docs/x.pdf", [1, 2])
 
     assert len(calls) == 1
     coll, rel_path, keep_ids = calls[0]
@@ -507,18 +576,17 @@ def test_delete_visual_orphans_keeps_only_listed_pages(monkeypatch):
 
 def _drain_one_page(monkeypatch, tmp_path, *, upsert_chunks_ret, upsert_visual_ret,
                     with_visual_page=True):
-    from carta.embed import pipeline
-    from carta.embed.pipeline import _visual_embed_one_page
+    from carta.embed.visual_drain import _visual_embed_one_page
 
     def fake_upsert_chunks(chunks, cfg, client=None):
         # Honour the real filter: empties are legitimately not upserted.
         n_nonempty = sum(1 for c in chunks if (c.get("text") or "").strip())
         return upsert_chunks_ret if upsert_chunks_ret is not None else n_nonempty
-    monkeypatch.setattr(pipeline, "upsert_chunks", fake_upsert_chunks)
+    monkeypatch.setattr("carta.embed.visual_drain.upsert_chunks", fake_upsert_chunks)
 
     def fake_upsert_visual(pages, cfg, client=None):
         return upsert_visual_ret if upsert_visual_ret is not None else len(pages)
-    monkeypatch.setattr("carta.embed.pipeline.upsert_visual_pages", fake_upsert_visual)
+    monkeypatch.setattr("carta.embed.visual_drain.upsert_visual_pages", fake_upsert_visual)
 
     fake_router = MagicMock()
     fake_router.analyzer.analyze.return_value = MagicMock()
@@ -588,16 +656,16 @@ def test_drain_processes_out_of_scope_file(monkeypatch, tmp_path):
     _touch(tmp_path, "docs/reference/x.pdf")
     sc = {"current_path": "docs/reference/x.pdf", "slug": "x",
           VISUAL_PENDING_KEY: [1], VISUAL_DONE_KEY: []}
-    monkeypatch.setattr(pipeline, "_discover_visual_pending", lambda r: [("sc", sc)], raising=False)
-    monkeypatch.setattr(pipeline, "_update_sidecar", lambda *a, **k: None)
-    monkeypatch.setattr(pipeline, "_visual_embed_one_page", lambda *a, **k: True, raising=False)
+    monkeypatch.setattr("carta.embed.visual_drain._discover_visual_pending", lambda r: [("sc", sc)], raising=False)
+    monkeypatch.setattr("carta.embed.visual_drain._update_sidecar", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page", lambda *a, **k: True, raising=False)
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True)
-    monkeypatch.setattr(pipeline, "QdrantClient", lambda **k: MagicMock())
-    monkeypatch.setattr(pipeline, "_delete_visual_orphans", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain._delete_visual_orphans", lambda *a, **k: None)
     _mock_router_embedder(monkeypatch)
     cfg = {"qdrant_url": "x", "embed": {"colpali_scoped_paths": ["docs/components/"]}}
 
-    summary = pipeline.run_visual_embed(tmp_path, cfg)
+    summary = carta.embed.visual_drain.run_visual_embed(tmp_path, cfg)
 
     assert summary["pages_embedded"] == 1
 
@@ -614,21 +682,21 @@ def _run_visual_embed_one_page_with_scope(monkeypatch, tmp_path, *, doc_rel_path
     """Mirrors the _drain_one_page helper above, but exposes the OCR/ColPali
     upsert calls (rather than just the boolean result) so scope-gating on the
     ColPali step can be asserted from both sides."""
-    from carta.embed.pipeline import _visual_embed_one_page
+    from carta.embed.visual_drain import _visual_embed_one_page
 
     upsert_chunks_calls: list = []
 
     def fake_upsert_chunks(chunks, cfg, client=None):
         upsert_chunks_calls.append(list(chunks))
         return sum(1 for c in chunks if (c.get("text") or "").strip())
-    monkeypatch.setattr(pipeline, "upsert_chunks", fake_upsert_chunks)
+    monkeypatch.setattr("carta.embed.visual_drain.upsert_chunks", fake_upsert_chunks)
 
     upsert_visual_calls: list = []
 
     def fake_upsert_visual(pages, cfg, client=None):
         upsert_visual_calls.append(list(pages))
         return len(pages)
-    monkeypatch.setattr("carta.embed.pipeline.upsert_visual_pages", fake_upsert_visual)
+    monkeypatch.setattr("carta.embed.visual_drain.upsert_visual_pages", fake_upsert_visual)
 
     fake_router = MagicMock()
     fake_router.analyzer.analyze.return_value = MagicMock()
@@ -702,7 +770,7 @@ def test_visual_embed_one_page_runs_colpali_when_in_scope(monkeypatch, tmp_path)
 
 def test_drain_sort_key_orders_flagged_then_triage_then_fifo():
     """Drain order: flagged (oldest request first) -> triage-path prefixes -> FIFO."""
-    from carta.embed.pipeline import _drain_sort_key
+    from carta.embed.visual_drain import _drain_sort_key
     triage = ["docs/reference/suppliers/"]
     flagged = ("p1", {"current_path": "docs/z.pdf", "priority": "high",
                       "deep_scan_requested_at": "2026-07-29T00:00:00+00:00"})
@@ -715,7 +783,7 @@ def test_drain_sort_key_orders_flagged_then_triage_then_fifo():
 
 def test_drain_sort_key_respects_request_age():
     """Within the flagged category, oldest request comes first."""
-    from carta.embed.pipeline import _drain_sort_key
+    from carta.embed.visual_drain import _drain_sort_key
     older = ("p1", {"current_path": "docs/a.pdf", "priority": "high",
                     "deep_scan_requested_at": "2026-07-29T00:00:00+00:00"})
     newer = ("p2", {"current_path": "docs/b.pdf", "priority": "high",
@@ -727,7 +795,7 @@ def test_drain_sort_key_respects_request_age():
 
 def test_drain_sort_key_preserves_fifo_within_tier():
     """Equal-tier files preserve discovery order (stable sort, no alphabetization)."""
-    from carta.embed.pipeline import _drain_sort_key
+    from carta.embed.visual_drain import _drain_sort_key
     # Two FIFO files in reverse alphabetical order (z before a)
     z_file = ("pz", {"current_path": "docs/z.pdf"})
     a_file = ("pa", {"current_path": "docs/a.pdf"})
@@ -742,21 +810,21 @@ def test_drain_deep_scan_requested_marks_done_on_clean(monkeypatch, tmp_path):
     _touch(tmp_path, "docs/x.pdf")
     sc = {"current_path": "docs/x.pdf", "slug": "x", "deep_scan": "requested",
           VISUAL_PENDING_KEY: [1], VISUAL_DONE_KEY: []}
-    monkeypatch.setattr(pipeline, "_discover_visual_pending", lambda r: [("sc_path", sc)], raising=False)
+    monkeypatch.setattr("carta.embed.visual_drain._discover_visual_pending", lambda r: [("sc_path", sc)], raising=False)
 
     sidecar_updates = []
     def record_updates(sc_path, updates):
         sidecar_updates.append(dict(updates))
-    monkeypatch.setattr(pipeline, "_update_sidecar", record_updates)
+    monkeypatch.setattr("carta.embed.visual_drain._update_sidecar", record_updates)
 
-    monkeypatch.setattr(pipeline, "_visual_embed_one_page",
+    monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page",
                         lambda *a, **k: True, raising=False)
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True)
-    monkeypatch.setattr(pipeline, "QdrantClient", lambda **k: MagicMock())
-    monkeypatch.setattr(pipeline, "_delete_visual_orphans", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain._delete_visual_orphans", lambda *a, **k: None)
     _mock_router_embedder(monkeypatch)
 
-    pipeline.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
+    carta.embed.visual_drain.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
 
     # Check that deep_scan: "done" was written
     assert any("deep_scan" in u and u["deep_scan"] == "done" for u in sidecar_updates), \
@@ -779,7 +847,7 @@ def test_drain_respects_sort_order_flagged_first_when_discovered_second(monkeypa
     _touch(tmp_path, "docs/flagged.pdf")
     discovery_order = [plain, flagged]
 
-    monkeypatch.setattr(pipeline, "_discover_visual_pending",
+    monkeypatch.setattr("carta.embed.visual_drain._discover_visual_pending",
                         lambda r: list(discovery_order), raising=False)
 
     # Record the order in which _visual_embed_one_page is called
@@ -787,17 +855,17 @@ def test_drain_respects_sort_order_flagged_first_when_discovered_second(monkeypa
     def record_process_order(sc, page, cfg, client, repo_root, router, embedder, verbose=False, deep=False, watch=None):
         process_order.append(sc["current_path"])
         return True
-    monkeypatch.setattr(pipeline, "_visual_embed_one_page", record_process_order, raising=False)
+    monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page", record_process_order, raising=False)
 
     # Sidecar updates (needed for deep_scan write path)
-    monkeypatch.setattr(pipeline, "_update_sidecar", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.visual_drain._update_sidecar", lambda *a, **k: None)
 
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True)
-    monkeypatch.setattr(pipeline, "QdrantClient", lambda **k: MagicMock())
-    monkeypatch.setattr(pipeline, "_delete_visual_orphans", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain._delete_visual_orphans", lambda *a, **k: None)
     _mock_router_embedder(monkeypatch)
 
-    pipeline.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
+    carta.embed.visual_drain.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
 
     # Assert: flagged was processed first, despite being discovered second
     assert process_order == ["docs/flagged.pdf", "docs/plain.pdf"], \
@@ -814,13 +882,12 @@ def test_drain_respects_sort_order_flagged_first_when_discovered_second(monkeypa
 def _run_visual_embed_one_page_deep_dispatch(monkeypatch, tmp_path, *, deep, page_class):
     """Drives the real _visual_embed_one_page and returns the fake_router so
     the caller can assert which of extract_page_deep / _route was invoked."""
-    from carta.embed.pipeline import _visual_embed_one_page
+    from carta.embed.visual_drain import _visual_embed_one_page
 
-    monkeypatch.setattr(
-        pipeline, "upsert_chunks",
+    monkeypatch.setattr("carta.embed.visual_drain.upsert_chunks",
         lambda chunks, cfg, client=None: sum(1 for c in chunks if (c.get("text") or "").strip()),
     )
-    monkeypatch.setattr("carta.embed.pipeline.upsert_visual_pages", lambda pages, cfg, client=None: len(pages))
+    monkeypatch.setattr("carta.embed.visual_drain.upsert_visual_pages", lambda pages, cfg, client=None: len(pages))
 
     fake_router = MagicMock()
     profile = MagicMock()
@@ -901,7 +968,7 @@ def test_deep_chunks_carry_tile_and_extraction_into_upsert(monkeypatch, tmp_path
     payload for free — embed.py's build_point copies all non-text chunk keys),
     and each of the 3 deep chunks (2 tiles x prompts, one tile's structure
     prompt having failed) gets a distinct chunk_index."""
-    from carta.embed.pipeline import _visual_embed_one_page
+    from carta.embed.visual_drain import _visual_embed_one_page
     from carta.vision.classifier import PageClass
 
     captured: list[dict] = []
@@ -909,8 +976,8 @@ def test_deep_chunks_carry_tile_and_extraction_into_upsert(monkeypatch, tmp_path
     def fake_upsert(chunks, cfg, client=None):
         captured.extend(chunks)
         return sum(1 for c in chunks if (c.get("text") or "").strip())
-    monkeypatch.setattr(pipeline, "upsert_chunks", fake_upsert)
-    monkeypatch.setattr("carta.embed.pipeline.upsert_visual_pages", lambda pages, cfg, client=None: len(pages))
+    monkeypatch.setattr("carta.embed.visual_drain.upsert_chunks", fake_upsert)
+    monkeypatch.setattr("carta.embed.visual_drain.upsert_visual_pages", lambda pages, cfg, client=None: len(pages))
 
     fake_router = MagicMock()
     profile = MagicMock()
@@ -972,21 +1039,195 @@ def test_run_visual_embed_computes_deep_flag_per_file(monkeypatch, tmp_path):
                           VISUAL_PENDING_KEY: [1], VISUAL_DONE_KEY: []})
     _touch(tmp_path, "docs/plain.pdf")
     _touch(tmp_path, "docs/flagged.pdf")
-    monkeypatch.setattr(pipeline, "_discover_visual_pending", lambda r: [flagged, plain], raising=False)
-    monkeypatch.setattr(pipeline, "_update_sidecar", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.visual_drain._discover_visual_pending", lambda r: [flagged, plain], raising=False)
+    monkeypatch.setattr("carta.embed.visual_drain._update_sidecar", lambda *a, **k: None)
 
     captured_deep = {}
 
     def record_deep(sc, page, cfg, client, repo_root, router, embedder, verbose=False, deep=False, watch=None):
         captured_deep[sc["current_path"]] = deep
         return True
-    monkeypatch.setattr(pipeline, "_visual_embed_one_page", record_deep, raising=False)
+    monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page", record_deep, raising=False)
 
     monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True)
-    monkeypatch.setattr(pipeline, "QdrantClient", lambda **k: MagicMock())
-    monkeypatch.setattr(pipeline, "_delete_visual_orphans", lambda *a, **k: None)
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: MagicMock())
+    monkeypatch.setattr("carta.embed.visual_drain._delete_visual_orphans", lambda *a, **k: None)
     _mock_router_embedder(monkeypatch)
 
-    pipeline.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
+    carta.embed.visual_drain.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
 
     assert captured_deep == {"docs/flagged.pdf": True, "docs/plain.pdf": False}
+
+
+# --- #229: redoing pages whose stored OCR text repeats itself ----------------
+
+LOOPED = "Keep all numbers exactly as shown. " * 30
+
+
+def _redo_env(monkeypatch, tmp_path, points, page_result, **sidecar):
+    """One drained two-page PDF, a fake Qdrant scroll, and a scripted page function."""
+    import yaml
+    from carta.embed.induct import sidecar_path
+    src = _touch(tmp_path, "docs/x.pdf")
+    sc_path = sidecar_path(src, tmp_path)
+    sc_path.parent.mkdir(parents=True, exist_ok=True)
+    sc_path.write_text(yaml.safe_dump({
+        "current_path": "docs/x.pdf", "slug": "x", VISUAL_PENDING_KEY: [],
+        VISUAL_DONE_KEY: [1, 2], "visual_text_chunks": {1: 1, 2: 1}, **sidecar}))
+    client = MagicMock()
+    client.scroll.return_value = ([MagicMock(payload=p) for p in points], None)
+    calls = []
+
+    def embed_one(sc, page, cfg, client, root, router, embedder, verbose=False, **kw):
+        calls.append((page, embedder, kw))
+        if isinstance(page_result, Exception):
+            raise page_result
+        return page_result
+    monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page", embed_one)
+    monkeypatch.setattr("carta.embed.colpali.is_colpali_available", lambda: True)
+    monkeypatch.setattr("carta.embed.visual_drain.make_client", lambda **k: client)
+    monkeypatch.setattr("carta.embed.visual_drain._delete_visual_orphans", lambda *a, **k: None)
+    _mock_router_embedder(monkeypatch)
+    run = lambda: carta.embed.visual_drain.run_visual_embed(
+        tmp_path, {"qdrant_url": "x", "project_name": "p", "embed": {}}, redo_repeated=True)
+    return run, client, calls, lambda: yaml.safe_load(sc_path.read_text())
+
+
+def _point(page, text, source="visual_drainer"):
+    return {"file_path": "docs/x.pdf", "page_num": page, "text": text, "source": source}
+
+
+def test_redo_repeated_requeues_only_matching_pages(monkeypatch, tmp_path):
+    points = [_point(1, "Pin 1 is VCC"), _point(2, LOOPED), _point(1, LOOPED, source=None)]
+    run, client, calls, read = _redo_env(
+        monkeypatch, tmp_path, points, {"text_chunks": 3, "failed_descriptions": []},
+        deep_scan="done")
+    summary = run()
+    assert summary["pages_requeued"] == 1
+    ((page, embedder, kw),) = calls
+    assert page == 2 and kw["redo"] is True
+    assert kw["deep"] is True        # a deep-scanned file is redone at the same depth
+    assert embedder is None          # its page vector is still valid
+    after = read()
+    assert after[VISUAL_DONE_KEY] == [1, 2] and after["visual_redo"] == []
+    assert after["visual_text_chunks"] == {1: 1, 2: 3}
+    assert "visual_text_only" not in after
+    client.delete.assert_not_called()
+
+
+def test_failed_redo_stays_queued_as_a_redo(monkeypatch, tmp_path):
+    run, client, _, read = _redo_env(
+        monkeypatch, tmp_path, [_point(2, LOOPED)], RuntimeError("model down"))
+    assert run()["pages_failed"] == 1
+    after = read()
+    assert after[VISUAL_PENDING_KEY] == [2] and after["visual_redo"] == [2]
+    client.delete.assert_not_called()
+
+
+@pytest.mark.parametrize("chunks,failures,raises", [
+    ([{"text": "half", "image_index": 0}], [{"model": "m", "image_index": 1, "error": "x"}], True),
+    ([], [], False),
+])
+def test_redo_without_a_full_replacement_keeps_the_old_text(
+        monkeypatch, tmp_path, chunks, failures, raises):
+    import pymupdf
+    doc = pymupdf.open(); doc.new_page()
+    (tmp_path / "docs").mkdir(); doc.save(str(tmp_path / "docs/x.pdf"))
+    monkeypatch.setattr("carta.embed.visual_drain.upsert_chunks",
+                        lambda *a, **k: pytest.fail("nothing complete to store"))
+    monkeypatch.setattr("carta.embed.visual_drain._replace_page_ocr_points",
+                        lambda *a, **k: pytest.fail("the old text must stay"))
+    router = MagicMock()
+    router._route.return_value = chunks
+    router.pop_failures.side_effect = [[], failures]
+    call = lambda: carta.embed.visual_drain._visual_embed_one_page(
+        {"current_path": "docs/x.pdf", "slug": "x"}, 1, {"project_name": "p", "embed": {}},
+        MagicMock(), tmp_path, router, None, redo=True)
+    if raises:
+        with pytest.raises(RuntimeError, match="stored text is kept"):
+            call()
+    else:
+        out = call()
+        assert out["text_chunks"] is None and out["failed_descriptions"][0]["degraded"] == "no_text"
+
+
+def test_degraded_page_is_counted_and_retryable(monkeypatch, tmp_path):
+    """Text kept from an unfinished call: done, but on the --retry-failed list."""
+    from carta.embed.visual_queue import requeue_failed_pages
+    rec = {"model": "m", "image_index": 0, "error": "aborted", "degraded": "no_end_token"}
+    run, _, _, read = _redo_env(monkeypatch, tmp_path, [_point(2, LOOPED)],
+                                {"text_chunks": 1, "failed_descriptions": [rec]})
+    summary = run()
+    assert (summary["pages_degraded"], summary["descriptions_failed"]) == (1, 0)
+    after = read()
+    assert after["visual_failed"] == {2: [rec]}
+    assert requeue_failed_pages(after) == [2]
+
+
+def test_reembed_of_changed_content_forgets_the_redo_mark(tmp_path):
+    from datetime import datetime, timezone
+    from carta.embed.sidecar_updates import _reembed_lifecycle_updates
+    src = _touch(tmp_path, "docs/x.pdf")
+    out = _reembed_lifecycle_updates(src, {"visual_redo": [2]}, {}, "h", datetime.now(timezone.utc))
+    assert out["visual_redo"] == []
+
+
+def test_audit_reports_repeated_ocr_pages():
+    from carta.audit.audit import detect_repeated_ocr
+    index = {"docs/x.pdf": [{"id": "1", "payload": _point(2, LOOPED)},
+                            {"id": "2", "payload": _point(3, "fine")}],
+             "docs/y.md": [{"id": "3", "payload": _point(1, LOOPED, source=None)}]}
+    (issue,) = detect_repeated_ocr(index)
+    assert issue["file_path"] == "docs/x.pdf" and issue["pages"] == [2]
+
+
+# --- page images stay inside the repository (#232) in the OCR-only-capable drain ---
+
+def test_drain_ignores_an_image_folder_outside_the_repo(monkeypatch, tmp_path, capsys):
+    repo = tmp_path / "repo"
+    sc = {"current_path": "docs/x.pdf", "slug": "x", VISUAL_PENDING_KEY: [1], VISUAL_DONE_KEY: []}
+    _, built, _, _ = _text_only_env(monkeypatch, repo, available=True, sc=sc)
+    carta.embed.visual_drain.run_visual_embed(repo, {
+        "qdrant_url": "x", "embed": {"colpali_sidecar_path": str(tmp_path / "elsewhere")}})
+    assert [k["cache_dir"] for k in built] == [str(repo / ".carta/visual_cache")]
+    assert "colpali_sidecar_path not used" in "".join(capsys.readouterr())
+
+
+@pytest.mark.parametrize("pending,done,text_only", [
+    ([1, 2], [], []),        # the normal drain
+    ([], [1, 2], [1, 2]),    # adding vectors to pages drained without ColPali
+])
+def test_refused_page_image_fails_that_page_only(
+        monkeypatch, tmp_path, capsys, pending, done, text_only):
+    from carta.embed.containment import UnsafeWriteError
+    real_colpali = carta.embed.visual_drain._colpali_one_page
+    sc = {"current_path": "docs/x.pdf", "slug": "x", VISUAL_PENDING_KEY: pending,
+          VISUAL_DONE_KEY: done, "visual_text_only": text_only}
+    read, _, _, _ = _text_only_env(monkeypatch, tmp_path, available=True, sc=sc)
+    monkeypatch.setattr("carta.embed.visual_drain._colpali_one_page", real_colpali)
+    monkeypatch.setattr("carta.embed.visual_drain.upsert_visual_pages", lambda p, *a, **k: len(p))
+
+    def save(pdf, page, png):
+        if page == 1:
+            raise UnsafeWriteError("Not written: page 1 leads outside")
+        return tmp_path / ".carta/visual_cache/x/page.png"
+    embedder = MagicMock()
+    embedder.embed_pdf_pages.return_value = [{"png_bytes": b"p", "vectors": [[0.0]]}]
+    embedder.save_page_cache.side_effect = save
+    monkeypatch.setattr("carta.embed.colpali.ColPaliEmbedder", lambda **k: embedder)
+
+    def one_page(sc, page, cfg, client, root, router, emb, verbose=False, watch=None, **k):
+        real_colpali(sc, page, cfg, client, root, emb, verbose, watch)
+        return {"text_chunks": 1, "failed_descriptions": []}
+    monkeypatch.setattr("carta.embed.visual_drain._visual_embed_one_page", one_page)
+
+    summary = carta.embed.visual_drain.run_visual_embed(tmp_path, {"qdrant_url": "x", "embed": {}})
+
+    assert summary["pages_failed"] == 1
+    assert summary["pages_embedded"] + summary["vectors_added"] == 1
+    assert "page 1 leads outside" in capsys.readouterr().out
+    after = read()
+    if pending:
+        assert after[VISUAL_PENDING_KEY] == [1] and after[VISUAL_DONE_KEY] == [2]
+    else:
+        assert after["visual_text_only"] == [1]

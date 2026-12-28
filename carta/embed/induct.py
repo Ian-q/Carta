@@ -8,6 +8,7 @@ from typing import Iterator, Optional
 import yaml
 
 from carta.config import collection_name, collection_for_doc_type
+from carta.embed.containment import SourceGuard
 from carta.embed.filetypes import MARKDOWN_SUFFIXES, SPREADSHEET_SUFFIXES
 from carta.embed.sidecar_io import write_yaml_atomic
 from carta.embed.sidecar_walk import iter_sidecar_files
@@ -287,15 +288,49 @@ def write_sidecar(file_path: Path, stub: dict, repo_root: Path) -> Path:
 
 
 def read_sidecar(sidecar_path: Path) -> Optional[dict]:
-    """Read and parse a .embed-meta.yaml sidecar. Returns None on error."""
+    """Read and parse a .embed-meta.yaml sidecar. Returns None on error, or when it
+    holds something other than a mapping."""
     try:
         with open(sidecar_path) as f:
-            return yaml.safe_load(f)
-    except (OSError, yaml.YAMLError):
+            data = yaml.safe_load(f)
+    except (OSError, ValueError, yaml.YAMLError):
         return None
+    return data if isinstance(data, dict) else None
 
 
-def iter_canonical_sidecars(repo_root: Path) -> Iterator[tuple[Path, dict]]:
+def safe_slug(slug: object, rel_path: Path) -> str:
+    """``slug`` when it is plain text, else the slug derived from the source path.
+
+    Files are named after it, so it may not be a path."""
+    if (isinstance(slug, str) and slug and slug not in (".", "..")
+            and not any(c in slug for c in "/\\\0")):
+        return slug
+    return slug_for_path(rel_path)
+
+
+def checked_sidecar(guard: SourceGuard, data: dict) -> Optional[tuple[Path, dict]]:
+    """``(source file, data)`` for a sidecar, or None when its source must not be read.
+
+    The one place where fields of a sidecar, which may come from a cloned repository,
+    become names: ``current_path`` is made repo-relative (it is also the key for index
+    updates), ``slug`` is a plain name, and ``doc_type`` (which picks the collection)
+    and ``status`` are text.
+    """
+    source = guard.source(data.get("current_path"))
+    if source is None:
+        return None
+    rel = source.relative_to(guard.repo_root)
+    data = {**data, "current_path": str(rel)}
+    if "slug" in data:
+        data["slug"] = safe_slug(data["slug"], rel)
+    for key, default in (("doc_type", "unknown"), ("status", None)):
+        if key in data and not isinstance(data[key], str):
+            data[key] = default
+    return source, data
+
+
+def iter_canonical_sidecars(repo_root: Path, cfg: Optional[dict] = None
+                            ) -> Iterator[tuple[Path, dict]]:
     """Yield ``(sidecar_path, data)`` for every canonically-located sidecar.
 
     Walks ``.carta/sidecars/`` and yields only sidecars that:
@@ -303,18 +338,29 @@ def iter_canonical_sidecars(repo_root: Path) -> Iterator[tuple[Path, dict]]:
       - carry a ``current_path``, and
       - sit at the canonical location their ``current_path`` maps to (see
         :func:`is_canonical_sidecar`: the extension-preserving name, or the
-        legacy name while no extension-preserving one exists).
+        legacy name while no extension-preserving one exists), and
+      - name a source this repository may read (:class:`SourceGuard`, which warns
+        about the others; ``cfg`` gives it ``docs_root``).
+
+    The data yielded went through :func:`checked_sidecar`.
 
     This skips misplaced/nested junk copies (e.g. an accidental
     ``.carta/sidecars/.worktrees/x/.carta/sidecars/foo.embed-meta.yaml`` whose
     ``current_path`` resolves to a real repo file it does not own), which would
     otherwise produce phantom duplicate entries in any sidecar scan.
     """
+    guard = SourceGuard(repo_root, cfg)
     for sc_path in iter_sidecar_files(repo_root):
         data = read_sidecar(sc_path)
         if not isinstance(data, dict):
             continue
         current_path = data.get("current_path")
-        if not current_path or not is_canonical_sidecar(sc_path, current_path, repo_root):
+        if current_path is None or current_path == "":
+            continue
+        checked = checked_sidecar(guard, data)
+        if checked is None:
+            continue
+        data = checked[1]
+        if not is_canonical_sidecar(sc_path, data["current_path"], repo_root):
             continue
         yield sc_path, data

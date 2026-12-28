@@ -2,11 +2,12 @@
 
 Agents mark a document high-priority via `carta flag`; the visual drain
 processes flagged files first and applies the deep extraction tier.
-Design: docs/superpowers/specs/2026-07-29-demand-driven-deep-scan-design.md
+Design: docs/archive/superpowers/specs/2026-07-29-demand-driven-deep-scan-design.md
 """
 from datetime import datetime, timezone
 from pathlib import Path
 
+from carta.embed.containment import SourceGuard
 from carta.embed.induct import (
     generate_sidecar_stub,
     iter_canonical_sidecars,
@@ -14,7 +15,7 @@ from carta.embed.induct import (
     write_sidecar,
 )
 from carta.embed.sidecar_io import load_sidecar_for_update
-from carta.embed.visual_queue import VISUAL_DONE_KEY, VISUAL_PENDING_KEY
+from carta.embed.visual_queue import VISUAL_DONE_KEY, VISUAL_PENDING_KEY, VISUAL_REDO_KEY
 
 FLAG_FIELDS = ("priority", "deep_scan", "deep_scan_reason", "deep_scan_requested_at")
 
@@ -36,7 +37,8 @@ def flag_file(repo_root: Path, cfg: dict, rel: Path, reason: str) -> dict:
     src = repo_root / rel
     docs_root = cfg.get("docs_root", "docs/")
     docs_root_abs = (repo_root / docs_root).resolve()
-    if not src.is_file() or not src.resolve().is_relative_to(docs_root_abs):
+    if (not src.is_file() or not src.resolve().is_relative_to(docs_root_abs)
+            or SourceGuard(repo_root, cfg).problem(rel, typed=True)):
         raise FileNotFoundError(f"not a tracked source under {docs_root}: {rel}")
     # A missing sidecar gets a fresh stub; an unreadable one raises
     # SidecarUnreadable rather than being replaced by a stub (#182).
@@ -49,6 +51,7 @@ def flag_file(repo_root: Path, cfg: dict, rel: Path, reason: str) -> dict:
     sc["deep_scan_requested_at"] = datetime.now(timezone.utc).isoformat()
     if src.suffix.lower() == ".pdf":
         sc[VISUAL_DONE_KEY] = []
+        sc.pop(VISUAL_REDO_KEY, None)
         sc[VISUAL_PENDING_KEY] = list(range(1, _pdf_page_count(src) + 1))
     write_sidecar(src, sc, repo_root)
     return sc

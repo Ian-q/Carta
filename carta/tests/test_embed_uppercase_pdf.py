@@ -37,7 +37,7 @@ def _write_sidecar(tmp_path: Path, rel: str, data: dict) -> Path:
 # ---------------------------------------------------------------------------
 
 def test_uppercase_pdf_queues_image_heavy_pages(tmp_path):
-    from carta.embed.pipeline import _embed_one_file
+    from carta.embed.file_embed import _embed_one_file
     from carta.embed.visual_queue import VISUAL_PENDING_KEY
     from carta.vision.classifier import PageClass
 
@@ -50,18 +50,18 @@ def test_uppercase_pdf_queues_image_heavy_pages(tmp_path):
     ]
     classes = [PageClass.PURE_TEXT, PageClass.TEXT_WITH_IMAGES]
     info = {"slug": "WIDGET", "doc_type": "unknown", "generation": 1}
-    with patch("carta.embed.pipeline.PageAnalyzer"), \
-         patch("carta.embed.pipeline.extract_pdf_text_and_classify",
+    with patch("carta.embed.file_embed.PageAnalyzer"), \
+         patch("carta.embed.file_embed.extract_pdf_text_and_classify",
                return_value=(pages, classes)), \
-         patch("carta.embed.pipeline.upsert_chunks",
+         patch("carta.embed.file_embed.upsert_chunks",
                side_effect=lambda ch, cfg, client=None, **kw: len(ch)), \
-         patch("carta.embed.pipeline.delete_other_points"):
+         patch("carta.embed.file_embed.delete_other_points"):
         _count, updates = _embed_one_file(pdf, info, CFG, MagicMock(), tmp_path, 400, 0.15)
     assert updates.get(VISUAL_PENDING_KEY) == [2]
 
 
 def test_uppercase_pdf_zero_text_is_ocr_recoverable(tmp_path):
-    from carta.embed.pipeline import _embed_one_file
+    from carta.embed.file_embed import _embed_one_file
     from carta.embed.visual_queue import VISUAL_PENDING_KEY
     from carta.vision.classifier import PageClass
 
@@ -70,11 +70,11 @@ def test_uppercase_pdf_zero_text_is_ocr_recoverable(tmp_path):
     pdf.write_bytes(b"%PDF-1.4 fake")
     pages = [{"page": 1, "text": "", "headings": []}, {"page": 2, "text": "", "headings": []}]
     info = {"slug": "SCAN", "doc_type": "unknown", "generation": 1}
-    with patch("carta.embed.pipeline.PageAnalyzer"), \
-         patch("carta.embed.pipeline.extract_pdf_text_and_classify",
+    with patch("carta.embed.file_embed.PageAnalyzer"), \
+         patch("carta.embed.file_embed.extract_pdf_text_and_classify",
                return_value=(pages, [PageClass.PURE_TEXT, PageClass.PURE_TEXT])), \
-         patch("carta.embed.pipeline.upsert_chunks", return_value=0), \
-         patch("carta.embed.pipeline.delete_other_points"):
+         patch("carta.embed.file_embed.upsert_chunks", return_value=0), \
+         patch("carta.embed.file_embed.delete_other_points"):
         _count, updates = _embed_one_file(pdf, info, CFG, MagicMock(), tmp_path, 400, 0.15)
     assert updates["status"] != "extraction_failed"
     assert updates.get(VISUAL_PENDING_KEY) == [1, 2]

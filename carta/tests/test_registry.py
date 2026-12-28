@@ -47,12 +47,11 @@ def test_load_missing_file_returns_empty(tmp_path, monkeypatch):
     assert registry.load_registry() == []
 
 
-def test_register_recovers_from_corrupt_file(tmp_path, monkeypatch):
+def test_register_leaves_a_corrupt_file_alone(tmp_path, monkeypatch):
     monkeypatch.setenv("CARTA_HOME", str(tmp_path / "home"))
     (tmp_path / "home").mkdir()
     (tmp_path / "home" / "registry.json").write_text("{ not json")
     root = _mk_project(tmp_path)
     registry.register_project(root, "proj", "u", now=1.0)
-    entries = registry.load_registry()
-    assert len(entries) == 1
-    assert entries[0]["name"] == "proj"
+    assert (tmp_path / "home" / "registry.json").read_text() == "{ not json"
+    assert registry.load_registry() == [] and "delete it" in registry.registry_problem()

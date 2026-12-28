@@ -41,7 +41,7 @@ def _overflow_then_ok(max_chars: int):
     from carta.embed.embed import _CONTEXT_OVERFLOW
     sent = []
 
-    def post(url, json, timeout):
+    def post(url, json, timeout, **_kw):
         sent.append(json["prompt"])
         resp = MagicMock()
         if len(json["prompt"]) > max_chars:
@@ -62,7 +62,7 @@ class TestTokenDenseTruncation:
         long_id = "https://example.invalid/d/" + "x" * 1200
         text = " ".join([long_id] * 12)  # 12 words, ~15k chars
         post, sent = _overflow_then_ok(max_chars=2000)
-        with patch("carta.embed.embed.requests.post", side_effect=post):
+        with patch("requests.post", side_effect=post):
             vec = get_embedding(text)
         assert len(vec) == 768
         assert len(sent[-1]) <= 2000
@@ -71,13 +71,13 @@ class TestTokenDenseTruncation:
         from carta.embed.embed import get_embedding
         text = "z" * 40000  # one 'word'
         post, _sent = _overflow_then_ok(max_chars=500)
-        with patch("carta.embed.embed.requests.post", side_effect=post):
+        with patch("requests.post", side_effect=post):
             assert len(get_embedding(text)) == 768
 
     def test_never_fitting_input_raises_typed_error(self):
         from carta.embed.embed import EmbedInputTooLong, get_embedding
         post, _sent = _overflow_then_ok(max_chars=0)
-        with patch("carta.embed.embed.requests.post", side_effect=post):
+        with patch("requests.post", side_effect=post):
             with pytest.raises(EmbedInputTooLong):
                 get_embedding("a reasonably sized chunk of ordinary text " * 20)
 
@@ -87,7 +87,7 @@ class TestUnembeddableChunkDoesNotPoisonDoc:
         """One chunk Ollama can never embed must not leave the doc 'partial'
         forever: the rest is kept, the gap recorded in the sidecar."""
         from carta.embed.embed import EmbedInputTooLong
-        from carta.embed.pipeline import _embed_one_file
+        from carta.embed.file_embed import _embed_one_file
 
         doc = tmp_path / "docs" / "a.md"
         doc.parent.mkdir(parents=True)
@@ -104,7 +104,7 @@ class TestUnembeddableChunkDoesNotPoisonDoc:
         with patch("carta.embed.embed.get_embedding", side_effect=fake_get_embedding), \
              patch("carta.embed.embed.ensure_collection"), \
              patch("carta.embed.embed.collection_is_hybrid", return_value=False), \
-             patch("carta.embed.pipeline.delete_other_points") as dop:
+             patch("carta.embed.file_embed.delete_other_points") as dop:
             count, updates = _embed_one_file(
                 doc, info, {**CFG, "embed": {**CFG["embed"], "embedding_workers": 1}},
                 client, tmp_path, 200, 0.0)
@@ -119,7 +119,7 @@ class TestUnembeddableChunkDoesNotPoisonDoc:
     def test_transient_failure_still_partial(self, tmp_path):
         """Only the typed too-long error is forgiven; a transient error keeps the
         doc re-pickable."""
-        from carta.embed.pipeline import _embed_one_file
+        from carta.embed.file_embed import _embed_one_file
 
         doc = tmp_path / "docs" / "a.md"
         doc.parent.mkdir(parents=True)
@@ -135,7 +135,7 @@ class TestUnembeddableChunkDoesNotPoisonDoc:
         with patch("carta.embed.embed.get_embedding", side_effect=fake_get_embedding), \
              patch("carta.embed.embed.ensure_collection"), \
              patch("carta.embed.embed.collection_is_hybrid", return_value=False), \
-             patch("carta.embed.pipeline.delete_other_points"):
+             patch("carta.embed.file_embed.delete_other_points"):
             _count, updates = _embed_one_file(
                 doc, info, {**CFG, "embed": {**CFG["embed"], "embedding_workers": 1}},
                 MagicMock(), tmp_path, 200, 0.0)

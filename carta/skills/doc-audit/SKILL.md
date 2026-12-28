@@ -62,7 +62,7 @@ For each doc in `changed_since_last_audit`:
 
 If Qdrant is reachable (run `carta search "test" 2>&1 | head -1` — no error means reachable):
 1. For each changed doc, run a semantic similarity search to find potentially conflicting or duplicate content in the knowledge graph.
-2. Surface any high-similarity (>0.92) matches that are not the same document as additional findings.
+2. Read the top results from other documents and surface any whose excerpt states the same thing (a duplicate) or something incompatible (a conflict) as additional findings. Judge by reading: the printed score is a fused rank score, comparable only within one search, not a similarity you can threshold.
 
 If Qdrant is unreachable, skip this agent and note "Qdrant agent skipped — collection unreachable" in the report.
 

@@ -82,6 +82,25 @@ def test_brief_hard_cap_15_lines(env):
     assert "task number 29" in lines[2]
 
 
+def test_brief_flags_an_old_index_within_the_cap(env):
+    import time
+    from carta.embed import schedule
+    many = []
+    for i in range(30):
+        tr = Transcript(f"sess-{i:02d}", str(env["root"]), start_minutes=i * DAY / 4)
+        tr.prompt(f"task number {i}")
+        many.append(tr)
+    env["client"] = build_index(env["cfg"], env["root"], transcripts=many)
+    schedule.record_run(env["root"], now=time.time() - 93 * 86400)
+    lines = _brief(env, per_worktree=20, per_repo=20)
+    assert len(lines) == br.HARD_MAX_LINES
+    assert "last embed 93 days ago" in lines[-1]
+    env["client"] = QdrantClient(":memory:")         # no sessions yet: the note alone
+    assert len(_brief(env)) == 1
+    schedule.record_run(env["root"])
+    assert _brief(env) == []
+
+
 def test_brief_small_cap_keeps_worktree_section(indexed):
     lines = _brief(indexed, max_lines=3)
     assert lines == lines[:3] and len(lines) == 3

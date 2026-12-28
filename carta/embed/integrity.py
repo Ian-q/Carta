@@ -9,33 +9,56 @@ from __future__ import annotations
 from collections import defaultdict
 from pathlib import Path
 
-from qdrant_client import QdrantClient
 
 from carta.config import collection_name, collection_for_doc_type
 from carta.embed.lifecycle import compute_file_hash
 from carta.embed.induct import iter_canonical_sidecars
 from carta.embed.enrichment import enrichment_is_stale
+from carta.embed.orphans import has_sidecar, split_missing
 from carta.embed.staleness import (
     REEMBED_KINDS, UNHASHED_CHANGED, UNHASHED_UNCHANGED, scan_staleness,
 )
-from carta.embed.visual_queue import VISUAL_FAILED_KEY, VISUAL_TEXT_CHUNKS_KEY
+from carta.embed.visual_queue import VISUAL_FAILED_KEY, VISUAL_TEXT_CHUNKS_KEY, text_only_pages
+from carta.qdrant import make_client
+from carta.vision.repetition import looks_runaway
 
-# Payload `source` of the points the `--visual` drain writes (pipeline.VISUAL_DRAIN_SOURCE;
+# Payload `source` of the points the `--visual` drain writes (visual_drain.VISUAL_DRAIN_SOURCE;
 # not imported from there — integrity must not pull in the embed pipeline).
 _DRAIN_SOURCE = "visual_drainer"
 
 
-def _scroll_all(client, coll: str):
+def _scroll_all(client, coll: str, scroll_filter=None):
     """Yield every point payload in a collection (no vectors)."""
     offset = None
+    extra = {"scroll_filter": scroll_filter} if scroll_filter is not None else {}
     while True:
         points, offset = client.scroll(
-            coll, limit=1000, offset=offset, with_payload=True, with_vectors=False
+            coll, limit=1000, offset=offset, with_payload=True, with_vectors=False, **extra
         )
         for p in points:
             yield p.payload or {}
         if offset is None:
             return
+
+
+def is_repeated_ocr(payload: dict) -> bool:
+    """True for a visual-drain text point whose text is a runaway repetition (#229)."""
+    return payload.get("source") == _DRAIN_SOURCE and looks_runaway(payload.get("text") or "")
+
+
+def find_repeated_ocr_pages(client, cfg: dict) -> dict[str, list[int]]:
+    """{file_path: [page]} whose stored OCR text repeats itself. Read-only."""
+    from qdrant_client.models import FieldCondition, Filter, MatchValue
+    coll = collection_name(cfg, "doc")
+    if not client.collection_exists(coll):
+        return {}
+    pages: dict[str, set] = defaultdict(set)
+    only_drain = Filter(must=[
+        FieldCondition(key="source", match=MatchValue(value=_DRAIN_SOURCE))])
+    for payload in _scroll_all(client, coll, only_drain):
+        if isinstance(payload.get("page_num"), int) and is_repeated_ocr(payload):
+            pages[payload.get("file_path", "")].add(payload["page_num"])
+    return {fp: sorted(p) for fp, p in sorted(pages.items())}
 
 
 def _visual_page_drift(sc: dict, rel: str, n_points: int, point_pages: set,
@@ -49,13 +72,14 @@ def _visual_page_drift(sc: dict, rel: str, n_points: int, point_pages: set,
     pending page may or may not have a point; only these are drift:
 
     * a done page with no point (``missing_pages``) — unless the file is outside
-      ``colpali_scoped_paths``, where the drain never writes one;
+      ``colpali_scoped_paths``, where the drain never writes one, or the page
+      was drained with ColPali off or not installed (``visual_text_only``, #226);
     * a point for a page neither done nor pending (``extra_pages``);
     * more points than distinct pages (duplicate/legacy IDs, or no page_num).
     """
     done = {p for p in (sc.get("visual_done") or []) if isinstance(p, int)}
     pending = {p for p in (sc.get("visual_pending") or []) if isinstance(p, int)}
-    missing = sorted(done - point_pages) if colpali_in_scope else []
+    missing = sorted(done - point_pages - set(text_only_pages(sc))) if colpali_in_scope else []
     extra = sorted(point_pages - done - pending)
     if not missing and not extra and n_points == len(point_pages):
         return None
@@ -99,6 +123,9 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
         visual_failed_pages:  {file_path: n_pages} — pages whose drain recorded
                               failed image descriptions (#148); retried by
                               `carta embed --visual --retry-failed`
+        repeated_ocr_pages:   {file_path: [page]} — pages whose stored OCR text is
+                              a runaway repetition (#229); redone only by
+                              `carta embed --visual --redo-repeated`
         stuck_stale:          [rel_path] — status="stale" but file hash matches disk
         affected_files:       sorted union of _doc files needing re-embed/purge
                               (empty + partial + count mismatches; slug collisions
@@ -114,6 +141,17 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
                               flag` and `--repair` requeue pages and the re-drain
                               overwrites those points in place.
         orphaned_visual_files: [file_path] — _visual points whose source is gone
+        orphaned_text_files:  {file_path: {collection: n_points}} — _doc/_notes
+                              points with neither a source nor a sidecar: a
+                              deleted document that is still searchable (#221).
+                              Only `carta embed --purge-orphans` removes them.
+        missing_kept_files:   {file_path: {"points": {collection: n}, "reason": str,
+                              "unverified": bool}} — points whose source is
+                              missing here but not known to be deleted: another
+                              checkout or branch has it, or that could not be
+                              settled (carta/embed/orphans.py). Left out of every
+                              bucket above. "unverified" ones git knows nothing
+                              about: `--purge-orphans --include-unverified`
         stale_enrichments:    [file_path] — source files whose enrichment_source_hash
                               no longer matches their current file_hash (source
                               still exists — a missing source is orphaned instead)
@@ -130,7 +168,7 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
                               extraction needs relocating or re-authoring.
     """
     if client is None:
-        client = QdrantClient(url=cfg["qdrant_url"], timeout=30)
+        client = make_client(url=cfg["qdrant_url"], timeout=30)
 
     coll = collection_name(cfg, "doc")
 
@@ -141,6 +179,7 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
     # Visual-drain OCR points, per file and per page (#147).
     per_file_drain: dict[str, int] = defaultdict(int)
     per_file_drain_pages: dict[str, dict[int, int]] = defaultdict(lambda: defaultdict(int))
+    repeated_ocr: dict[str, set] = defaultdict(set)
 
     if client.collection_exists(coll):
         for payload in _scroll_all(client, coll):
@@ -153,6 +192,8 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
                 page = payload.get("page_num")
                 if isinstance(page, int):
                     per_file_drain_pages[fp][page] += 1
+                    if is_repeated_ocr(payload):
+                        repeated_ocr[fp].add(page)
             if not (payload.get("text") or "").strip():
                 per_file_empty[fp] += 1
 
@@ -186,11 +227,6 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
             page = payload.get("page_num")
             if isinstance(page, int):
                 visual_per_file_pages[fp].add(page)
-    # Orphaned visual points: _visual points for a source no longer on disk.
-    orphaned_visual_files = sorted(
-        fp for fp in visual_per_file_counts
-        if fp and not (repo_root / fp).exists()
-    )
 
     # _notes collection tallies (CA-15): note doc_types (quirk/bug-note/helpful-note)
     # route to {project}_notes via collection_for_doc_type, NOT _doc. Counting their
@@ -200,6 +236,33 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
     if notes_coll != coll and client.collection_exists(notes_coll):
         for payload in _scroll_all(client, notes_coll):
             notes_per_file_counts[payload.get("file_path", "")] += 1
+
+    # Files with points but no source here: deleted, or kept because another checkout
+    # or branch may have them (#221). No bucket that `--repair` or `--purge-orphans`
+    # deletes from may list a kept one.
+    text_tallies = {coll: per_file_counts, notes_coll: notes_per_file_counts}
+    all_tallies = {**text_tallies, visual_coll: visual_per_file_counts}
+    gone, kept = split_missing(
+        repo_root, cfg, {fp for tally in all_tallies.values() for fp in tally})
+
+    def by_collection(fp: str, tallies: dict) -> dict[str, int]:
+        return {c: tally[fp] for c, tally in tallies.items() if tally.get(fp)}
+
+    orphaned_visual_files = sorted(gone & set(visual_per_file_counts))
+    orphaned_text_files = {
+        fp: counts for fp in sorted(gone)
+        if (counts := by_collection(fp, text_tallies)) and not has_sidecar(repo_root, fp)
+    }
+    missing_kept_files = {
+        fp: {"points": by_collection(fp, all_tallies), "reason": kept[fp].reason,
+             "unverified": kept[fp].unverified}
+        for fp in sorted(kept)
+    }
+    # A deleted document's points hold real text too: `--repair` must not take them.
+    # All-empty files stay with `--repair`, which has always purged them.
+    empty_files = [fp for fp in empty_files if fp not in kept]
+    partial_empty_files = {fp: n for fp, n in partial_empty_files.items()
+                           if fp not in kept and fp not in orphaned_text_files}
 
     # Sidecar-side checks. iter_canonical_sidecars skips corrupt/non-dict
     # sidecars, those without a current_path, and misplaced/nested junk copies
@@ -213,13 +276,13 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
     stale_enrichments: list[str] = []
     orphaned_enrichments: list[dict] = []
 
-    from carta.embed.pipeline import _colpali_path_in_scope  # lazy: pipeline is heavy
+    from carta.embed.colpali_scope import _colpali_path_in_scope
     colpali_scopes = list((cfg.get("embed", {}) or {}).get("colpali_scoped_paths") or [])
 
     def colpali_scopes_match(rel: str) -> bool:
         return _colpali_path_in_scope(rel, colpali_scopes)
 
-    for _sc_path, sc in iter_canonical_sidecars(repo_root):
+    for _sc_path, sc in iter_canonical_sidecars(repo_root, cfg):
         rel = sc["current_path"]
 
         status = sc.get("status")
@@ -272,6 +335,7 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
         if (
             (status == "embedded" or is_stuck)
             and sidecar_count is not None
+            and rel not in kept
             and (sidecar_count != qdrant_text or sidecar_drain != qdrant_drain)
         ):
             entry = {"sidecar": sidecar_count + sidecar_drain, "qdrant": qdrant_count}
@@ -314,7 +378,7 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
     affected: set[str] = set(empty_files) | set(partial_empty_files) | set(count_mismatches)
 
     # Changed-since-embed (#152): the same classifier `carta embed` acts on.
-    staleness = scan_staleness(repo_root)
+    staleness = scan_staleness(repo_root, cfg)
     changed_since_embed = sorted(e.rel for e in staleness if e.kind in REEMBED_KINDS)
     unhashed_sidecars = sorted(
         e.rel for e in staleness if e.kind in (UNHASHED_CHANGED, UNHASHED_UNCHANGED))
@@ -328,8 +392,11 @@ def scan_corpus_integrity(cfg: dict, repo_root: Path, client=None) -> dict:
         "affected_files": sorted(affected),
         "visual_count_mismatches": visual_count_mismatches,
         "orphaned_visual_files": orphaned_visual_files,
+        "orphaned_text_files": orphaned_text_files,
+        "missing_kept_files": missing_kept_files,
         "visual_text_untracked": visual_text_untracked,
         "visual_failed_pages": visual_failed_pages,
+        "repeated_ocr_pages": {fp: sorted(p) for fp, p in sorted(repeated_ocr.items())},
         "stale_enrichments": sorted(stale_enrichments),
         "changed_since_embed": changed_since_embed,
         "unhashed_sidecars": unhashed_sidecars,

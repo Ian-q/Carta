@@ -43,7 +43,7 @@ def test_index_dry_run_json(project, monkeypatch, capsys):
 
 def test_index_writes_to_qdrant(project, monkeypatch, capsys):
     client = QdrantClient(":memory:")
-    with patch("carta.sessions.index.QdrantClient", return_value=client), \
+    with patch("carta.sessions.index.make_client", return_value=client), \
          patch("carta.embed.embed.get_embedding", side_effect=fake_embedding):
         _main(["sessions", "index", "--session", str(project["path"])], monkeypatch)
     assert "Indexed 1 session(s)" in capsys.readouterr().out

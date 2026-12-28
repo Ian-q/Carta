@@ -223,8 +223,8 @@ class TestPipelineAttributionHook:
         enr_path.write_text("# Schematic extraction\n\nStructured content describing the schematic.")
 
         mock_client = MagicMock()
-        with patch("carta.embed.pipeline.upsert_chunks", return_value=1):
-            from carta.embed.pipeline import _embed_one_file
+        with patch("carta.embed.file_embed.upsert_chunks", return_value=1):
+            from carta.embed.file_embed import _embed_one_file
             file_info = {"slug": "schematic-extraction", "doc_type": "reference", "generation": 1}
             count, sidecar_updates = _embed_one_file(
                 enr_path, file_info, cfg, mock_client, repo_root,
@@ -268,8 +268,8 @@ class TestPipelineAttributionHook:
         mock_client = MagicMock()
         # upsert_chunks persists NOTHING (simulates Qdrant/Ollama failure) —
         # the write attempted real (non-empty) chunks but zero landed.
-        with patch("carta.embed.pipeline.upsert_chunks", return_value=0):
-            from carta.embed.pipeline import _embed_one_file
+        with patch("carta.embed.file_embed.upsert_chunks", return_value=0):
+            from carta.embed.file_embed import _embed_one_file
             file_info = {"slug": "schematic-extraction", "doc_type": "reference", "generation": 1}
             count, sidecar_updates = _embed_one_file(
                 enr_path, file_info, cfg, mock_client, repo_root,
@@ -296,8 +296,8 @@ class TestPipelineAttributionHook:
         doc.write_text("# Plain doc\n\nNothing special.")
 
         mock_client = MagicMock()
-        with patch("carta.embed.pipeline.upsert_chunks", return_value=1):
-            from carta.embed.pipeline import _embed_one_file
+        with patch("carta.embed.file_embed.upsert_chunks", return_value=1):
+            from carta.embed.file_embed import _embed_one_file
             file_info = {"slug": "plain", "doc_type": "guide", "generation": 1}
             count, sidecar_updates = _embed_one_file(
                 doc, file_info, cfg, mock_client, repo_root,
@@ -350,14 +350,14 @@ class TestCompanionInternalIngestion:
         enr_path.parent.mkdir(parents=True, exist_ok=True)
         enr_path.write_text("# Schematic extraction\n\nStructured content describing the schematic.")
 
-        with patch("carta.embed.pipeline.find_config") as mock_find_cfg, \
-             patch("carta.embed.pipeline.QdrantClient") as mock_client_cls, \
-             patch("carta.embed.pipeline.ensure_collection"), \
-             patch("carta.embed.pipeline.upsert_chunks", return_value=1):
+        with patch("carta.embed.orchestrator.find_config") as mock_find_cfg, \
+             patch("carta.embed.orchestrator.make_client") as mock_client_cls, \
+             patch("carta.embed.orchestrator.ensure_collection"), \
+             patch("carta.embed.file_embed.upsert_chunks", return_value=1):
             mock_find_cfg.return_value = carta_dir / "config.yaml"
             mock_client_cls.return_value = MagicMock()
 
-            from carta.embed.pipeline import run_embed_file
+            from carta.embed.orchestrator import run_embed_file
             result = run_embed_file(enr_path, cfg, force=True)
 
         assert result["status"] == "ok"
