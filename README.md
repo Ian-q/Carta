@@ -61,9 +61,12 @@ mismatch between question and doc, design rationale, plausible-but-wrong hard ne
 
 | Pipeline | recall@5 | MRR |
 |---|---:|---:|
-| **Hybrid (BM25 + dense, RRF)**, `carta search` | **0.655** | **0.554** |
+| **Hybrid (BM25 + dense, RRF)**, `carta search` | **0.631** | **0.508** |
 | MCP `carta_search`, no hypothetical (measured when it was dense-only) | 0.54 | 0.463 |
 | MCP `carta_search` + a Claude-written hypothetical ([HyDE](#hypothetical-answers-hyde)) | 0.77 | **0.698** |
+
+The first row was re-measured with 0.22.0 after the corpus was re-embedded and cleaned (0.655 / 0.554
+before that); the two MCP rows are from the earlier index, so compare them with the earlier figure.
 
 **Earlier sets** (kept for the per-layer deltas; the 62-query set saturated, which is why the
 84-query set replaced it). Markdown eval, 20 queries:
