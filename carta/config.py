@@ -113,7 +113,7 @@ DEFAULTS = {
         # in a generated config): Ollama for INGEST — document embeds, OCR, vision.
         # Unset means ollama_url, i.e. single-host. See docs/split-host.md (#116).
         "ollama_model": "nomic-embed-text:latest",
-        "ollama_vision_model": "qwen3-vl:8b",  # requires Ollama >=0.12.7
+        "ollama_vision_model": "qwen3-vl:8b-instruct",  # the plain 8b tag always thinks (#240)
         "ocr_model": "glm-ocr:latest",  # NEW: for text/table extraction
         "vision_routing": "auto",  # auto | ocr | vision | off
         "vision_text_min_chars": 150,      # below → FLATTENED

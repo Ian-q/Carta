@@ -140,8 +140,7 @@ def test_failed_ocr_call_is_made_once_and_recorded(drain, capsys):
     drain({"a.pdf": [_drawing]})
     assert _loads(drain.calls) == [OCR, FIGURE, EMBED]
     n_tiles = len(drain.sidecars["a.pdf"][VISUAL_FAILED_KEY][1])
-    # Tiles that render identically (blank corners) share one call.
-    assert 1 < drain.calls.count(OCR) < n_tiles
+    assert drain.calls.count(OCR) == n_tiles > 1
     assert capsys.readouterr().err.count("server hiccup") == n_tiles  # warned once each
 
 
@@ -183,3 +182,59 @@ def test_page_that_hangs_in_the_ocr_step_fails_alone(drain, monkeypatch):
     assert summary["pages_timed_out"] == ["docs/a.pdf:1"]
     assert seen == [OCR, OCR]  # the hung page is not tried again in the same run
     assert drain.sidecars["a.pdf"][VISUAL_PENDING_KEY] == [1]
+
+
+# --- #240: echoed instructions, blank tiles, decorative and repeated images -------
+
+def _with_images(*sizes, rect=(50, 50, 550, 750), shade=120):
+    """Page text plus embedded images of the given pixel sizes, the first one large on the page."""
+    def make(doc, i):
+        page = doc.new_page()
+        page.insert_text((50, 40), LONG * 3, fontsize=4)
+        for k, (w, h) in enumerate(sizes):
+            pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, w, h))
+            pix.clear_with(shade + k)
+            at = fitz.Rect(*rect) if k == 0 else fitz.Rect(5, 5 + 20 * k, 20, 20 + 20 * k)
+            page.insert_image(at, stream=pix.tobytes("png"), keep_proportion=False)
+    return make
+
+
+def test_same_image_on_many_pages_is_described_once_but_stored_on_each(drain):
+    summary = drain({"a.pdf": [_with_images((300, 300))] * 3, "b.pdf": [_with_images((300, 300))]},
+                    embed={"visual_batch_calls": 1})
+    assert summary["pages_embedded"] == 4
+    assert drain.calls.count(FIGURE) == 1
+    assert [(c["file_path"], c["page_num"]) for c in drain.stored] == [
+        ("docs/a.pdf", 1), ("docs/a.pdf", 2), ("docs/a.pdf", 3), ("docs/b.pdf", 1)]
+
+
+def test_a_failed_image_call_is_not_reused_for_the_next_page(drain):
+    drain.answers[FIGURE] = RuntimeError("server hiccup")
+    drain({"a.pdf": [_with_images((300, 300))] * 2}, embed={"visual_batch_calls": 1})
+    assert drain.calls.count(FIGURE) == 2
+
+
+def test_decorative_images_are_skipped_and_small_figures_are_kept(drain):
+    drain({"a.pdf": [_with_images((300, 300), (33, 22), (1808, 8), (72, 71))]})
+    assert drain.calls.count(FIGURE) == 2  # the large one and the 72x71 one
+    assert sorted(c["image_index"] for c in drain.stored) == [0, 3]
+
+
+def test_a_page_with_only_decorative_images_needs_no_model():
+    router = SmartRouter({"embed": {"ocr_model": OCR, "ollama_vision_model": FIGURE,
+                                    "vision_routing": "vision"}})
+    doc = fitz.open()
+    _with_images((33, 22), rect=(50, 50, 75, 66))(doc, 0)
+    _with_images((1000, 20), (1000, 20))(doc, 1)  # a figure cut into strips
+    calls = [router.planned_calls(p) for p in doc]
+    assert calls[0] == {} or OCR in calls[0]
+    assert router._only_decorative_images(doc[0]) and not router._only_decorative_images(doc[1])
+
+
+def test_blank_tiles_are_not_sent_and_an_echo_is_not_stored(drain):
+    from carta.vision.router import GLM_OCR_PROMPT
+    drain.answers[OCR] = GLM_OCR_PROMPT
+    drain({"a.pdf": [_drawing]})
+    assert 0 < drain.calls.count(OCR) < 12  # the page has 12 tiles, most of them empty
+    assert [c["extraction"] for c in drain.stored] == ["structure"]
+    assert not (drain.sidecars["a.pdf"].get(VISUAL_FAILED_KEY) or {})

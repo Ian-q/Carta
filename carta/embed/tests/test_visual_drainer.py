@@ -1140,9 +1140,11 @@ def test_redo_without_a_full_replacement_keeps_the_old_text(
     router = MagicMock()
     router._route.return_value = chunks
     router.pop_failures.side_effect = [[], failures]
+    client = MagicMock()
+    client.scroll.return_value = ([MagicMock(id="a", payload={"text": LOOPED})], None)
     call = lambda: carta.embed.visual_drain._visual_embed_one_page(
         {"current_path": "docs/x.pdf", "slug": "x"}, 1, {"project_name": "p", "embed": {}},
-        MagicMock(), tmp_path, router, None, redo=True)
+        client, tmp_path, router, None, redo=True)
     if raises:
         with pytest.raises(RuntimeError, match="stored text is kept"):
             call()
@@ -1231,3 +1233,36 @@ def test_refused_page_image_fails_that_page_only(
         assert after[VISUAL_PENDING_KEY] == [1] and after[VISUAL_DONE_KEY] == [2]
     else:
         assert after["visual_text_only"] == [1]
+
+
+@pytest.mark.parametrize("others,left", [([], 0), ([("b", "Fuse F2: 5 A")], 1)])
+def test_redo_of_a_wordless_page_drops_stored_ocr_instructions(monkeypatch, tmp_path, others, left):
+    """#240: the old text is kept when a redo finds none, but not Carta's own prompt."""
+    import pymupdf
+    from carta.vision.router import GLM_OCR_PROMPT
+    doc = pymupdf.open(); doc.new_page()
+    (tmp_path / "docs").mkdir(); doc.save(str(tmp_path / "docs/x.pdf"))
+    kept = []
+    monkeypatch.setattr("carta.embed.visual_drain._replace_page_ocr_points",
+                        lambda *a, keep_ids, **k: kept.append(keep_ids))
+    router = MagicMock()
+    router._route.return_value = [{"text": "", "image_index": 0}]
+    router.pop_failures.side_effect = [[], []]
+    client = MagicMock()
+    client.scroll.return_value = ([MagicMock(id=i, payload={"text": t})
+                                   for i, t in [("a", GLM_OCR_PROMPT), *others]], None)
+    out = carta.embed.visual_drain._visual_embed_one_page(
+        {"current_path": "docs/x.pdf", "slug": "x"}, 1, {"project_name": "p", "embed": {}},
+        client, tmp_path, router, None, redo=True)
+    assert kept[0] == [i for i, _ in others]
+    assert out["text_chunks"] == left
+    assert bool(out["failed_descriptions"]) == bool(left)
+
+
+def test_redo_repeated_also_finds_stored_ocr_instructions(monkeypatch, tmp_path):
+    from carta.vision.router import GLM_OCR_PROMPT
+    run, _, calls, _ = _redo_env(
+        monkeypatch, tmp_path, [_point(1, "Fuse F2: 5 A"), _point(2, GLM_OCR_PROMPT)],
+        {"text_chunks": 1, "failed_descriptions": []})
+    run()
+    assert [c[0] for c in calls] == [2]

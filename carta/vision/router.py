@@ -25,7 +25,8 @@ except ImportError:
 from carta import backend
 from carta.mupdf_util import mupdf_quiet
 from carta.vision.classifier import PageAnalyzer, PageClass, PageProfile
-from carta.vision.stream_guard import read_stream
+from carta.vision.prompt_echo import strip_prompt_echo
+from carta.vision.stream_guard import VisionText, read_stream
 
 
 def vision_request_body(
@@ -142,6 +143,14 @@ For technical specifications:
 
 Output only the extracted content with markdown formatting. No explanatory text."""
 
+# An embedded image this small on its short side (pixels) is not described: rule
+# lines, specks, number badges, single glyphs (#240). Images that carry content
+# start well above it, so keep it low rather than lose a small diagram.
+DECORATIVE_IMAGE_PX = 32
+# A page whose images are all that small is still described as a whole when they
+# cover this share of it: a figure stored as thin strips.
+_STRIPS_MIN_PAGE_SHARE = 0.05
+
 LLAVA_PROMPT = (
     "Transcribe the text visible in this technical image for documentation search. "
     "List every visible text label, annotation, axis label, value with its unit, pin name, "
@@ -157,6 +166,33 @@ DEEP_STRUCTURE_PROMPT = (
     "verbatim, including non-English text. Do not invent details; omit anything "
     "unreadable."
 )
+
+
+def _is_one_colour(pix: Any) -> bool:
+    """Whether every pixel is the same. ``Pixmap.is_unicolor`` takes 0.8 s for a tile."""
+    data = pix.samples
+    return isinstance(data, bytes) and data == data[:pix.n] * (pix.width * pix.height)
+
+
+def _is_decorative(img: tuple) -> bool:
+    """Whether a ``page.get_images()`` entry is too small to carry content (#240)."""
+    try:
+        return 0 < min(int(img[2]), int(img[3])) <= DECORATIVE_IMAGE_PX
+    except (IndexError, TypeError, ValueError):
+        return False  # size unknown: describe it
+
+
+def _without_echo(answer: str, prompt: str) -> str:
+    """``answer`` without Carta's own instructions (#240).
+
+    An answer that was nothing else is an empty page, not an unfinished call.
+    """
+    text = strip_prompt_echo(answer, prompt)
+    if text is answer or not isinstance(answer, VisionText):
+        return text
+    if not text:
+        return VisionText.make("", model=answer.model)
+    return VisionText.make(text, answer.problem, answer.detail, answer.model)
 
 
 def tile_rects(x0, y0, x1, y1, dpi, tile_px, overlap):
@@ -217,7 +253,7 @@ class SmartRouter:
         self.cfg = cfg
         embed = cfg.get("embed", {})
         self.ocr_model: str = embed.get("ocr_model", "glm-ocr:latest")
-        self.vision_model: str = embed.get("ollama_vision_model", "qwen3-vl:8b")
+        self.vision_model: str = embed.get("ollama_vision_model", "qwen3-vl:8b-instruct")
         # OCR + vision are ingest work: the GPU host in a split-host setup (#116).
         from carta.config import ingest_ollama_url, vision_call_limits, vision_num_ctx
         self.ollama_url: str = ingest_ollama_url(cfg)
@@ -263,6 +299,9 @@ class SmartRouter:
         # ``only_model`` is set, a call to another model raises ModelDeferred.
         self.answers: Optional[dict] = None
         self.only_model: Optional[str] = None
+        # Descriptions of embedded images, for the router's lifetime (#240): a logo
+        # or figure repeated on many pages is sent to the model once.
+        self._image_answers: dict = {}
         self.quiet = False  # no warnings: the page's replay will print them
         # {model: [calls made, seconds]}, for the drain's time estimate.
         self.call_stats: dict[str, list] = {}
@@ -473,13 +512,15 @@ class SmartRouter:
     ) -> list[dict]:
         with self._fitz_lock:
             crops = self._extract_image_crops(page, doc)
+            if not crops and self._only_decorative_images(page):
+                return []
         chunks = []
         if crops:
             for idx, png_bytes in crops:
                 try:
                     text = self._ask(
                         png_bytes, model=self.vision_model, prompt=LLAVA_PROMPT,
-                        timeout=self.vision_call_timeout,
+                        timeout=self.vision_call_timeout, reuse=True,
                     )
                     chunks.append(
                         self._make_chunk(page_num, idx, text, "llava", page_class_str)
@@ -592,10 +633,13 @@ class SmartRouter:
         def _cancelled() -> bool:
             return cancel_event is not None and cancel_event.is_set()
 
-        def _render(what: str, **kwargs) -> Optional[bytes]:
+        def _render(what: str, skip_blank: bool = False, **kwargs) -> Optional[bytes]:
             try:
                 with self._fitz_lock:
-                    return page.get_pixmap(**kwargs).tobytes("png")
+                    pix = page.get_pixmap(**kwargs)
+                    if skip_blank and _is_one_colour(pix):
+                        return None  # nothing to read; OCR would answer with its prompt (#240)
+                    return pix.tobytes("png")
             except Exception as exc:  # a failed render degrades, never aborts
                 self._warn(f"deep render failed page {page_num} {what}: {exc}")
                 return None
@@ -628,8 +672,8 @@ class SmartRouter:
         for t_idx, rect in enumerate(tiles):
             if _cancelled():
                 return chunks
-            png = _render(f"tile {t_idx}", dpi=dpi, clip=fitz.Rect(*rect))
-            if png is None:
+            png = _render(f"tile {t_idx}", skip_blank=True, dpi=dpi, clip=fitz.Rect(*rect))
+            if png is None:  # failed, or an empty part of the page
                 continue
             if not whole_page_figure:
                 pngs[t_idx] = png
@@ -652,14 +696,17 @@ class SmartRouter:
         """Return (image_index, png_bytes) for embedded images.
 
         Sorted by bounding box area descending, capped at max_images_per_page.
-        Failed extractions are silently skipped.
+        Decorative images (``DECORATIVE_IMAGE_PX``) are left out; failed
+        extractions are skipped with a warning.
         """
-        images = page.get_images()
+        images = [img for img in page.get_images() if not _is_decorative(img)]
         if not images:
             return []
 
         items: list[tuple[float, int, int]] = []
-        for idx, img in enumerate(images):
+        for idx, img in enumerate(page.get_images()):
+            if _is_decorative(img):
+                continue
             xref = img[0]
             area = 0.0
             try:
@@ -687,6 +734,19 @@ class SmartRouter:
                 )
         return crops
 
+    def _only_decorative_images(self, page: Any) -> bool:
+        """Whether the page has images, all decorative, that together cover little of it."""
+        images = list(page.get_images())
+        if not images or not all(_is_decorative(img) for img in images):
+            return False
+        covered = 0.0
+        for img in images:
+            try:
+                covered += sum(abs(r.width * r.height) for r in page.get_image_rects(img[0]))
+            except Exception:
+                pass
+        return covered < _STRIPS_MIN_PAGE_SHARE * abs(page.rect.width * page.rect.height)
+
     def _make_chunk(
         self,
         page_num: int,
@@ -711,15 +771,22 @@ class SmartRouter:
         if not self.quiet:
             print(f"Warning: {message}", file=sys.stderr, flush=True)
 
-    def _ask(self, png_bytes: bytes, model: str, prompt: str, **kwargs) -> str:
+    def _ask(self, png_bytes: bytes, model: str, prompt: str, reuse: bool = False,
+             **kwargs) -> str:
         """One model call, answered from ``answers`` when it was already made (#238).
 
         A failed call is remembered too: the replay must fail the same way rather
         than call a model that is no longer loaded.
+
+        With ``reuse`` a finished answer is also kept for identical images on
+        later pages. Carta's own instructions are removed from every answer (#240).
         """
         key = None
-        if self.answers is not None:
+        if reuse or self.answers is not None:
             key = (model, prompt, hashlib.sha256(png_bytes).digest())
+        if reuse and key in self._image_answers:
+            return self._image_answers[key]
+        if self.answers is not None:
             if key in self.answers:
                 found = self.answers[key]
                 if isinstance(found, Exception):
@@ -729,15 +796,18 @@ class SmartRouter:
                 raise ModelDeferred(model)
         started = time.monotonic()
         try:
-            answer = self._call_ollama_vision(png_bytes, model=model, prompt=prompt, **kwargs)
+            answer = _without_echo(
+                self._call_ollama_vision(png_bytes, model=model, prompt=prompt, **kwargs), prompt)
         except Exception as exc:
             answer = exc
         with self._failures_lock:
             stats = self.call_stats.setdefault(model, [0, 0.0])
             stats[0] += 1
             stats[1] += time.monotonic() - started
-        if key is not None:
+        if self.answers is not None:
             self.answers[key] = answer
+        if reuse and not isinstance(answer, Exception) and not getattr(answer, "problem", None):
+            self._image_answers[key] = answer
         if isinstance(answer, Exception):
             raise answer
         return answer
@@ -757,8 +827,11 @@ class SmartRouter:
             plan = []
         elif self.vision_routing != "ocr" and (
                 self.vision_routing == "vision" or cls is PageClass.TEXT_WITH_IMAGES):
-            images = min(len(page.get_images()), self.max_images_per_page)
-            plan = [(self.vision_model, max(1, images))]
+            images = sum(not _is_decorative(img) for img in page.get_images())
+            if images or not self._only_decorative_images(page):
+                plan = [(self.vision_model, max(1, min(images, self.max_images_per_page)))]
+            else:
+                plan = []
         else:
             plan = [(self.ocr_model, 1)]
         out: dict[str, int] = {}

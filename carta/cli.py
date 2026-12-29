@@ -1143,7 +1143,8 @@ def cmd_doctor(args):
                 if repeated:
                     print(
                         f"  ⚠️  {sum(len(p) for p in repeated.values())} page(s) in "
-                        f"{len(repeated)} file(s) have stored OCR text that repeats itself; "
+                        f"{len(repeated)} file(s) have stored OCR text that repeats itself "
+                        f"or holds the OCR instructions; "
                         f"redo them with `carta embed --visual --redo-repeated` "
                         f"(`carta audit` lists the pages)"
                     )

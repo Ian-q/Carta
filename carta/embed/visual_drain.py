@@ -197,6 +197,14 @@ def _visual_embed_one_page(
 
     text_coll = collection_for_doc_type(cfg, "image_description")
     text_chunks: Optional[int] = None
+    if redo and not chunks:
+        # Stored copies of the OCR instructions are never worth keeping (#240).
+        dropped, left = _drop_prompt_echoes(client, text_coll, current_path, page)
+        if dropped:
+            text_chunks = left
+            if not left:
+                failed_descriptions = [f for f in failed_descriptions
+                                       if f.get("degraded") != "no_text"]
     if not chunks and not failed_descriptions:
         # The page genuinely yields no text now: drop any OCR points an earlier
         # drain stored for it, so the sidecar's count of 0 is true.
@@ -209,6 +217,8 @@ def _visual_embed_one_page(
         # deletes these points and re-queues the pages for re-drain.
         doc_generation = int(sidecar.get("generation") or 1)
         for chunk in chunks:
+            if not (chunk.get("text") or "").strip():
+                continue  # nothing readable, for example only an echo of the prompt (#240)
             for part_text in _split_vision_text(chunk.get("text", ""), max_tokens):
                 i = len(image_chunks)
                 entry = {
@@ -351,6 +361,36 @@ def _replace_page_ocr_points(client, coll: str, rel_path: str, page: int,
             FieldCondition(key="source", match=MatchValue(value=VISUAL_DRAIN_SOURCE)),
         ],
     )
+
+
+def _drop_prompt_echoes(client, coll: str, rel_path: str, page: int) -> tuple[int, int]:
+    """Delete one page's stored copies of the OCR instructions (#240).
+
+    Returns ``(points deleted, points left)``; nothing is deleted without an echo.
+    """
+    from carta.embed.integrity import is_prompt_echo
+    from qdrant_client.models import FieldCondition, MatchValue
+    flt = Filter(must=[
+        FieldCondition(key="file_path", match=MatchValue(value=rel_path)),
+        FieldCondition(key="page_num", match=MatchValue(value=int(page))),
+        FieldCondition(key="source", match=MatchValue(value=VISUAL_DRAIN_SOURCE)),
+    ])
+    keep: list[str] = []
+    dropped = 0
+    offset = None
+    while True:
+        points, offset = client.scroll(coll, scroll_filter=flt, limit=1000, offset=offset,
+                                       with_payload=["text"], with_vectors=False)
+        for p in points:
+            if is_prompt_echo((p.payload or {}).get("text") or ""):
+                dropped += 1
+            else:
+                keep.append(p.id)
+        if offset is None:
+            break
+    if dropped:
+        _replace_page_ocr_points(client, coll, rel_path, page, keep_ids=keep)
+    return dropped, len(keep)
 
 
 def visual_text_counts_from_qdrant(client, cfg: dict, rel_path: str) -> dict[int, int]:
@@ -1033,7 +1073,8 @@ def _requeue_repeated_ocr(client, cfg: dict, repo_root: Path) -> int:
             total += len(moved)
             files += 1
     print(f"  visual: re-queued {total} page(s) in {files} file(s) whose stored OCR text "
-          f"repeats itself; each keeps its old text until the new text is stored", flush=True)
+          f"repeats itself or holds the OCR instructions; each keeps its old text until the "
+          f"new text is stored", flush=True)
     return total
 
 
