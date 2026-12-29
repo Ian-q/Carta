@@ -4,6 +4,8 @@ All notable changes to **carta-cc** are documented here. The format is loosely b
 
 ## [Unreleased]
 
+**Upgrading.** The default figure model is now `qwen3-vl:8b-instruct`: run `ollama pull qwen3-vl:8b-instruct` on the machine that does your OCR. If your `.carta/config.yaml` sets `embed.ollama_vision_model: qwen3-vl:8b`, change it to get the faster model.
+
 ### Added
 
 - **`carta embed --visual --ocr-only`** does the pages that need no figure model and leaves drawings and pages with images pending (#238).
@@ -11,8 +13,14 @@ All notable changes to **carta-cc** are documented here. The format is loosely b
 
 ### Changed
 
+- **The default figure model is `qwen3-vl:8b-instruct`.** The plain `qwen3-vl:8b` tag always writes hidden reasoning first, which Carta threw away. On 9 drawings and 12 images from PDFs the instruct build took 8.9 s instead of 42.7 s a drawing and 1.6 s instead of 10.7 s an image. OCR plus the description found 98.0% of the drawings' labels, against 98.6% before (#240).
+- **An image repeated across pages is described once** in each run, and the description is stored for every page that shows it. Images of 32 pixels or less on the short side, such as rule lines and number badges, are no longer described (#240).
 - **The visual drain loads each model once per batch.** On a GPU that cannot hold the OCR and figure models together, it used to reload both for every tile of a drawing, and the embedding model for every page. It now runs one model at a time over a batch of pages, sized by `embed.visual_batch_calls` (default 120), and does OCR-only pages first. An interrupted run repeats at most one batch (#238).
 - **A line drawing is described once, from the whole page**, instead of once per tile; OCR still reads it tile by tile. On 9 drawings with a text layer to check against, OCR plus the one description found every label on 7, and on the other 2 missed exactly the labels the per-tile method missed, at 39 and 65 s instead of 479 and 230 s for the descriptions. Files marked with `carta flag` are still described tile by tile (#238).
+
+### Fixed
+
+- **Carta's own OCR instructions are no longer stored as page text.** Given an image without readable text, `glm-ocr` can answer with the instructions it was sent. They are now removed from every answer, and empty parts of a drawing are not sent to the model. `carta doctor` and `carta audit` count affected pages with the pages that repeat themselves; `carta embed --visual --redo-repeated` redoes them (#240).
 
 ## [0.22.0] — 2026-12-27
 

@@ -51,7 +51,7 @@ ollama pull nomic-embed-text
 # gpu-box (ingest path)
 ollama pull nomic-embed-text
 ollama pull glm-ocr
-ollama pull qwen3-vl:8b
+ollama pull qwen3-vl:8b-instruct
 ```
 
 The embedding model has to be the same build on both machines. Documents are embedded on the

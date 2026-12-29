@@ -37,9 +37,9 @@ def _pixmap(content: bytes = b"fakepng") -> MagicMock:
 class TestVisionModelDefault:
     def test_defaults_to_current_vision_model(self):
         """When config omits ollama_vision_model, SmartRouter falls back to the
-        current default (qwen3-vl:8b) — not the retired qwen3-vl:8b (#56)."""
+        current default (qwen3-vl:8b-instruct)."""
         router = SmartRouter(_cfg())
-        assert router.vision_model == "qwen3-vl:8b"
+        assert router.vision_model == "qwen3-vl:8b-instruct"
 
 
 # ---------------------------------------------------------------------------

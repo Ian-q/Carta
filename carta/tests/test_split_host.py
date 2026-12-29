@@ -318,7 +318,7 @@ def test_endpoints_split_host_all_good():
     with patch("requests.get", side_effect=_fake_get({
         "http://localhost:6333": _ok(),
         QUERY: _tags("embedder:latest"),
-        INGEST: _tags("embedder:latest", "glm-ocr:latest", "qwen3-vl:8b"),
+        INGEST: _tags("embedder:latest", "glm-ocr:latest", "qwen3-vl:8b-instruct"),
     })):
         items = _by_name(health.check_endpoints(_cfg(ingest=INGEST)))
     for name in ("endpoint_ollama_query", "endpoint_ollama_ingest",

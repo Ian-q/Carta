@@ -243,7 +243,7 @@ docker run -d -p 6333:6333 -v ~/.carta/qdrant_storage:/qdrant/storage --name qdr
 # 2. Ollama — install from ollama.ai, then pull required models
 ollama pull nomic-embed-text   # text embeddings
 ollama pull qwen3.5:0.8b       # only if you set proactive_recall.judge_backend: ollama
-ollama pull qwen3-vl:8b        # vision describer for PDFs with figures/diagrams (needs Ollama >= 0.12.7)
+ollama pull qwen3-vl:8b-instruct  # figure descriptions for PDFs (needs Ollama >= 0.12.7; the plain 8b tag is about 5x slower)
 ollama pull glm-ocr            # OCR for text/tables on image-heavy PDF pages
 ```
 
@@ -1126,13 +1126,13 @@ carta embed --visual --ocr-only
 
 The usual cause is an old copy of `glm-ocr`. Copies pulled before the model was republished in October 2026 lack the metadata that tells Ollama 0.30 and later where a page ends, so nearly every call is aborted or repeats the page. `carta doctor` warns about this; the fix is `ollama pull glm-ocr:latest` on the Ollama host.
 
-Text stored by earlier Carta versions may already contain such repetitions. `carta doctor` counts the affected pages and `carta audit` lists them; both only read. To redo just those pages:
+Text stored by earlier Carta versions may already contain such repetitions, or copies of Carta's own OCR instructions, which the model sometimes answers with when an image has no text. `carta doctor` counts the affected pages and `carta audit` lists them; both only read. To redo just those pages:
 
 ```bash
 carta embed --visual --redo-repeated
 ```
 
-A page's old text is replaced only once its new text has been stored, and its ColPali page vector is kept. The check looks for one phrase, cell or page repeated back to back over at least 600 characters; it does not catch repetitions that count upwards ("Row 1", "Row 2", ...).
+A page's old text is replaced only once its new text has been stored (copies of the OCR instructions are removed even when the page turns out to have no text), and its ColPali page vector is kept. The check looks for one phrase, cell or page repeated back to back over at least 600 characters; it does not catch repetitions that count upwards ("Row 1", "Row 2", ...).
 
 **Deep scan on demand.** When search keeps missing a document whose answer sits in its line art
 or fine print, flag it:

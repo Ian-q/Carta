@@ -421,7 +421,7 @@ class AutoInstaller:
         """Get suggested commands to pull required Ollama models."""
         return {
             "nomic-embed-text": "ollama pull nomic-embed-text",
-            "qwen3-vl:8b": "ollama pull qwen3-vl:8b",
+            "qwen3-vl:8b-instruct": "ollama pull qwen3-vl:8b-instruct",
             "qwen3.5:0.8b": "ollama pull qwen3.5:0.8b",
         }
 

@@ -638,7 +638,7 @@ def check_endpoints(cfg: dict) -> list[HealthItem]:
     if i_tags is not None:
         for key, default, role in (
             ("ocr_model", "glm-ocr:latest", "OCR of image-heavy pages"),
-            ("ollama_vision_model", "qwen3-vl:8b", "vision descriptions"),
+            ("ollama_vision_model", "qwen3-vl:8b-instruct", "vision descriptions"),
         ):
             _need(f"endpoint_ingest_{key}", i_ollama, i_tags,
                   embed.get(key, default), role, "warn")

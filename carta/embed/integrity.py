@@ -42,8 +42,19 @@ def _scroll_all(client, coll: str, scroll_filter=None):
 
 
 def is_repeated_ocr(payload: dict) -> bool:
-    """True for a visual-drain text point whose text is a runaway repetition (#229)."""
-    return payload.get("source") == _DRAIN_SOURCE and looks_runaway(payload.get("text") or "")
+    """True for a visual-drain text point holding a runaway repetition (#229) or Carta's
+    own OCR instructions (#240)."""
+    if payload.get("source") != _DRAIN_SOURCE:
+        return False
+    text = payload.get("text") or ""
+    return looks_runaway(text) or is_prompt_echo(text)
+
+
+def is_prompt_echo(text: str) -> bool:
+    """Whether stored OCR text contains Carta's own OCR instructions (#240)."""
+    from carta.vision.prompt_echo import has_prompt_echo
+    from carta.vision.router import GLM_OCR_PROMPT
+    return has_prompt_echo(text, GLM_OCR_PROMPT)
 
 
 def find_repeated_ocr_pages(client, cfg: dict) -> dict[str, list[int]]:
