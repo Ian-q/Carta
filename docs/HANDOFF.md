@@ -1,4 +1,4 @@
-# Handoff primer — 2026-12-27
+# Handoff primer — 2026-12-30
 
 Current state and the next moves, for a session picking this up cold. Rewritten at each
 handoff; it is not a log. Durable *why* lives in [`ROADMAP.md`](ROADMAP.md), operating
@@ -9,7 +9,7 @@ lessons in [`field-notes.md`](field-notes.md), per-issue status on
 Private project names, paths and hosts are written as placeholders (`proj-a`, `~/work/…`,
 `qdrant.example.ts.net`, `192.0.2.10`); the real values are in the maintainer's auto-memory.
 
-**`main` is at 0.22.0** (0.21.0 and 0.21.1 were released on 2026-12-24 and 2026-12-27). CI runs the full suite on Python 3.11–3.14 plus a `wheel-smoke` job.
+**`main` is at 0.23.0** (0.22.0 was released on 2026-12-27). CI runs the full suite on Python 3.11–3.14 plus a `wheel-smoke` job.
 History was rewritten on 2026-10-17 to purge private content: never push a branch or clone
 made before that date.
 
@@ -44,6 +44,11 @@ made before that date.
   and `carta/embed/containment.py` (what may be read and written). New readers of repo files must
   be listed in `carta/tests/test_file_readers.py`.
 - **OCR calls (#233):** an unfinished model call is no longer stored as a good page.
+- **0.23.0 (#239, #241):** the visual drain runs one model at a time over a batch of pages and has
+  `--ocr-only` (#238); OCR instructions are stripped from answers, `qwen3-vl:8b-instruct` is the
+  default figure model, and an image repeated across pages is described once a run (#240). A run
+  over 2,731 figure pages in three projects took 6 h 16 min with no failed page. Retrieval on the
+  84-query set did not change (recall@5 0.631, MRR 0.508).
 
 ## Decisions already settled — do not re-derive these
 
@@ -124,15 +129,15 @@ PyPI must list a trusted publisher for `carta-cc` (owner `Ian-q`, repo `Carta`, 
 Status and sizing live on the board; this is what a fresh session most likely needs.
 
 - **#229 glm-ocr on Ollama 0.30+.** Copies pulled before October 2026 lack the end-of-turn token
-  id and never end a page. The republished build has not been measured yet; do that before
-  redoing stored pages with `carta embed --visual --redo-repeated`.
+  id and never end a page; the republished build does. Some pages still run away and are trimmed;
+  they are listed for `--retry-failed`.
 - **#137 session memory:** a two-week side-by-side with the older memory tool is all that is left;
   #161 adds validity and supersession fields for notes and session records.
 - **HyDE in the BM25 lane is opt-in** (`search.hyde.sparse`) although it was the clearest gain
   measured (MRR +0.151). Before making it the default, let `carta eval` take hypotheticals. It
   should not be combined with a reranker: every one tried on top of it lowered MRR.
-- **Model comparison, next sprint:** #164/#165 visual and dense embedders. Clean the repeated OCR
-  text out of the corpus first (#229), or it skews the results. Also open: the #159 remainder
+- **Model comparison, next sprint:** #164/#165 visual and dense embedders. The
+  repeated OCR text is cleaned out of the corpus; start with the text embedder. Also open: the #159 remainder
   (BM25 `avg_len`, whole identifiers; code on the closed PR #167) and #163.
 - **Measured and dropped, do not repeat without new evidence:** #158 ettin cross-encoders, #160
   fusion variants. Numbers are on the issues.
