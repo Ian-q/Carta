@@ -4,7 +4,11 @@ All notable changes to **carta-cc** are documented here. The format is loosely b
 
 ## [Unreleased]
 
-**Upgrading.** The default figure model is now `qwen3-vl:8b-instruct`: run `ollama pull qwen3-vl:8b-instruct` on the machine that does your OCR. If your `.carta/config.yaml` sets `embed.ollama_vision_model: qwen3-vl:8b`, change it to get the faster model.
+## [0.23.0] — 2026-12-30
+
+**Image-heavy PDFs index several times faster, and Carta's own OCR instructions no longer end up in the text.** On a GPU that cannot hold the OCR and figure models together, the visual drain now loads each model once per batch, and the new default figure model answers about five times faster.
+
+**Upgrading.** The default figure model is now `qwen3-vl:8b-instruct`: run `ollama pull qwen3-vl:8b-instruct` on the machine that does your OCR. If your `.carta/config.yaml` sets `embed.ollama_vision_model: qwen3-vl:8b`, change it to get the faster model. To clean pages stored by earlier versions, run `carta doctor`, then `carta embed --visual --redo-repeated` if it reports any.
 
 ### Added
 
